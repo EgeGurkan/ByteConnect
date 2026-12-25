@@ -36,10 +36,14 @@ class LanRequest {
   final int id;
   final String name;
   final String device;
+
+  /// Comes under the name or the ID of a device that is known with another key.
+  final bool other;
   LanRequest(Map<String, dynamic> j)
       : id = j['id'] ?? 0,
         name = j['name'] ?? '',
-        device = j['device'] ?? '';
+        device = j['device'] ?? '',
+        other = j['other'] == true;
 }
 
 class LanNode {

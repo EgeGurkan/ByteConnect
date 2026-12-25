@@ -1215,7 +1215,7 @@ async fn latest_release_url() -> ResultType<String> {
     let url = format!("{}/latest", update_releases_url());
     let client = crate::hbbs_http::create_http_client_async_with_url_strict(&url).await?;
     let response = client
-        .get(&url)
+        .head(&url)
         .timeout(Duration::from_secs(30))
         .send()
         .await?;

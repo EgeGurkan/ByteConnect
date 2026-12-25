@@ -4119,7 +4119,7 @@ void onUpdateFound(String releaseUrl) {
   }
 }
 
-/// Shortly after the start, every half an hour, and on phones whenever the app comes back.
+/// Shortly after the start, every five minutes, and on phones whenever the app comes back.
 void checkUpdate() {
   if (isWeb) return;
   platformFFI.registerEventHandler(
@@ -4134,7 +4134,7 @@ void checkUpdate() {
   }
 
   Timer(const Duration(seconds: 3), check);
-  Timer.periodic(const Duration(minutes: 30), (_) => check());
+  Timer.periodic(const Duration(minutes: 5), (_) => check());
   if (isMobile) {
     AppLifecycleListener(onResume: () {
       if (isAndroid) continueAndroidUpdate();

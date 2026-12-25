@@ -4,7 +4,7 @@
 //!
 //! Every member has a copy of the room. Members that meet even out their copies, and the newest
 //! change counts, so the room needs no computer that has to be on, also not the one that opened it.
-use crate::keys::{digest, now_ms, random_hex, room_pass};
+use crate::keys::{canonical, digest, now_ms, random_hex, room_pass};
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
@@ -327,6 +327,13 @@ impl Room {
 
     pub fn open_asks(&self) -> impl Iterator<Item = (&String, &Ask)> {
         self.asks.iter().filter(|(k, a)| a.answer == Answer::Open && !self.has(k) && now_ms().saturating_sub(a.asked) < ASK_TTL_MS)
+    }
+
+    /// Whether an ask comes under the name or the ID of a member that has another key: the same device
+    /// after it was set up again, or somebody who only says so.
+    pub fn looks_like_another(&self, key: &str, ask: &Ask) -> bool {
+        let (name, device) = (canonical(&ask.name), canonical(&ask.place.device));
+        self.members.iter().any(|(k, m)| k != key && (canonical(&m.place.device) == device || m.is_in() && canonical(&m.name.v) == name))
     }
 
     pub fn say(&mut self, key: &str, text: &str) -> Res<Line> {

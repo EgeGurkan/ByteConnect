@@ -13,7 +13,8 @@ Map<String, dynamic> _room(String rid, int range, {bool on = true}) => {
         {'id': 3, 'name': 'ali', 'device': '456', 'ip': '10.201.$range.3', 'online': false},
       ],
       'requests': [
-        {'id': 9, 'name': 'veli', 'device': '789'}
+        {'id': 9, 'name': 'veli', 'device': '789'},
+        {'id': 10, 'name': 'ali', 'device': '456', 'other': true}
       ],
     };
 
@@ -39,7 +40,9 @@ void main() {
       }
     ]));
     final a = s.room('a')!;
-    expect([a.ip, a.state, a.requests.single.name], ['10.201.1.1', 'on', 'veli']);
+    expect([a.ip, a.state, a.requests.first.name], ['10.201.1.1', 'on', 'veli']);
+    // One that uses the name of somebody else is marked.
+    expect(a.requests.map((q) => q.other), [false, true]);
     expect(a.members.map(a.isOnline), [true, false, true]);
     expect(a.nodes['10.201.1.3']!.direct, true);
   });

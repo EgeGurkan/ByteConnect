@@ -62,7 +62,7 @@ That is all. The *Devices* tab holds the devices you added yourself. *Nearby* fi
 
 ## Automatic updates
 
-From version 1.5.6 on, the app updates itself from the [releases](https://github.com/EgeGurkan/ByteConnect/releases) of this repository. It looks shortly after the start and every 30 minutes; on Android also when you return to the app. Use version 1.5.8 or newer: the single Windows file of 1.5.6 and 1.5.7 could not replace itself.
+From version 1.5.6 on, the app updates itself from the [releases](https://github.com/EgeGurkan/ByteConnect/releases) of this repository. It looks shortly after the start and every 5 minutes; on Android also when you return to the app. Use version 1.5.8 or newer: the single Windows file of 1.5.6 and 1.5.7 could not replace itself.
 
 | Where | What happens |
 |---|---|

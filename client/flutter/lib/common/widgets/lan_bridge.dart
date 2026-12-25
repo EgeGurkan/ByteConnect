@@ -519,7 +519,13 @@ class _Room extends StatelessWidget {
   Widget _request(Glass g, LanRequest q) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
         child: Row(children: [
-          Expanded(child: _twoLines(g, q.name, q.device)),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                _twoLines(g, q.name, q.device),
+                if (q.other) const RequestWarning(),
+              ])),
           GlassIconButton(
               icon: Icons.close_rounded,
               filled: true,
@@ -531,7 +537,7 @@ class _Room extends StatelessWidget {
               filled: true,
               color: Glass.online,
               tooltip: translate('Accept'),
-              onPressed: () => _do(_call('accept', {'request': q.id}))),
+              onPressed: () => acceptRequest(r.rid, q)),
         ]),
       );
 
@@ -1012,6 +1018,35 @@ void inviteDeviceToRoomDialog(String deviceId, String displayName) {
   });
 }
 
+/// Under a request that uses the name or the ID of another device.
+class RequestWarning extends StatelessWidget {
+  const RequestWarning({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 4, right: 8),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.warning_amber_rounded, size: 15, color: Glass.error),
+          const SizedBox(width: 5),
+          Expanded(
+              child: Text(translate('request-other-device'),
+                  style: const TextStyle(
+                      fontSize: 12.5, height: 1.3, color: Glass.error))),
+        ]),
+      );
+}
+
+/// Whoever looks like somebody else gets in only after a second question.
+void acceptRequest(String rid, LanRequest q) {
+  accept() => _do(lanModel.call('accept', {'rid': rid, 'request': q.id}));
+  if (q.other) {
+    _confirm('${translate('Accept')}: ${q.name}', 'request-other-device-tip',
+        accept);
+  } else {
+    accept();
+  }
+}
+
 void showRoomRequests(String rid) {
   gFFI.dialogManager.show((setState, close, context) {
     final g = Glass.of(context);
@@ -1049,6 +1084,7 @@ void showRoomRequests(String rid) {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 12.5, color: g.textDim)),
+                      if (requests[i].other) const RequestWarning(),
                     ],
                   ),
                 ),
@@ -1064,8 +1100,7 @@ void showRoomRequests(String rid) {
                     filled: true,
                     color: Glass.online,
                     tooltip: translate('Accept'),
-                    onPressed: () => _do(lanModel
-                        .call('accept', {'rid': rid, 'request': requests[i].id}))),
+                    onPressed: () => acceptRequest(rid, requests[i])),
               ]),
             ],
           ],

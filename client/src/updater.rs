@@ -90,8 +90,8 @@ static CONTROLLING_SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Initial wait after startup before the first update check (10 seconds).
 pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(10);
 
-/// Default interval between update checks (30 minutes).
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 30);
+/// Default interval between update checks (5 minutes).
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 5);
 
 /// Minimum interval between consecutive update checks (1 minute).
 pub const MIN_INTERVAL: Duration = Duration::from_secs(60);

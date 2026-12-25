@@ -51,6 +51,7 @@ const KICKED: &str = "Bu cihaz odadan çıkarılmış. Bir üyenin ID'siyle kat�
 const SLOW: &str = "Çok fazla deneme. 5 dakika sonra tekrar deneyin";
 const FULL: &str = "En fazla 10 odada olunabilir. Önce birinden ayrılın";
 const NOT_IN: &str = "Bu cihaz bir odada değil";
+const OTHER_DEVICE: &str = "Bu ID şu an tanıdığınızdan başka bir cihazda. O cihaz sizinse önce parolasıyla bir kez bağlanın";
 
 /// Waits until a member lets this device in.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -226,6 +227,13 @@ impl Mine {
         let Mine { rooms, last_line, .. } = self;
         rooms.iter_mut().for_each(|s| s.number_lines(last_line));
     }
+}
+
+/// Whether somebody asks under the name or the ID of a device that has another key.
+fn is_known_as_another(known: &[(String, String)], key: &str, ask: &crate::room::Ask) -> bool {
+    let called = [canonical(&ask.name), canonical(&ask.place.device)];
+    // The device itself may have the same name as another one.
+    known.iter().any(|(n, node)| node != key && called.contains(n)) && !known.iter().any(|(n, node)| node == key && *n == called[1])
 }
 
 impl Engine {
@@ -612,15 +620,32 @@ impl Engine {
         }
     }
 
+    /// Whether this ID belongs to a device that this one knows by its key, and `node` is another one. An
+    /// ID is only a name: anybody can take it while the real device is away.
+    fn is_other_device(&self, id: &str, node: &str) -> bool {
+        let id = canonical(id);
+        let known = self.book.lock().unwrap().device(&id).filter(|d| d.known && !d.node.is_empty()).map(|d| d.node.clone());
+        if let Some(known) = known {
+            return known != node;
+        }
+        let m = self.mine.lock().unwrap();
+        let mut owners = m.rooms.iter().flat_map(|s| s.room.inside()).map(|(_, m)| &m.place).filter(|p| canonical(&p.device) == id).peekable();
+        owners.peek().is_some() && owners.all(|p| p.node != node)
+    }
+
     /// Asks a device whether it wants to come into a room of this one. Returns whether it knows this
     /// device, or nothing while it is away.
-    async fn invite(self: &Arc<Self>, rid: &str, id: &str, dial: bool) -> Option<bool> {
+    async fn invite(self: &Arc<Self>, rid: &str, id: &str, dial: bool) -> Option<Res<bool>> {
         let c = match self.live_device(id) {
             Some(c) => c,
             None if dial => self.link(id, &[]).await.ok()?,
             None => return None,
         };
         let peer_key = hex(c.remote_id().as_bytes());
+        if self.is_other_device(id, &peer_key) {
+            // The invitation waits for the real one.
+            return Some(Err(OTHER_DEVICE.into()));
+        }
         let (name, inside) = {
             let mut m = self.mine.lock().unwrap();
             let slot = m.slot(rid)?;
@@ -638,7 +663,7 @@ impl Engine {
             }
             self.news();
         }
-        Some(r["ok"] == true)
+        Some(Ok(r["ok"] == true))
     }
 
     /// The members leave a note where whoever knows the name and the password finds it,
@@ -982,6 +1007,12 @@ impl Engine {
     fn room_state(&self) -> Value {
         let mine = self.my_key();
         let m = self.mine.lock().unwrap();
+        // Names and IDs of the devices that this one knows, each with its key.
+        let known: Vec<(String, String)> = {
+            let b = self.book.lock().unwrap();
+            let all = b.devices().filter(|d| d.known && !d.node.is_empty());
+            all.flat_map(|d| [&d.card.id, &d.card.name, &d.alias].map(|n| (canonical(n), d.node.clone()))).filter(|(n, _)| !n.is_empty()).collect()
+        };
         let rooms = m.rooms.iter().map(|Slot { room: r, off, lines, .. }| {
             let mut members: Vec<_> = r.inside().collect();
             members.sort_by_key(|(_, m)| m.host);
@@ -994,7 +1025,8 @@ impl Engine {
                 })
                 .collect();
             let requests: Vec<Value> =
-                r.open_asks().map(|(k, a)| json!({ "id": number(k), "name": a.name, "device": a.place.device, "at": a.asked / 1000 })).collect();
+                r.open_asks().map(|(k, a)| json!({ "id": number(k), "name": a.name, "device": a.place.device, "at": a.asked / 1000,
+                    "other": r.looks_like_another(k, a) || is_known_as_another(&known, k, a) })).collect();
             json!({ "rid": r.rid, "name": r.name.v, "ip": format!("{}/24", r.ip(&mine)), "members": members, "requests": requests,
                 "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off })
         });
@@ -1237,8 +1269,15 @@ impl Engine {
                     m.rooms[i].room.rid.clone()
                 };
                 match self.invite(&rid, &target, true).await {
-                    Some(false) => return error("Bu cihaz sizi tanımıyor. Önce bir kez uzaktan bağlanın ya da davet metnini gönderin"),
-                    Some(true) => {}
+                    Some(Ok(false)) => return error("Bu cihaz sizi tanımıyor. Önce bir kez uzaktan bağlanın ya da davet metnini gönderin"),
+                    Some(Ok(true)) => {}
+                    Some(Err(e)) => {
+                        if let Some(s) = self.mine.lock().unwrap().slot(&rid) {
+                            s.wanted.remove(&target);
+                            s.told.remove(&target);
+                        }
+                        return error(&e);
+                    }
                     // It hears of it as soon as it is there.
                     None => {
                         if let Some(s) = self.mine.lock().unwrap().slot(&rid) {

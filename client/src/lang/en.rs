@@ -715,5 +715,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("update-check-failed-tip", "Could not check for updates. Please try again later."),
         ("app-update-failed-tip", "The update could not be downloaded. Please try again."),
         ("allow-app-update-tip", "Allow Byte Connect to install its updates. You only do this once."),
+        ("Bu ID şu an tanıdığınızdan başka bir cihazda. O cihaz sizinse önce parolasıyla bir kez bağlanın", "This ID is now on another device than the one you know. If that device is yours, connect to it once with its password first"),
+        ("request-other-device", "This name or ID belonged to another device before."),
+        ("request-other-device-tip", "Somebody may be pretending to be a person you know. Ask them in another way first, for example by phone. If they installed the app again, this is normal."),
     ].iter().cloned().collect();
 }

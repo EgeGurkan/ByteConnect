@@ -1057,3 +1057,63 @@ async fn nearby_device_can_be_invited_and_passwordless_join_finds_exact_room() {
     assert_eq!(room(&a, json!({ "do": "accept", "rid": second_rid, "request": req_id }))["ok"], true);
     until("tablet re-enters Second Room!", || names(&b) == ["Second Room! 2"]).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_invitation_does_not_go_to_whoever_took_the_id() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    until("they know each other", || sees(&a, "tablet") && sees(&b, "pc")).await;
+    // They had a session with the password.
+    assert_eq!(a.call(json!({ "op": "paired", "id": "tablet", "node": b.node(), "name": "tablet adı", "os": "Windows" })).await["ok"], true);
+    let b_node = b.node();
+    b.stop().await;
+    // Somebody else calls itself like the device that is away, and is there.
+    let evil = dev(settings("tablet")).await;
+    assert_ne!(evil.node(), b_node);
+    hear(&a, &evil).await;
+    evil.reach(a.node().parse().unwrap(), &addrs(&a)).await.unwrap();
+    until("the real one is gone, the other one is there", || a.live_device("tablet").map_or(false, |c| c.remote_id().to_string() == evil.node())).await;
+
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    let rid = called(&a, "Ev")["rid"].clone();
+    let said = room(&a, json!({ "do": "invite", "rid": rid, "target": "tablet" }));
+    assert!(said["error"].as_str().unwrap_or_default().contains("başka bir cihaz"), "{said}");
+    let c = evil.live(a.node().parse().unwrap()).unwrap();
+    let take = json!({ "op": "take", "rid": rid, "who": { "name": "tablet adı", "device": "tablet", "home": [] } });
+    let answer = evil.ask(&c, "room", take).await.unwrap().2;
+    assert!(answer["doc"].is_null(), "it got the room");
+    assert!(room(&evil, json!({ "do": "status" }))["invited"].as_array().unwrap().is_empty());
+    assert_eq!(members(&a).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_under_a_known_name_of_another_device_is_marked() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    until("they know each other", || sees(&a, "tablet") && sees(&b, "pc")).await;
+    assert_eq!(a.call(json!({ "op": "paired", "id": "tablet", "node": b.node(), "name": "tablet adı", "os": "Windows" })).await["ok"], true);
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    let rid = called(&a, "Ev")["rid"].clone();
+    let ask = |d: &Dev, name: &'static str, device: &'static str| {
+        let (me, to, at) = (d.e.clone(), a.node(), addrs(&a));
+        let v = json!({ "op": "ask", "rid": rid, "have": [], "who": { "name": name, "device": device, "home": [] } });
+        async move {
+            let c = me.reach(to.parse().unwrap(), &at).await.unwrap();
+            assert_eq!(me.ask(&c, "room", v).await.unwrap().2["ok"], true);
+        }
+    };
+    // The device itself, one with its ID, one with its name only, and one that is simply new.
+    ask(&b, "tablet adı", "tablet").await;
+    let (id, name, new) = (dev(settings("x1")).await, dev(settings("x2")).await, dev(settings("x3")).await);
+    ask(&id, "Misafir", "Tab let").await;
+    ask(&name, " Tablet Adı", "900800700").await;
+    ask(&new, "Misafir", "700800900").await;
+    let marks = |a: &Dev| -> Vec<(String, bool)> {
+        let all = called(a, "Ev")["requests"].as_array().unwrap().clone();
+        let mut all: Vec<_> = all.iter().map(|q| (q["device"].as_str().unwrap().to_owned(), q["other"] == true)).collect();
+        all.sort();
+        all
+    };
+    let mark = |device: &str, other| (device.to_owned(), other);
+    assert_eq!(marks(&a), [mark("700800900", false), mark("900800700", true), mark("Tab let", true), mark("tablet", false)]);
+}
