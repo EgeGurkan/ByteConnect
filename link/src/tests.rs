@@ -1,0 +1,1059 @@
+//! Whole devices that talk over the network of this computer, without any relay.
+use crate::{
+    engine::{Engine, Settings},
+    keys::random_hex,
+};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    time::{sleep, timeout, Instant},
+};
+
+struct Dev {
+    e: Arc<Engine>,
+    s: Settings,
+}
+
+impl std::ops::Deref for Dev {
+    type Target = Arc<Engine>;
+    fn deref(&self) -> &Arc<Engine> {
+        &self.e
+    }
+}
+
+/// Every device has a folder of its own, and with it a key.
+fn settings(id: &str) -> Settings {
+    let dir = std::env::temp_dir().join("bytelink-tests").join(random_hex(8));
+    Settings {
+        id: id.into(), name: format!("{id} adı"), user: "deniz".into(), os: "Windows".into(),
+        dir: dir.to_string_lossy().into(), file_key: "machine".into(), relays: vec!["none".into()], port: 1, ..Default::default()
+    }
+}
+
+async fn dev(s: Settings) -> Dev {
+    Dev { e: Engine::start(s.clone()).await.unwrap(), s }
+}
+
+fn addrs(d: &Dev) -> Vec<String> {
+    d.net().unwrap().ep.addr().ip_addrs().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect()
+}
+
+/// `a` hears of `b` on the home network. That puts nobody into a list.
+async fn hear(a: &Dev, b: &Dev) {
+    let v = json!({ "op": "meet", "id": b.s.id, "node": b.node(), "name": b.s.name, "os": "Windows", "addrs": addrs(b) });
+    assert_eq!(a.call(v).await["ok"], true);
+}
+
+/// Both users put the other device into their list.
+async fn meet(a: &Dev, b: &Dev) {
+    for (x, y) in [(a, b), (b, a)] {
+        hear(x, y).await;
+        assert_eq!(x.call(json!({ "op": "add", "id": y.s.id })).await["ok"], true);
+    }
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(25), "never: {what}");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn blocking(d: &Dev, v: Value) -> Value {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(d.call(v)))
+}
+
+fn entry(d: &Dev, id: &str) -> Value {
+    let s = blocking(d, json!({ "op": "status" }));
+    s["devices"].as_array().unwrap().iter().find(|x| x["id"] == id).cloned().unwrap_or_default()
+}
+
+fn sees(d: &Dev, id: &str) -> bool {
+    entry(d, id)["online"] == true
+}
+
+fn texts_with(d: &Dev, id: &str) -> Vec<String> {
+    let all = blocking(d, json!({ "op": "messages", "after": 0 }));
+    let with = all["data"].as_array().unwrap().iter().filter(|m| m["with"] == id);
+    with.map(|m| m["text"].as_str().unwrap().to_owned()).collect()
+}
+
+/// The user of the device says yes to the invitation that is there.
+async fn come_in(d: &Dev) {
+    until("the invitation is there", || room(d, json!({ "do": "status" }))["invited"][0]["rid"].is_string()).await;
+    let rid = room(d, json!({ "do": "status" }))["invited"][0]["rid"].clone();
+    assert_eq!(room(d, json!({ "do": "enter", "rid": rid }))["in"], true);
+}
+
+fn room(d: &Dev, v: Value) -> Value {
+    let mut v = v;
+    v["op"] = json!("room");
+    blocking(d, v)
+}
+
+fn members(d: &Dev) -> Vec<String> {
+    let s = room(d, json!({ "do": "status" }));
+    let all = s["rooms"][0]["members"].as_array().cloned().unwrap_or_default();
+    all.iter().map(|m| m["name"].as_str().unwrap().to_owned()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_is_in_a_list_that_the_user_did_not_put_there() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    hear(&a, &b).await;
+    hear(&b, &a).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(blocking(&a, json!({ "op": "status" }))["devices"], json!([]));
+    assert_eq!(a.call(json!({ "op": "add", "id": "PC" })).await["error"], "add-device-self");
+    // One puts the other into the list. The other one hears nothing of that.
+    assert_eq!(a.call(json!({ "op": "add", "id": "phone" })).await["ok"], true);
+    until("the phone is there", || sees(&a, "phone")).await;
+    assert_eq!((entry(&a, "phone")["listed"].clone(), entry(&a, "phone")["name"].clone()), (json!(true), json!("phone adı")));
+    assert_eq!(blocking(&b, json!({ "op": "status" }))["devices"], json!([]));
+    // So it takes no message either.
+    assert_eq!(a.call(json!({ "op": "send", "to": "phone", "text": "merhaba" })).await["ok"], true);
+    until("the message is refused", || blocking(&a, json!({ "op": "messages" }))["refused"].as_array().unwrap().len() == 1).await;
+    assert!(texts_with(&b, "pc").is_empty());
+    // A name is for this device only, and a removed one is gone at once.
+    a.call(json!({ "op": "rename", "id": "phone", "name": "Telefonum" })).await;
+    assert_eq!(entry(&a, "phone")["alias"], "Telefonum");
+    assert_eq!(a.call(json!({ "op": "remove", "id": "phone" })).await["ok"], true);
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(blocking(&a, json!({ "op": "status" }))["devices"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_waits_for_whoever_is_away() {
+    let (a, c) = (dev(settings("pc")).await, dev(settings("Tablet")).await);
+    meet(&a, &c).await;
+    until("the two see each other", || sees(&a, "Tablet") && sees(&c, "pc")).await;
+    c.stop().await;
+    until("the tablet is away", || !sees(&a, "Tablet")).await;
+    assert_eq!(a.call(json!({ "op": "send", "to": "tablet", "text": "merhaba" })).await["ok"], true);
+    let state = || blocking(&a, json!({ "op": "messages" }))["waiting"].as_array().unwrap().len();
+    assert_eq!(state(), 1);
+    // The sender starts again meanwhile.
+    a.stop().await;
+    let (a, c) = (dev(a.s.clone()).await, dev(c.s.clone()).await);
+    hear(&a, &c).await;
+    until("the message arrives", || texts_with(&c, "pc") == ["merhaba"]).await;
+    until("the sender knows it", || blocking(&a, json!({ "op": "messages" }))["waiting"] == json!([])).await;
+    assert_eq!((texts_with(&a, "Tablet"), a.call(json!({ "op": "clear", "id": "tablet" })).await["ok"].clone()), (vec!["merhaba".to_owned()], json!(true)));
+    assert!(texts_with(&a, "Tablet").is_empty() && texts_with(&c, "pc").len() == 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_id_reaches_the_others_and_a_taken_one_is_noticed() {
+    let (a, b) = (dev(settings("111222333")).await, dev(settings("phone")).await);
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "phone") && sees(&b, "111222333")).await;
+    b.call(json!({ "op": "rename", "id": "111222333", "name": "Ofis" })).await;
+    assert_eq!(a.call(json!({ "op": "claim", "id": "PHONE" })).await["taken"], "online");
+    for free in ["111222333", "ofis"] {
+        assert!(a.call(json!({ "op": "claim", "id": free })).await["taken"].is_null());
+    }
+    let node = a.node();
+    a.update(Settings { id: "ofis".into(), ..a.s.clone() }).await.unwrap();
+    until("the new ID is known", || sees(&b, "ofis") && entry(&b, "111222333").is_null()).await;
+    assert_eq!((entry(&b, "ofis")["alias"].as_str(), entry(&b, "ofis")["listed"].as_bool(), a.node()), (Some("Ofis"), Some(true), node));
+    // Whoever still has the old ID does not end up here.
+    let c = dev(settings("tablet")).await;
+    c.call(json!({ "op": "meet", "id": "111222333", "node": a.node(), "addrs": addrs(&a) })).await;
+    assert_eq!(enter(&c, "111222333", None).await.1["e"], "offline");
+    b.stop().await;
+    until("the phone is away", || !sees(&a, "phone")).await;
+    assert_eq!(a.call(json!({ "op": "claim", "id": "phone" })).await["taken"], "away");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_makes_the_two_known_and_nothing_more() {
+    let (port, mut first) = echo(true).await;
+    let a = dev(Settings { macs: vec!["02:00:00:00:00:01".into()], ..settings("pc") }).await;
+    let b = dev(Settings { desk: port, desk_token: "door".into(), macs: vec!["02:00:00:00:00:02".into()], ..settings("phone") }).await;
+    hear(&a, &b).await;
+    let (_t, r) = enter(&a, "phone", None).await;
+    assert_eq!(r["ok"], true);
+    let line: Value = serde_json::from_str(&first.recv().await.unwrap()).unwrap();
+    assert_eq!((line["friend"].clone(), line["node"].clone(), line["sure"].clone()), (json!(false), json!(a.node()), json!(false)));
+    // The password was right: the apps say so on both sides.
+    assert_eq!(a.call(json!({ "op": "paired", "id": "phone", "name": "x", "os": "Android" })).await["new"], true);
+    assert_eq!(b.call(json!({ "op": "paired", "id": "pc", "node": a.node(), "name": "y", "os": "Windows" })).await["new"], true);
+    until("both know how to wake the other", || entry(&a, "phone")["wake"] == true && entry(&b, "pc")["wake"] == true).await;
+    for (d, id) in [(&a, "phone"), (&b, "pc")] {
+        let e = entry(d, id);
+        assert_eq!((e["known"].clone(), e["listed"].clone(), e["name"].clone()), (json!(true), json!(false), json!(format!("{id} adı"))));
+    }
+    // Known devices may write to each other.
+    b.call(json!({ "op": "send", "to": "pc", "text": "selam" })).await;
+    until("it arrives", || texts_with(&a, "phone") == ["selam"]).await;
+    let (_t, _) = enter(&a, "phone", None).await;
+    let line: Value = serde_json::from_str(&first.recv().await.unwrap()).unwrap();
+    assert_eq!(line["friend"], true);
+    // Somebody else with the password claims to be the computer.
+    let evil = dev(settings("pc")).await;
+    assert_eq!(b.call(json!({ "op": "paired", "id": "pc", "node": evil.node(), "name": "y", "os": "Windows" })).await["new"], false);
+    evil.reach(b.node().parse().unwrap(), &addrs(&b)).await.unwrap();
+    let c = evil.live(b.node().parse().unwrap()).unwrap();
+    assert_eq!(evil.ask(&c, "say", json!([{ "mid": "a".repeat(32), "at": 1, "body": "x" }])).await.unwrap().2["e"], "stranger");
+}
+
+/// Says back what it hears, after the line that the engine writes first.
+async fn echo(first_line: bool) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    echo_on(0, first_line).await
+}
+
+async fn echo_on(port: u16, first_line: bool) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    let l = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut t, _)) = l.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                if first_line {
+                    let mut line = vec![];
+                    while let Ok(b) = t.read_u8().await {
+                        if b == b'\n' {
+                            break;
+                        }
+                        line.push(b);
+                    }
+                    tx.send(String::from_utf8(line).unwrap()).ok();
+                }
+                let (mut r, mut w) = t.split();
+                tokio::io::copy(&mut r, &mut w).await.ok();
+            });
+        }
+    });
+    (port, rx)
+}
+
+async fn enter(d: &Dev, to: &str, token: Option<&str>) -> (TcpStream, Value) {
+    let e = d.call(json!({ "op": "entry" })).await;
+    let mut t = TcpStream::connect(("127.0.0.1", e["port"].as_u64().unwrap() as u16)).await.unwrap();
+    let k = token.unwrap_or(e["k"].as_str().unwrap());
+    t.write_all(format!("{}\n", json!({ "k": k, "to": to })).as_bytes()).await.unwrap();
+    let mut line = vec![];
+    while let Ok(b) = t.read_u8().await {
+        if b == b'\n' {
+            break;
+        }
+        line.push(b);
+    }
+    (t, serde_json::from_slice(&line).unwrap_or_default())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_control_passes_whole_and_only_with_the_token() {
+    let (port, mut first) = echo(true).await;
+    let a = dev(settings("pc")).await;
+    let b = dev(Settings { desk: port, desk_token: "door".into(), ..settings("Phone") }).await;
+    hear(&a, &b).await;
+    let (mut t, r) = enter(&a, "phone", None).await;
+    assert_eq!((r["ok"].as_bool(), r["id"].as_str(), r["direct"].as_bool()), (Some(true), Some("Phone"), Some(true)), "{r}");
+    // A session puts nobody into a list.
+    assert_eq!(blocking(&a, json!({ "op": "status" }))["devices"], json!([]));
+    let line: Value = serde_json::from_str(&first.recv().await.unwrap()).unwrap();
+    assert_eq!((line["k"].as_str(), line["from"].as_str()), (Some("door"), Some("pc")));
+    assert!(line["at"].as_str().unwrap().parse::<std::net::SocketAddr>().is_ok());
+    // More than the room on the way, in both directions at once.
+    let data: Vec<u8> = (0..20u32 << 20).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    let (mut r, mut w) = t.split();
+    let mut back = vec![0; data.len()];
+    let start = Instant::now();
+    timeout(Duration::from_secs(20), async { tokio::join!(async { w.write_all(&data).await.unwrap() }, async { r.read_exact(&mut back).await.unwrap() }) })
+        .await
+        .expect("stuck");
+    assert!(back == data);
+    println!("{:.0} Mbit/s there and back", data.len() as f64 * 16.0 / 1e6 / start.elapsed().as_secs_f64());
+    drop(t);
+    // Another program on this computer does not know the token.
+    let (_, r) = enter(&a, "phone", Some("guess")).await;
+    assert!(r.is_null());
+    // A device that shares nothing says so, and one that is not there is away.
+    hear(&b, &a).await;
+    let (_, r) = enter(&b, "pc", None).await;
+    assert_eq!(r["e"], "not-sharing");
+    assert_eq!(enter(&a, "PC", None).await.1["e"], "self");
+    let (_, r) = timeout(Duration::from_secs(12), enter(&a, "nobody", None)).await.unwrap();
+    assert_eq!(r["e"], "offline");
+    // The other side goes in the middle of it.
+    let (mut t, _) = enter(&a, "phone", None).await;
+    b.stop().await;
+    let mut one = [0];
+    assert!(matches!(timeout(Duration::from_secs(5), t.read(&mut one)).await, Ok(Ok(0) | Err(_))));
+}
+
+/// Takes `n` bytes and says so with one byte, or answers small notes one by one.
+async fn sink(first_line: bool) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut t, _)) = l.accept().await {
+            t.set_nodelay(true).ok();
+            tokio::spawn(async move {
+                while first_line && t.read_u8().await.map_or(false, |b| b != b'\n') {}
+                let mut b = vec![0; 256 << 10];
+                while let Ok(n) = t.read_u64().await {
+                    let mut left = n as usize;
+                    while left > 0 {
+                        let m = left.min(b.len());
+                        let Ok(m) = t.read(&mut b[..m]).await else { return };
+                        left -= m;
+                    }
+                    if t.write_all(&[1]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// Megabits per second for a large file, and the time there and back for a click in microseconds:
+/// the middle one and the one that only one in a hundred is slower than.
+async fn measure(t: &mut TcpStream) -> (f64, u128, u128) {
+    t.set_nodelay(true).ok();
+    let mut times = vec![];
+    for _ in 0..600 {
+        let at = Instant::now();
+        t.write_all(&[&64u64.to_be_bytes()[..], &[7; 64]].concat()).await.unwrap();
+        t.read_u8().await.unwrap();
+        times.push(at.elapsed().as_micros());
+    }
+    times.sort();
+    let (n, block, at) = (400usize << 20, vec![7; 1 << 20], Instant::now());
+    t.write_all(&(n as u64).to_be_bytes()).await.unwrap();
+    for _ in 0..n >> 20 {
+        t.write_all(&block).await.unwrap();
+    }
+    t.read_u8().await.unwrap();
+    (n as f64 * 8.0 / 1e6 / at.elapsed().as_secs_f64(), times[300], times[594])
+}
+
+/// What the way over the engine costs, next to a plain connection on the same computer.
+/// `cargo test --release speed -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn speed() {
+    let (plain, port) = (sink(false).await, sink(true).await);
+    let mut t = TcpStream::connect(("127.0.0.1", plain)).await.unwrap();
+    println!("plain:  {:?}", measure(&mut t).await);
+    let a = dev(settings("pc")).await;
+    let b = dev(Settings { desk: port, desk_token: "door".into(), ..settings("phone") }).await;
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "phone")).await;
+    for _ in 0..3 {
+        let (mut t, r) = enter(&a, "phone", None).await;
+        assert_eq!(r["direct"], true);
+        println!("engine: {:?}", measure(&mut t).await);
+    }
+}
+
+/// How each shared relay does from here. `cargo test relays -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn relays() {
+    use iroh::{endpoint::presets, Endpoint, RelayMode, RelayUrl};
+    for names in [vec!["euc1-1"], vec!["use1-1"], vec!["usw1-1"], vec!["aps1-1"], vec!["euc1-1", "use1-1", "usw1-1", "aps1-1"]] {
+        let map: Vec<RelayUrl> = names.iter().map(|n| format!("https://{n}.relay.n0.iroh.link./").parse().unwrap()).collect();
+        let at = Instant::now();
+        let ep = Endpoint::builder(presets::N0).relay_mode(RelayMode::custom(map)).bind().await.unwrap();
+        timeout(Duration::from_secs(10), ep.online()).await.ok();
+        let online = at.elapsed().as_millis();
+        let public = || ep.addr().ip_addrs().any(|a| matches!(a.ip(), std::net::IpAddr::V4(i) if !i.is_private() && !i.is_loopback() && i.octets()[0] != 26 && i.octets()[0] != 100));
+        while !public() && at.elapsed() < Duration::from_secs(8) {
+            sleep(Duration::from_millis(50)).await;
+        }
+        let home = ep.addr().relay_urls().map(|u| u.to_string()).collect::<Vec<_>>();
+        println!("{names:?}: online {online} ms, public address {} after {} ms, home {home:?}", public(), at.elapsed().as_millis());
+        ep.close().await;
+    }
+}
+
+/// Two devices that know nothing but the ID, over the internet. `cargo test only_the_id -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn only_the_id() {
+    let id = random_hex(8);
+    let (a, b) = tokio::join!(dev(Settings { relays: vec![], port: 0, ..settings("pc") }), dev(Settings { relays: vec![], ..settings(&id) }));
+    let started = Instant::now();
+    let (mut tries, mut c) = (0, None);
+    while c.is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "not reachable");
+        tries += 1;
+        c = a.link(&id, &[]).await.ok();
+    }
+    let room_name = random_hex(6);
+    assert_eq!(room(&b, json!({ "do": "create", "room": room_name, "password": "oda-parolasi" }))["ok"], true);
+    println!("{:?}", started.elapsed());
+    // A third one knows only the name and the password of the room.
+    let g = dev(Settings { relays: vec![], port: 3, ..settings("guest") }).await;
+    let at = Instant::now();
+    let mut last = Value::Null;
+    while at.elapsed() < Duration::from_secs(25) && last["ok"] != true {
+        last = room(&g, json!({ "do": "join", "room": room_name, "password": "oda-parolasi" }));
+        sleep(Duration::from_secs(1)).await;
+    }
+    println!("in the room {:?} after the start: {last}", at.elapsed());
+    assert_eq!(last["ok"], true);
+    println!("reachable {:?} after the start, try {tries}, {:?}", started.elapsed(), crate::wire::way(&c.unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_gets_to_the_door_and_no_further() {
+    let (port, _first) = echo(true).await;
+    let b = dev(Settings { desk: port, desk_token: "door".into(), ..settings("phone") }).await;
+    room(&b, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }));
+    room(&b, json!({ "do": "create", "room": "Oyun", "password": "oda-parolasi" }));
+    let evil = dev(settings("pc")).await;
+    let c = evil.reach(b.node().parse().unwrap(), &addrs(&b)).await.unwrap();
+    // The app asks for the password behind this door.
+    assert_eq!(evil.ask(&c, "desk", json!({ "to": "phone" })).await.unwrap().2["ok"], true);
+    let hi = evil.ask(&c, "hi", Value::Null).await.unwrap().2;
+    assert_eq!(hi, json!({ "ok": true, "id": "phone" }), "no name, no user, no rooms");
+    let rid = room(&b, json!({ "do": "status" }))["rooms"][0]["rid"].clone();
+    let calls = [
+        ("hello", json!({ "id": "phone" })), ("say", json!([])), ("wake", json!({ "macs": ["02:00:00:00:00:01"] })), ("lan", json!({ "rid": rid })),
+        ("room", json!({ "op": "join", "room": "Ev", "password": "x" })), ("room", json!({ "op": "sync", "rid": rid, "digest": "" })),
+        ("room", json!({ "op": "take", "rid": rid })), ("room", json!({ "op": "invite", "rid": rid, "name": "Kötü" })),
+        ("room", json!({ "op": "ask" })), ("room", json!({ "op": "come", "doc": {} })), ("sync", json!({})), ("nonsense", json!({})),
+    ];
+    for (what, v) in calls {
+        let r = evil.ask(&c, what, v.clone()).await.unwrap().2;
+        assert!(r["e"].is_string() && r["doc"].is_null() && r["rooms"].is_null(), "{what} {v}: {r}");
+    }
+    assert_eq!(room(&b, json!({ "do": "status" }))["invited"], json!([]));
+    assert_eq!(blocking(&b, json!({ "op": "status" }))["devices"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_strangers_do_not_keep_a_friend_out() {
+    let (b, friend) = (dev(settings("phone")).await, dev(settings("pc")).await);
+    meet(&b, &friend).await;
+    until("the two see each other", || sees(&b, "pc")).await;
+    let node = b.node().parse().unwrap();
+    let mut all = vec![];
+    for i in 0..70 {
+        let d = dev(settings(&format!("x{i}"))).await;
+        let ok = d.reach(node, &addrs(&b)).await.is_ok();
+        all.push((d, ok));
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert!(all.iter().filter(|(d, ok)| *ok && d.live(node).is_some()).count() <= 64);
+    friend.live(node).unwrap().close(0u32.into(), b"");
+    until("the friend is back", || sees(&friend, "phone") && sees(&b, "pc")).await;
+    for (d, _) in all {
+        d.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_room_lives_on_its_members() {
+    let lan = 30000 + rand::random::<u16>() % 20000;
+    let with = |id: &str| Settings { lan, ..settings(id) };
+    let (a, b, c) = (dev(with("pc")).await, dev(with("phone")).await, dev(with("tablet")).await);
+    meet(&a, &b).await;
+    meet(&b, &c).await;
+    meet(&a, &c).await;
+    until("all see all", || sees(&a, "tablet") && sees(&c, "pc") && sees(&b, "tablet")).await;
+
+    assert_eq!(room(&a, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["error"], "Oda adı veya parola yanlış");
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(room(&b, json!({ "do": "join", "room": "ev", "password": "oda-parolasi" }))["error"], "Oda adı veya parola yanlış");
+    assert_eq!(room(&b, json!({ "do": "join", "room": "Ev", "password": "yanlis-parola" }))["error"], "Oda adı veya parola yanlış");
+    assert_eq!(room(&b, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    // The same name again: with the password one comes in, without it there is no second room.
+    assert!(room(&c, json!({ "do": "create", "room": "Ev", "password": "baska-parola" }))["error"].as_str().unwrap().contains("kullanılıyor"));
+    until("both are in", || members(&a).len() == 2 && members(&b).len() == 2).await;
+
+    // The computer that opened the room goes. The others go on without it.
+    a.stop().await;
+    assert_eq!(room(&c, json!({ "do": "ask", "target": "phone" }))["ok"], true);
+    until("the wish is there", || room(&b, json!({ "do": "status" }))["rooms"][0]["requests"][0]["device"] == "tablet").await;
+    let id = room(&b, json!({ "do": "status" }))["rooms"][0]["requests"][0]["id"].clone();
+    assert_eq!(room(&b, json!({ "do": "accept", "request": id }))["ok"], true);
+    until("the tablet is in", || members(&c).len() == 3).await;
+    assert_eq!(room(&c, json!({ "do": "rename-room", "room": "Oyun" }))["ok"], true);
+    assert_eq!(room(&c, json!({ "do": "say", "text": "merhaba" }))["messages"][0]["me"], true);
+    until("the phone reads it", || room(&b, json!({ "do": "chat", "after": 0 }))["messages"][0]["text"] == "merhaba").await;
+    until("and the new name", || room(&b, json!({ "do": "status" }))["rooms"][0]["name"] == "Oyun").await;
+
+    // The network of the room leads through the tunnel to the bridge of the other device.
+    let s = blocking(&b, json!({ "op": "room-settings" }))["rooms"][0].clone();
+    let status = room(&b, json!({ "do": "status" }));
+    let member = |name: &str| status["rooms"][0]["members"].as_array().unwrap().iter().find(|m| m["name"] == name).unwrap().clone();
+    let port = s["port"].as_u64().unwrap() as u16;
+    assert_eq!((s["secret"].as_str().unwrap().len(), s["ip"].as_str()), (64, status["rooms"][0]["ip"].as_str()));
+    assert!(s["ip"].as_str().unwrap().starts_with(&format!("10.201.{}.", port - lan)), "a port for every room");
+    let _bridge = echo_on(port, false).await;
+    let doors: Vec<&str> = s["peers"].as_array().unwrap().iter().filter_map(|p| p.as_str()?.strip_prefix("tcp:")).collect();
+    assert_eq!(doors.len(), 2);
+    let mut heard = 0;
+    for d in doors {
+        let mut t = TcpStream::connect(d).await.unwrap();
+        t.write_all(b"game").await.unwrap();
+        let mut buf = [0; 4];
+        if matches!(timeout(Duration::from_secs(12), t.read_exact(&mut buf)).await, Ok(Ok(_))) && buf == *b"game" {
+            heard += 1;
+        }
+    }
+    assert_eq!(heard, 1, "the tablet answers, the computer is off");
+
+    // Taken out: it notices, and the password does not bring it back.
+    let secret = s["secret"].clone();
+    assert_eq!(room(&b, json!({ "do": "kick", "member": member("tablet adı")["id"] }))["ok"], true);
+    until("the tablet is out", || room(&c, json!({ "do": "status" }))["removed"][0]["name"].is_string()).await;
+    assert_ne!(blocking(&b, json!({ "op": "room-settings" }))["rooms"][0]["secret"], secret);
+    assert!(blocking(&c, json!({ "op": "room-settings" })).is_null());
+    assert!(room(&c, json!({ "do": "join", "room": "Oyun", "password": "oda-parolasi" }))["error"].as_str().unwrap().contains("çıkarılmış"));
+
+    // The computer comes back and learns what happened.
+    let a = dev(a.s.clone()).await;
+    meet(&b, &a).await;
+    hear(&a, &c).await;
+    until("the computer has the new state", || {
+        let s = room(&a, json!({ "do": "status" }));
+        s["rooms"][0]["name"] == "Oyun" && members(&a).len() == 2 && blocking(&a, json!({ "op": "room-settings" }))["rooms"][0]["secret"] == blocking(&b, json!({ "op": "room-settings" }))["rooms"][0]["secret"]
+    })
+    .await;
+
+    // A device from the list comes in without the password, when its user wants to.
+    assert_eq!(room(&a, json!({ "do": "invite", "target": "tablet" }))["ok"], true);
+    come_in(&c).await;
+    until("the tablet is back", || members(&c).len() == 3 && members(&a).len() == 3).await;
+    assert_eq!(room(&c, json!({ "do": "leave" }))["ok"], true);
+    assert!(room(&c, json!({ "do": "status" }))["rooms"][0].is_null());
+    until("everybody knows that it left", || members(&a).len() == 2 && members(&b).len() == 2).await;
+    assert_eq!(room(&c, json!({ "do": "status" }))["removed"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_name_of_a_device_reaches_its_rooms() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "phone") && sees(&b, "pc")).await;
+    let ev = json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" });
+    assert_eq!(room(&a, ev.clone())["joined"], false);
+    // The same name and password on the other device: it comes into the room that is there.
+    assert_eq!(room(&b, ev)["joined"], true);
+    until("both are in one room", || members(&a).len() == 2 && members(&b) == members(&a)).await;
+    let rename = |name: &str| a.update(Settings { name: name.into(), ..a.s.clone() });
+    rename("Deniz").await.unwrap();
+    until("the phone reads the new name", || members(&b) == ["Deniz", "phone adı"]).await;
+    // A member calls it something else. That stays, until the device gets another name.
+    let id = room(&b, json!({ "do": "status" }))["rooms"][0]["members"][0]["id"].clone();
+    assert_eq!(room(&b, json!({ "do": "rename-member", "member": id, "new-name": "Abim" }))["ok"], true);
+    until("the computer hears that", || members(&a)[0] == "Abim").await;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!((members(&a)[0].as_str(), members(&b)[0].as_str()), ("Abim", "Abim"));
+    assert_eq!(room(&a, json!({ "do": "leave" }))["ok"], true);
+    until("it left", || members(&b).len() == 1).await;
+    rename("Deniz Kaya").await.unwrap();
+    assert_eq!(room(&a, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    until("it came back under its new name", || members(&b).contains(&"Deniz Kaya".to_owned()) && members(&a).len() == 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_of_a_room_may_write_to_each_other() {
+    let (a, b, c) = (dev(settings("pc")).await, dev(settings("phone")).await, dev(settings("tablet")).await);
+    for (x, y) in [(&a, &b), (&b, &a), (&c, &b)] {
+        hear(x, y).await;
+    }
+    let ev = json!({ "room": "Ev", "password": "oda-parolasi" });
+    let with = |op: &str| json!({ "do": op, "room": ev["room"], "password": ev["password"] });
+    assert_eq!(room(&a, with("create"))["ok"], true);
+    assert_eq!(room(&b, with("join"))["ok"], true);
+    until("both are in", || members(&a).len() == 2 && members(&b).len() == 2).await;
+    assert!(entry(&a, "phone").is_null() && entry(&b, "pc").is_null(), "a room puts nobody into a list");
+    let all = room(&a, json!({ "do": "status" }))["rooms"][0]["members"].clone();
+    let phone = all.as_array().unwrap().iter().find(|m| m["device"] == "phone").unwrap()["id"].clone();
+    assert_eq!(room(&a, json!({ "do": "know", "member": phone }))["ok"], true);
+    assert_eq!(a.call(json!({ "op": "send", "to": "phone", "text": "selam" })).await["ok"], true);
+    until("it arrives", || texts_with(&b, "pc") == ["selam"]).await;
+    assert_eq!(b.call(json!({ "op": "send", "to": "pc", "text": "aleykum selam" })).await["ok"], true);
+    until("and the answer", || texts_with(&a, "phone").len() == 2).await;
+    assert_eq!((entry(&b, "pc")["known"].clone(), entry(&b, "pc")["listed"].clone()), (json!(true), json!(false)));
+    // Whoever is in no room with it stays a stranger.
+    assert_eq!(c.call(json!({ "op": "add", "id": "phone" })).await["ok"], true);
+    c.call(json!({ "op": "send", "to": "phone", "text": "x" })).await;
+    until("the message is refused", || blocking(&c, json!({ "op": "messages" }))["refused"].as_array().unwrap().len() == 1).await;
+}
+
+fn port(d: &Dev) -> u16 {
+    addrs(d)[0].rsplit(':').next().unwrap().parse().unwrap()
+}
+
+/// An app that writes a lot and does not read meanwhile, like one that sends pictures while it gets a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lot_in_both_directions_does_not_get_stuck() {
+    const MANY: usize = 36 << 20;
+    let l = tokio::net::TcpSocket::new_v4().unwrap();
+    // Next to nothing waits in the system, so it does not depend on luck.
+    l.set_recv_buffer_size(8 << 10).unwrap();
+    l.set_send_buffer_size(8 << 10).unwrap();
+    l.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let l = l.listen(8).unwrap();
+    let desk = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut t, _)) = l.accept().await {
+            tokio::spawn(async move {
+                while t.read_u8().await.unwrap() != b'\n' {}
+                // More than all buffers on the way together.
+                let (mut b, mut left) = (vec![7; 12 << 20], MANY);
+                while left > 0 {
+                    // Windows takes a single large piece at once, whatever its size.
+                    for part in b.chunks(16 << 10) {
+                        t.write_all(part).await.unwrap();
+                    }
+                    t.read_exact(&mut b).await.unwrap();
+                    left -= b.len();
+                }
+                t.write_all(b"end").await.unwrap();
+            });
+        }
+    });
+    let a = dev(settings("pc")).await;
+    let b = dev(Settings { desk, desk_token: "door".into(), ..settings("phone") }).await;
+    hear(&a, &b).await;
+    for _ in 0..3 {
+        let (t, _) = enter(&a, "phone", None).await;
+        let (mut r, mut w) = t.into_split();
+        let send = async {
+            w.write_all(&vec![7; MANY]).await.unwrap();
+        };
+        let get = async {
+            let mut b = vec![0; MANY + 3];
+            r.read_exact(&mut b).await.unwrap();
+            assert!(b.ends_with(b"end") && b[..MANY].iter().all(|x| *x == 7));
+        };
+        timeout(Duration::from_secs(6), async { tokio::join!(send, get) }).await.expect("stuck");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_outlives_a_device_that_does_not_answer_for_a_while() {
+    let (port, _first) = echo(true).await;
+    let a = dev(settings("pc")).await;
+    // The phone has a world of its own, so that only the phone stands still.
+    let s = Settings { desk: port, desk_token: "door".into(), ..settings("phone") };
+    let phone = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let b = phone.spawn(dev(s)).await.unwrap();
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "phone") && sees(&b, "pc")).await;
+    let (mut t, r) = enter(&a, "phone", None).await;
+    assert_eq!(r["ok"], true);
+    let old = a.live_device("phone").unwrap();
+    // The phone is busy with something else. The computer has news for it and asks in vain.
+    let busy = b.e.clone();
+    std::thread::spawn(move || {
+        let _all = busy.book.lock().unwrap();
+        std::thread::sleep(Duration::from_millis(6500));
+    });
+    sleep(Duration::from_millis(200)).await;
+    a.call(json!({ "op": "send", "to": "phone", "text": "haber" })).await;
+    until("the computer looks for another way", || a.live_device("phone").map_or(true, |c| c.stable_id() != old.stable_id())).await;
+    assert!(old.close_reason().is_none());
+    t.write_all(b"still here").await.unwrap();
+    let mut buf = [0; 10];
+    timeout(Duration::from_secs(10), t.read_exact(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf, b"still here");
+    // The news arrives too, on whatever connection.
+    until("the phone has the message", || texts_with(&b, "pc") == ["haber"]).await;
+    drop(t);
+    until("nothing is carried any more", || a.loads.lock().unwrap().is_empty() && b.loads.lock().unwrap().is_empty()).await;
+    phone.shutdown_background();
+}
+
+/// The other side of a session, by hand. Returns the bytes of the echo, or nothing when it ended.
+async fn say(s: &mut iroh::endpoint::SendStream, r: &mut iroh::endpoint::RecvStream, text: &[u8]) -> Option<Vec<u8>> {
+    s.write_all(&[&(text.len() as u32).to_be_bytes()[..], text].concat()).await.ok()?;
+    loop {
+        let mut head = [0; 4];
+        r.read_exact(&mut head).await.ok()?;
+        if head[0] & 0x80 == 0 {
+            let mut b = vec![0; u32::from_be_bytes(head) as usize];
+            r.read_exact(&mut b).await.ok()?;
+            return Some(b);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_that_stands_still_ends() {
+    let (port, _first) = echo(true).await;
+    let a = dev(settings("pc")).await;
+    let b = dev(Settings { desk: port, desk_token: "door".into(), ..settings("phone") }).await;
+    hear(&a, &b).await;
+    let c = a.link("phone", &[]).await.unwrap();
+    // An older version says nothing about itself, and stays as long as it likes.
+    let (mut s, mut r, reply) = a.ask(&c, "desk", Value::Null).await.unwrap();
+    assert_eq!(reply["ok"], true);
+    sleep(Duration::from_millis(9500)).await;
+    assert_eq!(say(&mut s, &mut r, b"old").await.unwrap(), b"old");
+    // This one said once that it is there, and then stands still.
+    s.write_all(&(1u32 << 31).to_be_bytes()).await.unwrap();
+    assert_eq!(say(&mut s, &mut r, b"new").await.unwrap(), b"new");
+    let t = Instant::now();
+    let mut rest = [0; 64];
+    while timeout(Duration::from_secs(12), r.read(&mut rest)).await.expect("never: it ends").is_ok_and(|n| n.is_some()) {}
+    assert!((7500..11000).contains(&t.elapsed().as_millis()), "after {:?}", t.elapsed());
+    // The connection itself is fine, so the next session starts at once.
+    let (mut t, _) = enter(&a, "phone", None).await;
+    sleep(Duration::from_millis(9500)).await;
+    t.write_all(b"again").await.unwrap();
+    let mut buf = [0; 5];
+    timeout(Duration::from_secs(2), t.read_exact(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf, b"again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_port_stays_when_the_id_changes() {
+    let b = dev(settings("pc")).await;
+    let free = port(&b);
+    b.stop().await;
+    let b = dev(Settings { port: free, ..b.s.clone() }).await;
+    for id in ["ofis", "salon", "pc"] {
+        assert_eq!(port(&b), free);
+        b.update(Settings { id: id.into(), port: free, ..b.s.clone() }).await.unwrap();
+    }
+    assert_eq!(port(&b), free);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_address_that_leads_to_another_device_does_not_matter() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    let old = port(&b);
+    b.stop().await;
+    // The tablet has the address of the phone now.
+    let c = dev(Settings { port: old, ..settings("tablet") }).await;
+    assert_eq!(port(&c), old);
+    let b = dev(b.s.clone()).await;
+    let all: Vec<String> = [&c, &a, &b].iter().flat_map(|d| addrs(d)).collect();
+    a.call(json!({ "op": "meet", "id": "phone", "node": b.node(), "addrs": [] })).await;
+    for _ in 0..4 {
+        let t = Instant::now();
+        let con = a.link("phone", &all).await.unwrap();
+        assert_eq!(con.remote_id(), b.net().unwrap().ep.id());
+        assert!(t.elapsed() < Duration::from_secs(2), "after {:?}", t.elapsed());
+        con.close(0u32.into(), b"");
+        until("it is gone", || a.live_device("phone").is_none()).await;
+    }
+    assert!(!sees(&a, "tablet"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_address_does_not_wait_for_a_try_with_the_old_one() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    let old = addrs(&b);
+    a.call(json!({ "op": "meet", "id": "phone", "node": b.node(), "addrs": [] })).await;
+    b.stop().await;
+    let t = Instant::now();
+    let new = async {
+        sleep(Duration::from_millis(700)).await;
+        let b = dev(b.s.clone()).await;
+        let t = Instant::now();
+        assert!(a.link("phone", &addrs(&b)).await.is_ok(), "the key stays, also after a new start");
+        assert!(t.elapsed() < Duration::from_secs(2), "after {:?}", t.elapsed());
+        b
+    };
+    // Those that waited get the same connection.
+    let (one, two, b) = tokio::join!(a.link("phone", &old), a.link("phone", &old), new);
+    assert!(one.is_ok() && two.is_ok() && t.elapsed() < Duration::from_secs(4), "after {:?}", t.elapsed());
+    b.stop().await;
+    until("it is gone", || a.live_device("phone").is_none()).await;
+    // Nobody is there: two at the same time do not take longer than one.
+    let t = Instant::now();
+    let (one, two) = tokio::join!(a.link("phone", &old), a.link("phone", &old));
+    assert!(one.is_err() && two.is_err() && t.elapsed() < Duration::from_secs(11), "after {:?}", t.elapsed());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_is_taken_out_hears_it_at_once_and_stays_out() {
+    let (a, b, c) = (dev(settings("pc")).await, dev(settings("phone")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    meet(&b, &c).await;
+    meet(&a, &c).await;
+    until("all see all", || sees(&a, "tablet") && sees(&c, "pc") && sees(&b, "tablet")).await;
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(room(&b, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(room(&c, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    until("all are in", || [&a, &b, &c].iter().all(|d| members(d).len() == 3)).await;
+    // Everything is even: from here on the tablet would ask by itself only every half minute.
+    sleep(Duration::from_secs(3)).await;
+    a.stop().await;
+    let status = room(&b, json!({ "do": "status" }));
+    let id = status["rooms"][0]["members"].as_array().unwrap().iter().find(|m| m["device"] == "tablet").unwrap()["id"].clone();
+    assert_eq!(room(&b, json!({ "do": "kick", "member": id }))["ok"], true);
+    let t = Instant::now();
+    until("the tablet is out", || room(&c, json!({ "do": "status" }))["removed"][0]["name"].is_string()).await;
+    assert!(t.elapsed() < Duration::from_secs(3), "after {:?}", t.elapsed());
+
+    // The computer was away and still has the tablet in its room. That does not bring it back.
+    b.stop().await;
+    let a = dev(a.s.clone()).await;
+    assert_eq!(members(&a).len(), 3);
+    meet(&a, &c).await;
+    until("the computer knows it", || members(&a).len() == 2).await;
+    assert!(room(&c, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["error"].as_str().unwrap().contains("çıkarılmış"));
+    let s = room(&c, json!({ "do": "status" }));
+    assert!(s["rooms"][0].is_null() && s["removed"][0]["name"] == "Ev");
+
+    // Only when a member asks for it.
+    assert_eq!(room(&a, json!({ "do": "invite", "target": "tablet" }))["ok"], true);
+    come_in(&c).await;
+    until("the tablet is back", || members(&c).len() == 3 && members(&a).len() == 3).await;
+    let b = dev(b.s.clone()).await;
+    meet(&a, &b).await;
+    hear(&b, &c).await;
+    until("the phone knows it too", || members(&b).len() == 3).await;
+    until("and sees the tablet", || sees(&b, "tablet")).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!([&a, &b, &c].iter().all(|d| members(d).len() == 3));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn anybody_with_the_password_comes_in_by_an_invitation() {
+    let a = dev(settings("pc")).await;
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Oyun", "password": "oda-parolasi" }))["ok"], true);
+    let text = room(&a, json!({ "do": "make-invite" }))["text"].clone();
+    // The two never heard of each other.
+    let g = dev(settings("987654321")).await;
+    assert_eq!(room(&g, json!({ "do": "join", "room": "Oyun", "password": "oda-parolasi" }))["error"], "Odadan kimse şu an çevrimiçi değil");
+    assert_eq!(room(&g, json!({ "do": "read-invite", "text": "byteconnect-oda:AAAA" }))["error"], "Davet geçersiz");
+    assert_eq!(room(&g, json!({ "do": "read-invite", "text": text }))["room"], "Oyun");
+    // Without relays the guest has to know the address too.
+    g.reach(a.net().unwrap().ep.id(), &addrs(&a)).await.unwrap();
+    assert_eq!(room(&g, json!({ "do": "join", "room": "Oyun", "password": "nein-nein" }))["error"], "Oda adı veya parola yanlış");
+    assert_eq!(room(&g, json!({ "do": "join", "room": "Oyun", "password": "oda-parolasi" }))["ok"], true);
+    until("both are in", || members(&a).len() == 2 && members(&g).len() == 2).await;
+    for d in [&a, &g] {
+        assert_eq!(blocking(d, json!({ "op": "status" }))["devices"], json!([]), "a member of a room is in no list");
+    }
+    for _ in 0..10 {
+        room(&g, json!({ "do": "leave" }));
+        room(&g, json!({ "do": "join", "room": "Oyun", "password": "nein-nein" }));
+    }
+    assert!(room(&g, json!({ "do": "join", "room": "Oyun", "password": "oda-parolasi" }))["error"].as_str().unwrap().contains("fazla deneme"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_lost_when_the_app_starts_again() {
+    let a = dev(settings("pc")).await;
+    room(&a, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }));
+    let phone = dev(settings("phone")).await;
+    meet(&a, &phone).await;
+    let node = a.node();
+    a.call(json!({ "op": "rename", "id": "phone", "name": "Telefonum" })).await;
+    phone.stop().await;
+    a.call(json!({ "op": "send", "to": "phone", "text": "selam" })).await;
+    let before = blocking(&a, json!({ "op": "room-settings" }));
+    a.stop().await;
+    let file = std::fs::read_to_string(std::path::Path::new(&a.s.dir).join("room.dat")).unwrap();
+    assert!(!file.contains('{') && !file.contains("secret"));
+    let a = dev(Settings { lan: 5, ..a.s.clone() }).await;
+    assert_eq!(members(&a), ["pc adı"]);
+    assert!(before.is_null(), "no bridge, no network");
+    assert_eq!(blocking(&a, json!({ "op": "room-settings" }))["rooms"][0]["ip"], room(&a, json!({ "do": "status" }))["rooms"][0]["ip"]);
+    assert_eq!((entry(&a, "phone")["alias"].as_str(), entry(&a, "phone")["listed"].as_bool()), (Some("Telefonum"), Some(true)));
+    assert_eq!((texts_with(&a, "phone"), a.node()), (vec!["selam".to_owned()], node.clone()));
+    // The files of another machine are of no use here.
+    let b = dev(Settings { file_key: "other".into(), ..a.s.clone() }).await;
+    assert!(members(&b).is_empty() && b.node() != node);
+}
+
+fn names(d: &Dev) -> Vec<String> {
+    let s = room(d, json!({ "do": "status" }));
+    s["rooms"].as_array().unwrap().iter().map(|r| format!("{} {}", r["name"].as_str().unwrap(), r["members"].as_array().unwrap().len())).collect()
+}
+
+/// The room of that name.
+fn called(d: &Dev, name: &str) -> Value {
+    let s = room(d, json!({ "do": "status" }));
+    s["rooms"].as_array().unwrap().iter().find(|r| r["name"] == name).cloned().unwrap_or_default()
+}
+
+fn texts(d: &Dev, name: &str) -> Vec<String> {
+    let s = room(d, json!({ "do": "chat", "rid": called(d, name)["rid"] }));
+    s["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_is_in_several_rooms_at_once() {
+    let with = |id: &str| Settings { lan: 21300, ..settings(id) };
+    let (a, b, c) = (dev(with("pc")).await, dev(with("phone")).await, dev(with("tablet")).await);
+    meet(&a, &b).await;
+    meet(&b, &c).await;
+    meet(&a, &c).await;
+    until("all see all", || sees(&a, "tablet") && sees(&c, "pc") && sees(&b, "tablet")).await;
+    for name in ["Ev", "Oyun"] {
+        assert_eq!(room(&a, json!({ "do": "create", "room": name, "password": "oda-parolasi" }))["ok"], true);
+    }
+    assert!(room(&a, json!({ "do": "create", "room": "Oyun", "password": "oda-parolasi" }))["error"].as_str().unwrap().contains("zaten var"));
+    assert!(room(&a, json!({ "do": "leave" }))["error"].is_string(), "the app has to say which room it means");
+
+    // One comes in with the password. The other asks with the ID, and says which room it should be.
+    assert_eq!(room(&b, json!({ "do": "join", "room": "Oyun", "password": "oda-parolasi" }))["ok"], true);
+    let which = room(&c, json!({ "do": "ask", "target": "pc" }))["choose"].clone();
+    assert_eq!(which.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Ev", "Oyun"]);
+    assert_eq!(room(&c, json!({ "do": "status" }))["waiting"], json!([]));
+    assert_eq!(room(&c, json!({ "do": "ask", "target": "pc", "rid": which[0]["rid"] }))["ok"], true);
+    assert_eq!(room(&c, json!({ "do": "status" }))["waiting"][0]["name"], "Ev");
+    until("the wish is there", || called(&a, "Ev")["requests"][0]["device"] == "tablet").await;
+    assert_eq!(called(&a, "Oyun")["requests"], json!([]));
+    let id = called(&a, "Ev")["requests"][0]["id"].clone();
+    assert_eq!(room(&a, json!({ "do": "accept", "rid": which[0]["rid"], "request": id }))["ok"], true);
+    until("both rooms are full", || names(&a) == ["Ev 2", "Oyun 2"] && names(&b) == ["Oyun 2"] && names(&c) == ["Ev 2"]).await;
+    assert_eq!(room(&c, json!({ "do": "status" }))["waiting"], json!([]));
+    // The only other room of that device needs no question.
+    assert_eq!(room(&b, json!({ "do": "ask", "target": "pc" }))["ok"], true);
+    assert_eq!(room(&b, json!({ "do": "status" }))["waiting"][0]["name"], "Ev");
+    assert_eq!(room(&b, json!({ "do": "cancel", "target": "phone", "rid": "" }))["ok"], true);
+    assert_eq!(room(&b, json!({ "do": "status" }))["waiting"].as_array().unwrap().len(), 1, "another request stays");
+    assert_eq!(room(&b, json!({ "do": "cancel" }))["ok"], true);
+    until("the wish is gone", || called(&a, "Ev")["requests"] == json!([])).await;
+
+    // What is said in one room stays there.
+    assert_eq!(room(&b, json!({ "do": "say", "text": "oyundan" }))["ok"], true);
+    assert_eq!(room(&c, json!({ "do": "say", "text": "evden" }))["ok"], true);
+    until("the computer reads both", || texts(&a, "Ev") == ["evden"] && texts(&a, "Oyun") == ["oyundan"]).await;
+    assert_eq!((texts(&b, "Oyun"), texts(&c, "Ev")), (vec!["oyundan".to_owned()], vec!["evden".to_owned()]));
+
+    // Every room is a network of its own, and each has its own switch.
+    let s = blocking(&a, json!({ "op": "room-settings" }));
+    let all = s["rooms"].as_array().unwrap();
+    assert_eq!(all.len(), 2);
+    for k in ["network", "secret", "ip", "port"] {
+        assert_ne!(all[0][k], all[1][k], "{k}");
+    }
+    assert!(all.iter().all(|r| r["peers"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().starts_with("tcp:127.0.0.1:"))));
+    let rid = called(&a, "Oyun")["rid"].clone();
+    assert_eq!(room(&a, json!({ "do": "switch", "rid": rid, "on": false }))["ok"], true);
+    let s = blocking(&a, json!({ "op": "room-settings" }));
+    assert_eq!((s["rooms"].as_array().unwrap().len(), called(&a, "Oyun")["on"].clone(), called(&a, "Ev")["on"].clone()), (1, json!(false), json!(true)));
+    assert_eq!(names(&a), ["Ev 2", "Oyun 2"], "switched off is not left");
+
+    // A device from the list is invited, although it is in another room.
+    let rid = called(&a, "Ev")["rid"].clone();
+    assert_eq!(room(&a, json!({ "do": "invite", "rid": rid, "target": "phone" }))["ok"], true);
+    until("the invitation is there", || room(&b, json!({ "do": "status" }))["invited"][0] == json!({ "rid": rid, "name": "Ev", "by": "pc adı" })).await;
+    assert_eq!(names(&b), ["Oyun 2"], "nobody is taken into a room without a yes");
+    assert_eq!(room(&b, json!({ "do": "refuse", "rid": rid }))["ok"], true);
+    assert!(room(&b, json!({ "do": "enter", "rid": rid }))["error"].is_string());
+    assert_eq!(room(&a, json!({ "do": "invite", "rid": rid, "target": "phone" }))["ok"], true);
+    come_in(&b).await;
+    until("the phone is in both", || names(&b) == ["Oyun 2", "Ev 3"] && names(&c) == ["Ev 3"]).await;
+    // Out of one room, and still in the other.
+    let phone = called(&a, "Ev")["members"].as_array().unwrap().iter().find(|m| m["device"] == "phone").unwrap()["id"].clone();
+    assert_eq!(room(&a, json!({ "do": "kick", "rid": rid, "member": phone }))["ok"], true);
+    until("the phone is out of one", || names(&b) == ["Oyun 2"] && names(&c) == ["Ev 2"]).await;
+    let s = room(&b, json!({ "do": "status" }));
+    assert_eq!((s["removed"][0]["name"].clone(), s["removed"].as_array().unwrap().len()), (json!("Ev"), 1));
+    assert_eq!(room(&b, json!({ "do": "seen-removed", "rid": rid }))["ok"], true);
+    assert_eq!(room(&b, json!({ "do": "status" }))["removed"], json!([]));
+
+    // Nothing of that is lost when the app starts again.
+    a.stop().await;
+    let a = dev(a.s.clone()).await;
+    assert_eq!((names(&a), called(&a, "Oyun")["on"].clone()), (vec!["Ev 2".to_owned(), "Oyun 2".to_owned()], json!(false)));
+    assert_eq!(room(&a, json!({ "do": "leave", "rid": rid }))["ok"], true);
+    assert_eq!(names(&a), ["Oyun 2"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn passwordless_join_sends_request_that_any_member_can_accept_or_reject() {
+    let lan = 30000 + rand::random::<u16>() % 20000;
+    let with = |id: &str| Settings { lan, ..settings(id) };
+    let (a, b, c) = (dev(with("pc")).await, dev(with("phone")).await, dev(with("tablet")).await);
+    meet(&a, &b).await;
+    meet(&b, &c).await;
+    meet(&a, &c).await;
+    until("all see all", || sees(&a, "tablet") && sees(&c, "pc") && sees(&b, "tablet")).await;
+
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Example Room", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(room(&b, json!({ "do": "join", "room": "Example Room", "password": "oda-parolasi" }))["ok"], true);
+    until("both are in", || members(&a).len() == 2 && members(&b).len() == 2).await;
+
+    // Empty password sends a join request visible to every member in the room.
+    let res = room(&c, json!({ "do": "join", "room": "Example Room", "password": "" }));
+    assert_eq!((res["ok"].clone(), res["requested"].clone()), (json!(true), json!(true)));
+    until("both members see the request", || {
+        room(&a, json!({ "do": "status" }))["rooms"][0]["requests"][0]["device"] == "tablet"
+            && room(&b, json!({ "do": "status" }))["rooms"][0]["requests"][0]["device"] == "tablet"
+    })
+    .await;
+
+    // Any member (here B, not the creator A) can reject the request.
+    let req_id = room(&b, json!({ "do": "status" }))["rooms"][0]["requests"][0]["id"].clone();
+    assert_eq!(room(&b, json!({ "do": "reject", "request": req_id }))["ok"], true);
+    until("request disappears for both and tablet stays out", || {
+        room(&a, json!({ "do": "status" }))["rooms"][0]["requests"].as_array().map_or(false, Vec::is_empty)
+            && room(&b, json!({ "do": "status" }))["rooms"][0]["requests"].as_array().map_or(false, Vec::is_empty)
+            && room(&c, json!({ "do": "status" }))["waiting"].as_array().map_or(false, Vec::is_empty)
+    })
+    .await;
+    assert!(members(&c).is_empty());
+
+    // Room names are case-sensitive: wrong case does not find the room.
+    let wrong_case = room(&c, json!({ "do": "join", "room": "example room", "password": "" }));
+    assert_eq!(wrong_case["error"], "Bu adda bir oda bulunamadı");
+
+    // A second passwordless request with exact case can be approved by any member (B).
+    let res = room(&c, json!({ "do": "join", "room": "Example Room", "password": "" }));
+    assert_eq!((res["ok"].clone(), res["requested"].clone()), (json!(true), json!(true)));
+    until("request arrives again", || {
+        room(&a, json!({ "do": "status" }))["rooms"][0]["requests"][0]["device"] == "tablet"
+            && room(&b, json!({ "do": "status" }))["rooms"][0]["requests"][0]["device"] == "tablet"
+    })
+    .await;
+    let req_id = room(&b, json!({ "do": "status" }))["rooms"][0]["requests"][0]["id"].clone();
+    assert_eq!(room(&b, json!({ "do": "accept", "request": req_id }))["ok"], true);
+    until("tablet joins and request clears", || {
+        members(&c).len() == 3
+            && members(&a).len() == 3
+            && members(&b).len() == 3
+            && room(&a, json!({ "do": "status" }))["rooms"][0]["requests"].as_array().map_or(false, Vec::is_empty)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nearby_device_can_be_invited_and_passwordless_join_finds_exact_room() {
+    let lan = 30000 + rand::random::<u16>() % 20000;
+    let with = |id: &str| Settings { lan, ..settings(id) };
+    let (a, b) = (dev(with("pc")).await, dev(with("tablet")).await);
+    // Only heard on the local network (Yakındakiler), never added to Cihazlar.
+    hear(&a, &b).await;
+    hear(&b, &a).await;
+
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Example Room", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Second Room!", "password": "oda-parolasi" }))["ok"], true);
+    let second_rid = called(&a, "Second Room!")["rid"].clone();
+
+    // Invite a nearby non-friend device directly to Second Room! and accept from Davetlerim.
+    assert_eq!(room(&a, json!({ "do": "invite", "rid": second_rid, "target": "tablet" }))["ok"], true);
+    until("nearby tablet receives invitation with inviter name", || {
+        room(&b, json!({ "do": "status" }))["invited"][0] == json!({ "rid": second_rid, "name": "Second Room!", "by": "pc adı" })
+    })
+    .await;
+    assert_eq!(room(&b, json!({ "do": "enter", "rid": second_rid }))["in"], true);
+    until("tablet is in Second Room!", || names(&b) == ["Second Room! 2"] && called(&a, "Second Room!")["members"].as_array().unwrap().len() == 2).await;
+
+    // Leave Second Room! and re-join using passwordless join request by exact room name.
+    assert_eq!(room(&b, json!({ "do": "leave", "rid": second_rid }))["ok"], true);
+    until("pc sees tablet left Second Room!", || called(&a, "Second Room!")["members"].as_array().unwrap().len() == 1).await;
+
+    let res = room(&b, json!({ "do": "join", "room": "Second Room!", "password": "" }));
+    assert_eq!((res["ok"].clone(), res["requested"].clone()), (json!(true), json!(true)));
+    until("Second Room! gets request while Example Room stays empty", || {
+        called(&a, "Second Room!")["requests"][0]["device"] == "tablet"
+            && called(&a, "Example Room")["requests"].as_array().map_or(false, Vec::is_empty)
+    })
+    .await;
+    let req_id = called(&a, "Second Room!")["requests"][0]["id"].clone();
+    assert_eq!(room(&a, json!({ "do": "accept", "rid": second_rid, "request": req_id }))["ok"], true);
+    until("tablet re-enters Second Room!", || names(&b) == ["Second Room! 2"]).await;
+}

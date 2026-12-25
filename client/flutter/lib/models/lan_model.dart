@@ -1,0 +1,449 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import '../common.dart';
+import '../common/widgets/device_messages.dart';
+import 'message_model.dart';
+import 'peer_tab_model.dart';
+import 'platform_model.dart';
+
+class LanMember {
+  final int id;
+  final String name;
+  final String device;
+  final String ip;
+  final bool me;
+
+  /// Answers the room. The network itself knows better while it runs.
+  final bool seen;
+
+  /// The app talks to this device directly, not over a relay.
+  final bool direct;
+  LanMember(Map<String, dynamic> j)
+      : id = j['id'] ?? 0,
+        name = j['name'] ?? '',
+        device = j['device'] ?? '',
+        ip = j['ip'] ?? '',
+        me = j['me'] == true,
+        seen = j['online'] == true,
+        direct = j['direct'] == true;
+}
+
+class LanRequest {
+  final int id;
+  final String name;
+  final String device;
+  LanRequest(Map<String, dynamic> j)
+      : id = j['id'] ?? 0,
+        name = j['name'] ?? '',
+        device = j['device'] ?? '';
+}
+
+class LanNode {
+  final bool direct;
+
+  /// Over the connection of the app, which may be relayed itself.
+  final bool tunnel;
+  final int ms;
+  LanNode(Map<String, dynamic> j)
+      : direct = j['direct'] == true,
+        tunnel = j['tunnel'] == true,
+        ms = j['ms'] ?? 0;
+
+  bool isDirect(LanMember m) => direct && (!tunnel || m.direct);
+}
+
+List<Map<String, dynamic>> _maps(dynamic list) => [
+      for (final m in list is List ? list : const [])
+        Map<String, dynamic>.from(m)
+    ];
+
+/// One of the rooms of this device, and its network.
+class LanRoom {
+  final Map<String, dynamic> _json;
+  final Map<String, dynamic> _network;
+
+  /// off, permission, starting, on or error
+  final String state;
+
+  LanRoom(this._json, Map<String, dynamic> network)
+      : _network = _maps(network['detail']?['rooms'])
+                .firstWhereOrNull((r) => r['ip'] == _address(_json['ip'])) ??
+            const {},
+        state = _json['on'] == false
+            ? 'off'
+            : _stateOf(network, _address(_json['ip']));
+
+  static String _address(dynamic ip) => (ip ?? '').toString().split('/').first;
+
+  /// The rooms share one program. While it runs, each of them may still be on its way.
+  static String _stateOf(Map<String, dynamic> network, String ip) {
+    final all = network['state'] ?? 'off';
+    if (all != 'on') return all;
+    final own = _maps(network['detail']?['rooms'])
+        .firstWhereOrNull((r) => r['ip'] == ip);
+    if (own?['running'] == true) return 'on';
+    return (own?['error'] ?? '').isEmpty ? 'starting' : 'error';
+  }
+
+  String get rid => _json['rid'] ?? '';
+  String get name => _json['name'] ?? '';
+  String get ip => _address(_json['ip']);
+
+  /// What the user chose for this room.
+  bool get on => _json['on'] != false;
+
+  /// The number of the last chat message.
+  int get lastChat => _json['chat'] ?? 0;
+
+  late final List<LanMember> members =
+      _maps(_json['members']).map(LanMember.new).toList();
+  late final List<LanRequest> requests =
+      _maps(_json['requests']).map(LanRequest.new).toList();
+
+  /// The members that this device reaches now, by address.
+  late final Map<String, LanNode> nodes = {
+    for (final n in _maps(_network['nodes'])) '${n['ip']}': LanNode(n)
+  };
+
+  bool isOnline(LanMember m) =>
+      m.me ? state == 'on' : (state == 'on' ? nodes.containsKey(m.ip) : m.seen);
+}
+
+/// A request that no member has answered yet.
+class LanWish {
+  final String target;
+  final String rid;
+  final String room;
+
+  /// An invitation that the user accepted. The device that sent it is off right now.
+  final bool invited;
+  LanWish(Map<String, dynamic> j)
+      : target = j['target'] ?? '',
+        rid = j['rid'] ?? '',
+        room = j['name'] ?? '',
+        invited = j['invited'] == true;
+}
+
+/// Another device wants this one in a room.
+class LanInvitation {
+  final String rid;
+  final String room;
+  final String by;
+  LanInvitation(Map<String, dynamic> j)
+      : rid = j['rid'] ?? '',
+        room = j['name'] ?? '',
+        by = j['by'] ?? '';
+}
+
+/// What the core says about the rooms of this device and about their networks.
+class LanStatus {
+  final Map<String, dynamic> json;
+  LanStatus(this.json);
+
+  Map<String, dynamic> get _network => json['network'] is Map
+      ? Map<String, dynamic>.from(json['network'])
+      : const {};
+
+  late final List<LanRoom> rooms =
+      _maps(json['rooms']).map((r) => LanRoom(r, _network)).toList();
+  late final List<LanWish> waiting =
+      _maps(json['waiting']).map(LanWish.new).toList();
+
+  /// Rooms that a member took this device out of: id and name.
+  late final Map<String, String> removed = {
+    for (final r in _maps(json['removed'])) '${r['rid']}': '${r['name']}'
+  };
+
+  late final List<LanInvitation> invitations =
+      _maps(json['invited']).map(LanInvitation.new).toList();
+  String get state => _network['state'] ?? 'off';
+
+  LanRoom? room(String rid) => rooms.firstWhereOrNull((r) => r.rid == rid);
+}
+
+class RoomMessage {
+  final int id;
+  final String name;
+  final String text;
+  final bool mine;
+  final DateTime at;
+  RoomMessage(Map<String, dynamic> j)
+      : id = j['id'] ?? 0,
+        name = j['name'] ?? '',
+        text = j['text'] ?? '',
+        mine = j['me'] == true,
+        at = DateTime.fromMillisecondsSinceEpoch((j['at'] ?? 0) * 1000);
+}
+
+class LanModel {
+  static const invitation = 'byteconnect-oda:';
+  static const _optionChatRead = 'room-chats-seen';
+  static const _option = 'enable-lan-bridge';
+
+  /// On Android the user has to allow the virtual network once, so it starts switched off.
+  static const _androidOption = 'lan-bridge-on';
+
+  final status = LanStatus({}).obs;
+
+  /// The network as a whole. Each room has its own switch besides.
+  final on = false.obs;
+
+  /// Another VPN has the only place that a phone has for one. So the rooms are off.
+  final vpnInPlace = false.obs;
+
+  /// By room.
+  final chats = <String, List<RoomMessage>>{}.obs;
+  final unread = <String, int>{}.obs;
+  String? openChat;
+  final Set<String> _known = {};
+  bool _started = false;
+  bool _first = true;
+
+  bool get _visible =>
+      gFFI.peerTabModel.currentTab == PeerTabIndex.bridge.index;
+
+  /// Somebody waits at the door of a room, invites this device, or wrote something.
+  bool get hasNews =>
+      status.value.invitations.isNotEmpty ||
+      status.value.rooms.any((r) => r.requests.isNotEmpty) ||
+      unread.values.any((n) => n > 0);
+
+  bool isOn(LanRoom r) => on.value && r.on;
+
+  void start() {
+    if (_started || isWeb || isIOS) return;
+    _started = true;
+    () async {
+      while (true) {
+        try {
+          await refresh();
+        } catch (e) {
+          debugPrint('lan bridge: $e');
+        }
+        await Future.delayed(
+            Duration(seconds: openChat != null ? 1 : (_visible ? 2 : 6)));
+      }
+    }();
+  }
+
+  Future<Map<String, dynamic>> _ask(Map<String, dynamic> request) async {
+    final reply = await bind.mainGetCommon(key: 'lan:${jsonEncode(request)}');
+    return reply.isEmpty ? {} : Map<String, dynamic>.from(jsonDecode(reply));
+  }
+
+  Future<void> refresh() async {
+    final json = await _ask({'op': 'status'});
+    if (json.isEmpty) return;
+    if (isAndroid) {
+      final s = await gFFI.invokeMethodWithResult<String>('lan_status');
+      if (s != null && s.isNotEmpty) json['network'] = jsonDecode(s);
+    }
+    on.value = isAndroid
+        ? bind.mainGetLocalOption(key: _androidOption) == 'Y'
+        : mainGetBoolOptionSync(_option);
+    vpnInPlace.value = isAndroid && !on.value && await otherVpn();
+    final next = LanStatus(json);
+    // Changes only when there is something new to draw.
+    if (jsonEncode(json) != jsonEncode(status.value.json)) status.value = next;
+    _tellRequests(next);
+    _tellNewMembers(next);
+    await _pullChats(next);
+    if (isAndroid &&
+        on.value &&
+        next.state == 'off' &&
+        next.rooms.any((r) => r.on)) {
+      final no = await gFFI.invokeMethodWithResult<String>('lan_start', false);
+      // Another VPN has taken the place, or the permission is gone. It stays off until somebody turns
+      // it on, instead of starting forever.
+      if (no != null && no.isNotEmpty) {
+        await _setAndroid(false);
+        on.value = false;
+        if (no == 'vpn') showToast(translate('lan-vpn-took-over'));
+      }
+    }
+  }
+
+  Future<void> _setAndroid(bool v) =>
+      bind.mainSetLocalOption(key: _androidOption, value: v ? 'Y' : 'N');
+
+  /// The last message that the user has seen, by room.
+  Map<String, dynamic> get _chatRead {
+    try {
+      return Map<String, dynamic>.from(
+          jsonDecode(bind.mainGetLocalOption(key: _optionChatRead)));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _pullChats(LanStatus s) async {
+    if (chats.keys.any((k) => s.room(k) == null)) {
+      chats.removeWhere((k, _) => s.room(k) == null);
+      unread.removeWhere((k, _) => s.room(k) == null);
+    }
+    for (final r in s.rooms) {
+      final had = chats[r.rid];
+      final last = had == null || had.isEmpty ? 0 : had.last.id;
+      if (r.lastChat <= last) continue;
+      _addChat(r, await _ask({'op': 'chat', 'rid': r.rid, 'after': last}),
+          tell: had != null);
+    }
+    for (final r in s.rooms) {
+      chats.putIfAbsent(r.rid, () => []);
+    }
+  }
+
+  void _addChat(LanRoom r, Map<String, dynamic> reply, {required bool tell}) {
+    final all = chats[r.rid] ?? [];
+    final last = all.isEmpty ? 0 : all.last.id;
+    final news = _maps(reply['messages'])
+        .map(RoomMessage.new)
+        .where((m) => m.id > last)
+        .toList();
+    if (news.isEmpty) return;
+    chats[r.rid] = [...all, ...news];
+    if (openChat == r.rid) return markChatRead(r.rid);
+    final read = _chatRead[r.rid] ?? 0;
+    final others = news.where((m) => !m.mine && m.id > read).toList();
+    unread[r.rid] = (unread[r.rid] ?? 0) + others.length;
+    if (tell && others.isNotEmpty) {
+      notifyUser(r.name, '${others.last.name}: ${others.last.text}',
+          () => showRoomChat(r.rid));
+    }
+  }
+
+  void markChatRead(String rid) {
+    unread[rid] = 0;
+    final read = _chatRead, all = chats[rid] ?? [];
+    if (all.isNotEmpty && all.last.id > (read[rid] ?? 0)) {
+      read.removeWhere((k, _) => status.value.room(k) == null);
+      read[rid] = all.last.id;
+      bind.mainSetLocalOption(key: _optionChatRead, value: jsonEncode(read));
+    }
+  }
+
+  /// Returns an error message, or null when the room has it.
+  Future<String?> say(String rid, String text) async {
+    final all = chats[rid] ?? [];
+    final reply = await _ask({
+      'op': 'say',
+      'rid': rid,
+      'text': text,
+      'after': all.isEmpty ? 0 : all.last.id
+    });
+    final room = status.value.room(rid);
+    if (reply['messages'] is! List || room == null) {
+      return translate(reply['error'] ?? 'Failed');
+    }
+    _addChat(room, reply, tell: false);
+    return null;
+  }
+
+  Map<String, Set<int>> _inside = {};
+
+  /// Says who came in while this device is in the room.
+  void _tellNewMembers(LanStatus s) {
+    for (final r in s.rooms) {
+      final known = _inside[r.rid];
+      if (known == null) continue;
+      for (final m in r.members) {
+        if (!m.me && !known.contains(m.id)) {
+          notifyUser(r.name, '${m.name} ${translate('came-in-tip')}', _show,
+              event: true);
+        }
+      }
+    }
+    _inside = {
+      for (final r in s.rooms) r.rid: {for (final m in r.members) m.id}
+    };
+  }
+
+  void _tellRequests(LanStatus s) {
+    for (final i in s.invitations) {
+      if (_known.add('invited ${i.rid}') && !_first) {
+        notifyUser(i.room, '${i.by} ${translate('invites-you-tip')}', _show,
+            event: true);
+      }
+    }
+    for (final r in s.rooms) {
+      for (final q in r.requests) {
+        if (_known.add('${r.rid} ${q.id}') && !_first) {
+          notifyUser(
+              r.name, '${q.name}: ${translate('wants-to-join-tip')}', _show,
+              event: true);
+        }
+      }
+    }
+    _first = false;
+  }
+
+  void _show() => gFFI.peerTabModel.setCurrentTab(PeerTabIndex.bridge.index);
+
+  Future<Map<String, dynamic>> ask(String op,
+      [Map<String, dynamic> more = const {}]) async {
+    final reply = await _ask({'op': op, ...more});
+    await refresh();
+    return reply;
+  }
+
+  static String? errorOf(Map<String, dynamic> reply) => reply['error'] is String
+      ? translate(reply['error'])
+      : (reply['ok'] == true ? null : translate('Failed'));
+
+  /// Returns an error message, or null when it is done.
+  Future<String?> call(String op,
+          [Map<String, dynamic> more = const {}]) async =>
+      errorOf(await ask(op, more));
+
+  /// Returns the name of the room, or null for a text that is no invitation.
+  Future<String?> readInvite(String text) async {
+    final reply = await _ask({'op': 'read-invite', 'text': text});
+    return reply['ok'] == true ? reply['room'] ?? '' : null;
+  }
+
+  Future<String> makeInvite(String rid) async =>
+      (await _ask({'op': 'make-invite', 'rid': rid}))['text'] ?? '';
+
+  /// Switches one room. Returns an error message, or null when it is done.
+  Future<String?> setOn(String rid, bool value) async {
+    final error = await call('switch', {'rid': rid, 'on': value});
+    if (error != null) return error;
+    if (value) return await turnOn();
+    // The phone has a place for one VPN only. Without a room it belongs to the others.
+    if (isAndroid && !status.value.rooms.any((r) => r.on)) {
+      await gFFI.invokeMethodWithResult<String>('lan_stop');
+      await _setAndroid(false);
+      await refresh();
+    }
+    return null;
+  }
+
+  /// Runs the network of the rooms that are on.
+  Future<String?> turnOn() async {
+    if (isAndroid) {
+      final r = await gFFI.invokeMethodWithResult<String>('lan_start', true);
+      if (r != null && r.isNotEmpty) return translate('lan-permission-android');
+      await _setAndroid(true);
+    } else {
+      await bind.mainSetOption(key: _option, value: '');
+      allow();
+    }
+    on.value = true;
+    await refresh();
+    return null;
+  }
+
+  /// Another virtual network, such as Tailscale, ends when this one starts. Android allows only one.
+  Future<bool> otherVpn() async =>
+      isAndroid &&
+      (await gFFI.invokeMethodWithResult<bool>('lan_other_vpn') ?? false);
+
+  /// Windows shows its administrator question.
+  void allow() => bind.mainSetCommon(key: 'lan-allow', value: 'Y');
+}
+
+final lanModel = LanModel();

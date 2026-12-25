@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Byte Connect</string>
+    <string name="session_special_use_subtype">Keeps a remote session that the user opened connected while the screen is locked.</string>
+    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when Byte Connect screen sharing is established</string>
+    <string name="foreground_service_special_use_subtype">Keeps the Byte Connect remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
+    <string name="update_failed">Byte Connect could not be updated.</string>
+    <string name="update_done">Updated. Tap to open.</string>
+</resources>

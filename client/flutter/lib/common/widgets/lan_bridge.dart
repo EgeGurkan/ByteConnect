@@ -1,0 +1,1263 @@
+// The LAN bridge: rooms whose devices see each other as if they were on one local network. A device
+// can be in several of them at once.
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+
+import '../../common.dart';
+import '../../models/lan_model.dart';
+import '../../models/link_model.dart';
+import '../../models/message_model.dart';
+import 'add_device.dart';
+import 'device_messages.dart';
+import 'dialog.dart';
+import 'glass.dart';
+
+class LanBridgeView extends StatelessWidget {
+  const LanBridgeView({super.key});
+
+  @override
+  Widget build(BuildContext context) => Obx(() {
+        final s = lanModel.status.value;
+        return s.rooms.isEmpty &&
+                s.waiting.isEmpty &&
+                s.removed.isEmpty &&
+                s.invitations.isEmpty
+            ? const _NoRoom()
+            : _Rooms(s);
+      });
+}
+
+class _NoRoom extends StatelessWidget {
+  const _NoRoom();
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.hub_rounded, size: 44, color: g.accent),
+            const SizedBox(height: 14),
+            Text(translate('LAN Bridge'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.w700, color: g.text)),
+            const SizedBox(height: 8),
+            Text(translate('lan-bridge-tip'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, height: 1.45, color: g.textDim)),
+            const SizedBox(height: 18),
+            const _JoinOrCreate(center: true),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _JoinOrCreate extends StatelessWidget {
+  final bool center;
+  const _JoinOrCreate({this.center = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return Obx(() {
+      final invCount = lanModel.status.value.invitations.length;
+      final join = ElevatedButton(
+          onPressed: joinRoomDialog, child: Text(translate('Join a room')));
+      final create = OutlinedButton(
+          onPressed: createRoomDialog, child: Text(translate('Create a room')));
+      final invLabel =
+          '${translate('My invitations')}${invCount == 0 ? '' : ' ($invCount)'}';
+      final invitations = OutlinedButton.icon(
+        onPressed: showMyInvitationsDialog,
+        style: invCount > 0
+            ? OutlinedButton.styleFrom(
+                foregroundColor: g.accent,
+                side: BorderSide(color: g.accent),
+              )
+            : null,
+        icon: Icon(Icons.mail_outline_rounded, size: 17),
+        label: Text(invLabel),
+      );
+      if (isMobile) {
+        return LayoutBuilder(builder: (_, c) {
+          if (c.maxWidth >= 480) {
+            return Row(children: [
+              Expanded(child: join),
+              const SizedBox(width: 10),
+              Expanded(child: create),
+              const SizedBox(width: 10),
+              Expanded(child: invitations),
+            ]);
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(children: [
+                Expanded(child: join),
+                const SizedBox(width: 10),
+                Expanded(child: create),
+              ]),
+              const SizedBox(height: 8),
+              invitations,
+            ],
+          );
+        });
+      }
+      return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          alignment: center ? WrapAlignment.center : WrapAlignment.start,
+          children: [join, create, invitations]);
+    });
+  }
+}
+
+/// Rooms of which only the first line shows.
+final _folded = <String>{}.obs;
+
+class _Rooms extends StatelessWidget {
+  final LanStatus s;
+  const _Rooms(this.s);
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return ListView(
+      padding: EdgeInsets.only(right: isDesktop ? 12 : 0, bottom: 12),
+      children: [
+        const _JoinOrCreate(),
+        if (s.invitations.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 14, left: 4),
+            child: Text(
+                '${translate('My invitations')} (${s.invitations.length})',
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: g.textDim)),
+          ),
+          for (final i in s.invitations)
+            _notice(
+                g,
+                i.room,
+                i.by.isEmpty
+                    ? translate('invites-you-tip')
+                    : '${i.by} ${translate('invites-you-tip')}',
+                'Accept',
+                () => _accept(i.rid),
+                other: 'Reject',
+                onOther: () => _do(lanModel.call('refuse', {'rid': i.rid}))),
+        ],
+        for (final MapEntry(key: rid, value: name) in s.removed.entries)
+          _notice(g, name, 'removed-from-room-tip', 'OK',
+              () => _do(lanModel.call('seen-removed', {'rid': rid}))),
+        for (final w in s.waiting)
+          _notice(
+              g,
+              w.invited
+                  ? w.room
+                  : '${translate('join-waiting')}: ${w.room.isEmpty ? w.target : w.room}',
+              w.invited ? 'invitation-waiting-tip' : 'join-waiting-tip',
+              'Withdraw request',
+              () => _do(
+                  lanModel.call('cancel', {'rid': w.rid, 'target': w.target}))),
+        if (s.state == 'permission' && s.rooms.any(lanModel.isOn))
+          _notice(g, null, 'lan-permission-windows', 'Allow', lanModel.allow),
+        for (final r in s.rooms)
+          Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: _Room(r, s, key: ValueKey(r.rid))),
+      ],
+    );
+  }
+}
+
+/// Goes into a room to which another device invited this one.
+Future<void> _accept(String rid) async {
+  final reply = await lanModel.ask('enter', {'rid': rid});
+  final error = LanModel.errorOf(reply);
+  if (error != null) {
+    showToast(error, timeout: const Duration(seconds: 5));
+  } else if (reply['in'] == true) {
+    _entered();
+  }
+}
+
+Widget _notice(Glass g, String? title, String text, String button,
+        VoidCallback onPressed,
+        {String? other, VoidCallback? onOther}) =>
+    Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: GlassPanel(
+        tint: Glass.busy,
+        child: Row(children: [
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                if (title != null)
+                  Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(title,
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: g.text))),
+                Text(translate(text),
+                    style: TextStyle(fontSize: 13, height: 1.4, color: g.text)),
+              ])),
+          const SizedBox(width: 12),
+          if (other != null)
+            Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: OutlinedButton(
+                    onPressed: onOther, child: Text(translate(other)))),
+          ElevatedButton(onPressed: onPressed, child: Text(translate(button))),
+        ]),
+      ),
+    );
+
+class _Room extends StatelessWidget {
+  final LanRoom r;
+  final LanStatus s;
+  const _Room(this.r, this.s, {super.key});
+
+  Future<String?> _call(String op, [Map<String, dynamic> more = const {}]) =>
+      lanModel.call(op, {'rid': r.rid, ...more});
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    final requests = r.requests;
+    title(String text, int n) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Text('${translate(text)} ($n)',
+              style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w600, color: g.textDim)),
+        );
+    return GlassPanel(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Obx(() {
+        final folded = _folded.contains(r.rid);
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _header(context, g, s.rooms.length > 1, folded),
+          if (!folded) ...[
+            if (!isMobile) _actions(g),
+            if (!lanModel.isOn(r) &&
+                (s.rooms.length <= 1 || lanModel.vpnInPlace.value))
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                  child: Text(
+                      lanModel.vpnInPlace.value
+                          ? '${translate('lan-vpn-took-over')} ${translate('lan-off-tip')}'
+                          : translate(
+                              isAndroid ? 'lan-off-android' : 'lan-off-tip'),
+                      style: TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          fontWeight: lanModel.vpnInPlace.value
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color:
+                              lanModel.vpnInPlace.value ? g.text : g.textDim))),
+            if (requests.isNotEmpty) ...[
+              title('Requests', requests.length),
+              ..._rows(g, [for (final q in requests) _request(g, q)]),
+            ],
+            title('Members', r.members.length),
+            ..._rows(g, [for (final m in r.members) _member(context, g, m)]),
+          ]
+        ]);
+      }),
+    );
+  }
+
+  List<Widget> _rows(Glass g, List<Widget> rows) => [
+        for (var i = 0; i < rows.length; i++) ...[
+          if (i > 0)
+            Divider(
+                height: 1,
+                thickness: 1,
+                indent: 16,
+                endIndent: 16,
+                color: g.hairline),
+          rows[i],
+        ]
+      ];
+
+  (Color, String) _state(Glass g) {
+    if (!lanModel.isOn(r)) return (g.textDim, 'Off');
+    switch (r.state) {
+      case 'on':
+        return r.nodes.isEmpty && r.members.length > 1
+            ? (Glass.busy, 'lan-alone')
+            : (Glass.online, 'lan-on');
+      case 'permission':
+        return (Glass.busy, 'lan-needs-permission');
+      case 'error':
+        return (Glass.error, 'lan-failed');
+      default:
+        return (Glass.busy, 'lan-starting');
+    }
+  }
+
+  Widget _header(BuildContext context, Glass g, bool many, bool folded) {
+    final (color, text) = _state(g);
+    final unread = lanModel.unread[r.rid] ?? 0;
+    toggleFold() => folded ? _folded.remove(r.rid) : _folded.add(r.rid);
+    return InkWell(
+      hoverColor: Colors.transparent,
+      onTap: toggleFold,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 14, 10),
+        child: Row(children: [
+          if (isMobile)
+            Padding(padding: const EdgeInsets.only(right: 10), child: _menu(g))
+          else
+            Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Icon(
+                    folded
+                        ? Icons.chevron_right_rounded
+                        : Icons.expand_more_rounded,
+                    size: 22,
+                    color: g.textDim)),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Flexible(
+                    child: Text(r.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: g.text))),
+                const SizedBox(width: 4),
+                GlassIconButton(
+                    icon: Icons.edit_rounded,
+                    iconSize: 16,
+                    tooltip: translate('Rename'),
+                    onPressed: () => _nameDialog('Room name', r.name,
+                        (n) => _call('rename-room', {'room': n}))),
+                // What waits inside, while it does not show.
+                if (folded && (unread > 0 || r.requests.isNotEmpty))
+                  Padding(
+                      padding: const EdgeInsets.only(left: 6), child: _dot()),
+              ]),
+              const SizedBox(height: 4),
+              Row(children: [
+                Container(
+                    width: 8,
+                    height: 8,
+                    decoration:
+                        BoxDecoration(color: color, shape: BoxShape.circle)),
+                const SizedBox(width: 7),
+                Flexible(
+                    child: Text(translate(text),
+                        style: TextStyle(fontSize: 13, color: g.textDim))),
+              ]),
+            ]),
+          ),
+          if (isMobile)
+            Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: GlassIconButton(
+                    icon: folded
+                        ? Icons.chevron_right_rounded
+                        : Icons.expand_more_rounded,
+                    iconSize: 22,
+                    size: 34,
+                    tooltip: translate(folded ? 'Expand' : 'Collapse'),
+                    onPressed: toggleFold)),
+          GlassSwitch(
+              value: lanModel.isOn(r), onChanged: (v) => _switch(r.rid, v)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _dot() => Container(
+      width: 8,
+      height: 8,
+      decoration:
+          const BoxDecoration(color: Glass.error, shape: BoxShape.circle));
+
+  /// What can be done with the room. The chat comes first, the way out last.
+  List<(IconData, String, VoidCallback)> _entries() {
+    final unread = lanModel.unread[r.rid] ?? 0;
+    final reqCount = r.requests.length;
+    return [
+      (
+        Icons.forum_outlined,
+        '${translate('Room chat')}${unread == 0 ? '' : ' ($unread)'}',
+        () => showRoomChat(r.rid)
+      ),
+      (
+        Icons.person_add_alt_1_outlined,
+        '${translate('Requests')}${reqCount == 0 ? '' : ' ($reqCount)'}',
+        () => showRoomRequests(r.rid)
+      ),
+      (
+        Icons.link_rounded,
+        translate('Invite someone'),
+        () async {
+          await Clipboard.setData(
+              ClipboardData(text: await lanModel.makeInvite(r.rid)));
+          showToast(translate('invite-copied'),
+              timeout: const Duration(seconds: 7));
+        }
+      ),
+      (
+        Icons.add_rounded,
+        translate('Invite devices'),
+        () => inviteDevicesDialog(r)
+      ),
+      (
+        Icons.password_rounded,
+        translate('Change password'),
+        () => _passwordDialog(_call)
+      ),
+      (
+        Icons.logout_rounded,
+        translate('Leave room'),
+        () => deleteConfirmDialog(
+            () => _do(_call('leave')), '${translate('Leave room')}: ${r.name}')
+      ),
+    ];
+  }
+
+  Widget _actions(Glass g) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final (i, (icon, text, onPressed)) in _entries().indexed)
+            _action(g, icon, text, onPressed,
+                strong: i == 0 || (i == 1 && r.requests.isNotEmpty)),
+        ]),
+      );
+
+  /// On a phone the buttons would take three lines. There they are behind this one.
+  Widget _menu(Glass g) {
+    final entries = _entries();
+    return _popup(
+        g,
+        entries,
+        Stack(clipBehavior: Clip.none, children: [
+          Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                  color: g.control,
+                  borderRadius: BorderRadius.circular(kGlassControlRadius)),
+              child: Icon(Icons.menu_rounded, size: 20, color: g.text)),
+          if ((lanModel.unread[r.rid] ?? 0) > 0 || r.requests.isNotEmpty)
+            Positioned(right: -1, top: -1, child: _dot()),
+        ]));
+  }
+
+  /// [entries] in a menu that opens under [button]. The last one is the one to be careful with.
+  Widget _popup(Glass g, List<(IconData, String, VoidCallback)> entries,
+          Widget button) =>
+      PopupMenuButton<int>(
+        tooltip: translate('More'),
+        padding: EdgeInsets.zero,
+        position: PopupMenuPosition.under,
+        onSelected: (i) => entries[i].$3(),
+        itemBuilder: (_) => [
+          for (final (i, (icon, text, _)) in entries.indexed)
+            PopupMenuItem(
+                value: i,
+                child: Row(children: [
+                  Icon(icon,
+                      size: 20,
+                      color: i == entries.length - 1 ? Glass.error : g.textDim),
+                  const SizedBox(width: 12),
+                  Flexible(
+                      child: Text(text,
+                          style: TextStyle(
+                              fontSize: 14,
+                              color: i == entries.length - 1
+                                  ? Glass.error
+                                  : g.text))),
+                ])),
+        ],
+        child: button,
+      );
+
+  Widget _action(Glass g, IconData icon, String text, VoidCallback onPressed,
+          {bool strong = false}) =>
+      Material(
+        color: strong ? g.accent.withOpacity(0.16) : g.control,
+        borderRadius: BorderRadius.circular(kGlassControlRadius),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          hoverColor: g.control,
+          onTap: onPressed,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 17, color: strong ? g.accent : g.text),
+              const SizedBox(width: 7),
+              Text(text,
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
+                      color: strong ? g.accent : g.text)),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _request(Glass g, LanRequest q) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
+        child: Row(children: [
+          Expanded(child: _twoLines(g, q.name, q.device)),
+          GlassIconButton(
+              icon: Icons.close_rounded,
+              filled: true,
+              tooltip: translate('Reject'),
+              onPressed: () => _do(_call('reject', {'request': q.id}))),
+          const SizedBox(width: 6),
+          GlassIconButton(
+              icon: Icons.check_rounded,
+              filled: true,
+              color: Glass.online,
+              tooltip: translate('Accept'),
+              onPressed: () => _do(_call('accept', {'request': q.id}))),
+        ]),
+      );
+
+  Widget _twoLines(Glass g, String a, String b) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(a,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 14, fontWeight: FontWeight.w600, color: g.text)),
+        const SizedBox(height: 2),
+        Text(b,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12.5, color: g.textDim)),
+      ]);
+
+  Widget _member(BuildContext context, Glass g, LanMember m) {
+    final node = r.nodes[m.ip];
+    final known = linkModel.status.device(m.device);
+    final how = m.me
+        ? '${translate('This device')}${lanModel.isOn(r) ? '' : ' · ${translate('Off')}'}'
+        : node == null
+            ? translate(r.isOnline(m) ? 'Online' : 'Offline')
+            : '${translate(node.isDirect(m) ? 'direct-connection' : 'through-relay')} · ${node.ms} ms';
+    final other = !m.me && m.device.isNotEmpty;
+    button(IconData icon, String tooltip, VoidCallback onPressed) =>
+        GlassIconButton(
+            icon: icon,
+            size: isMobile ? 36 : 32,
+            iconSize: isMobile ? 19 : 17,
+            tooltip: translate(tooltip),
+            onPressed: onPressed);
+    rename() => _nameDialog('Name', m.name,
+        (n) => _call('rename-member', {'member': m.id, 'new-name': n}));
+    kick() => _confirm('${translate('Remove from room')}: ${m.name}',
+        'kick-tip', () => _do(_call('kick', {'member': m.id})));
+    final talk = [
+      if (other) ...[
+        button(
+            Icons.chat_bubble_outline_rounded, 'Send message', () => _write(m)),
+        button(Icons.desktop_windows_outlined, 'Connect',
+            () => connect(context, m.device)),
+        button(Icons.drive_file_move_outlined, 'Transfer file',
+            () => connect(context, m.device, isFileTransfer: true)),
+      ]
+    ];
+    final canAdd = other && (known == null || !known.listed);
+    final address = Tooltip(
+      message: translate('Copy to clipboard'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: g.control,
+        onTap: () {
+          Clipboard.setData(ClipboardData(text: m.ip));
+          showToast(translate('Copied'));
+        },
+        child: Padding(
+          padding: isMobile
+              ? const EdgeInsets.only(top: 2)
+              : const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Text(m.ip,
+              style: TextStyle(
+                  fontSize: 13,
+                  color: g.text,
+                  fontFeatures: const [FontFeature.tabularFigures()])),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
+      child: Row(children: [
+        Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+                color:
+                    r.isOnline(m) ? Glass.online : g.textDim.withOpacity(0.55),
+                shape: BoxShape.circle)),
+        const SizedBox(width: 12),
+        // A phone has room for one address under the name, and for the buttons that count.
+        if (isMobile) ...[
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [_twoLines(g, m.name, how), address])),
+          ...talk,
+          if (m.me)
+            button(Icons.edit_rounded, 'Rename', rename)
+          else
+            _popup(
+                g,
+                [
+                  if (canAdd)
+                    (
+                      Icons.add_to_queue_rounded,
+                      translate('Add to devices'),
+                      () => addToDevices(m.device)
+                    ),
+                  (Icons.edit_rounded, translate('Rename'), rename),
+                  (
+                    Icons.person_remove_rounded,
+                    translate('Remove from room'),
+                    kick
+                  ),
+                ],
+                SizedBox(
+                    width: 32,
+                    height: 36,
+                    child: Icon(Icons.more_vert_rounded,
+                        size: 20, color: g.textDim))),
+        ] else ...[
+          Expanded(child: _twoLines(g, m.name, how)),
+          address,
+          if (canAdd)
+            button(Icons.add_to_queue_rounded, 'Add to devices',
+                () => addToDevices(m.device)),
+          ...talk,
+          button(Icons.edit_rounded, 'Rename', rename),
+          if (!m.me)
+            button(Icons.person_remove_rounded, 'Remove from room', kick),
+        ],
+      ]),
+    );
+  }
+
+  /// The members may write to each other, also when there was no session between them yet.
+  Future<void> _write(LanMember m) async {
+    if (linkModel.status.device(m.device) == null) {
+      final error = await _call('know', {'member': m.id});
+      if (error != null) return showToast(error);
+      await linkModel.refresh();
+    }
+    showDeviceMessages(m.device);
+  }
+}
+
+/// Asks first where that would end another VPN of the phone.
+Future<void> _turnOn(Future<String?> Function() action) async {
+  if (await lanModel.otherVpn()) {
+    _confirm('LAN Bridge', 'lan-other-vpn', () => _do(action()));
+  } else {
+    await _do(action());
+  }
+}
+
+Future<void> _switch(String rid, bool v) =>
+    v ? _turnOn(() => lanModel.setOn(rid, true)) : _do(lanModel.setOn(rid, v));
+
+/// Whoever enters a room wants its network. The system asks for the permission that it needs.
+void _entered() => _turnOn(lanModel.turnOn);
+
+Future<void> _do(Future<String?> action) async {
+  final error = await action;
+  if (error != null) showToast(error, timeout: const Duration(seconds: 5));
+}
+
+void _confirm(String title, String text, Future<void> Function() onOk) {
+  gFFI.dialogManager.show((setState, close, context) {
+    submit() {
+      close();
+      onOk();
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate(title)),
+      contentBoxConstraints: const BoxConstraints(maxWidth: 420),
+      content: Text(translate(text),
+          style: const TextStyle(fontSize: 14, height: 1.45)),
+      actions: [
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('OK', onPressed: submit),
+      ],
+      onSubmit: submit,
+      onCancel: close,
+    );
+  });
+}
+
+class _Field {
+  final String label;
+  final String? hint;
+  final bool secret;
+  final TextEditingController text;
+  void Function(String)? onChanged;
+
+  /// Whether a password shows as dots, until the user wants to see it.
+  bool hidden = true;
+
+  /// Another password that has to be the same. Whoever sees that one needs no second try.
+  final _Field? same;
+  _Field(this.label,
+      {this.hint, this.secret = false, this.same, String initial = ''})
+      : text = TextEditingController(text: initial);
+
+  bool get shows => same == null || same!.hidden;
+}
+
+/// A few text fields. `submit` returns an error message, or null when it is done.
+void _form(String title, String tip, List<_Field> fields,
+    Future<String?> Function() submit) {
+  String? error;
+  var busy = false;
+  gFFI.dialogManager.show((setState, close, context) {
+    go() async {
+      setState(() {
+        busy = true;
+        error = null;
+      });
+      final e = await submit();
+      if (e == null) {
+        close();
+      } else {
+        setState(() {
+          busy = false;
+          error = e;
+        });
+      }
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate(title)),
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (tip.isNotEmpty)
+            Text(translate(tip),
+                style: TextStyle(
+                    fontSize: 13,
+                    height: 1.4,
+                    color: Glass.of(context).textDim)),
+          for (final f in fields)
+            if (f.shows) ..._field(f, busy, f == fields.first, go, setState),
+          _errorAndProgress(error, busy),
+        ],
+      ),
+      actions: [
+        dialogButton('Cancel', onPressed: busy ? null : close, isOutline: true),
+        dialogButton('OK', onPressed: busy ? null : go),
+      ],
+      onSubmit: busy ? null : go,
+      onCancel: busy ? null : close,
+    );
+  });
+}
+
+List<Widget> _field(_Field f, bool busy, bool focus, VoidCallback onSubmit,
+        void Function(VoidCallback) setState) =>
+    [
+      Padding(
+          padding: const EdgeInsets.only(bottom: 6, top: 14),
+          child: Text(translate(f.label),
+              style:
+                  const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+      TextField(
+        controller: f.text,
+        autofocus: focus && isDesktop,
+        enabled: !busy,
+        obscureText: f.secret && f.hidden,
+        onChanged: f.onChanged,
+        onSubmitted: (_) => onSubmit(),
+        decoration: InputDecoration(
+            hintText: f.hint == null ? null : translate(f.hint!),
+            suffixIcon: !f.secret || f.same != null
+                ? null
+                : Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: GlassIconButton(
+                        icon: f.hidden
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        tooltip: translate(
+                            f.hidden ? 'Show password' : 'Hide password'),
+                        onPressed: () => setState(() => f.hidden = !f.hidden))),
+            suffixIconConstraints: const BoxConstraints()),
+      ).workaroundFreezeLinuxMint(),
+    ];
+
+Widget _errorAndProgress(String? error, bool busy) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: busy
+          ? const LinearProgressIndicator()
+          : Text(error ?? '',
+              style: const TextStyle(fontSize: 13, color: Glass.error)),
+    );
+
+void _nameDialog(
+    String label, String current, Future<String?> Function(String) save) {
+  final f = _Field(label, initial: current);
+  _form('Rename', '', [f], () async {
+    final name = f.text.text.trim();
+    return name == current ? null : await save(name);
+  });
+}
+
+void _passwordDialog(
+    Future<String?> Function(String, [Map<String, dynamic>]) call) {
+  final a = _Field('New password', hint: 'room-password-rule', secret: true);
+  final b = _Field('Confirmation', secret: true, same: a);
+  _form('Change password', 'room-password-tip', [a, b], () async {
+    if (b.shows && a.text.text != b.text.text) {
+      return translate('The confirmation is not identical.');
+    }
+    return await call('password', {'password': a.text.text});
+  });
+}
+
+void createRoomDialog() {
+  final name = _Field('Room name');
+  final password =
+      _Field('Room password', hint: 'room-password-rule', secret: true);
+  _form('Create a room', 'create-room-tip', [name, password], () async {
+    final reply = await lanModel.ask(
+        'create', {'room': name.text.text, 'password': password.text.text});
+    final error = LanModel.errorOf(reply);
+    if (error == null) _entered();
+    if (error == null && reply['joined'] == true) {
+      showToast(translate('joined-room-tip'),
+          timeout: const Duration(seconds: 5));
+    }
+    return error;
+  });
+}
+
+void showMyInvitationsDialog() {
+  gFFI.dialogManager.show((setState, close, context) {
+    final g = Glass.of(context);
+    return CustomAlertDialog(
+      title: Text(translate('My invitations')),
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 440),
+      content: Obx(() {
+        final invitations = lanModel.status.value.invitations;
+        if (invitations.isEmpty) {
+          return Text(translate('no-room-invitations'),
+              style: TextStyle(fontSize: 14, height: 1.45, color: g.textDim));
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var idx = 0; idx < invitations.length; idx++) ...[
+              if (idx > 0)
+                Divider(height: 16, thickness: 1, color: g.hairline),
+              Row(children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(invitations[idx].room,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: g.text)),
+                      const SizedBox(height: 2),
+                      Text(
+                          invitations[idx].by.isEmpty
+                              ? translate('invites-you-tip')
+                              : '${invitations[idx].by} ${translate('invites-you-tip')}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: g.textDim)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                GlassIconButton(
+                    icon: Icons.close_rounded,
+                    filled: true,
+                    tooltip: translate('Reject'),
+                    onPressed: () => _do(lanModel
+                        .call('refuse', {'rid': invitations[idx].rid}))),
+                const SizedBox(width: 6),
+                GlassIconButton(
+                    icon: Icons.check_rounded,
+                    filled: true,
+                    color: Glass.online,
+                    tooltip: translate('Accept'),
+                    onPressed: () async {
+                      final rid = invitations[idx].rid;
+                      if (invitations.length <= 1) close();
+                      await _accept(rid);
+                    }),
+              ]),
+            ],
+          ],
+        );
+      }),
+      actions: [
+        dialogButton('Close', onPressed: close, isOutline: true),
+      ],
+      onCancel: close,
+    );
+  });
+}
+
+void inviteDeviceToRoomDialog(String deviceId, String displayName) {
+  final rooms = lanModel.status.value.rooms;
+  if (rooms.isEmpty) return;
+  String canonicalId(String id) =>
+      id.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+  final targetCanon = canonicalId(deviceId);
+  bool alreadyIn(LanRoom r) =>
+      r.members.any((m) => canonicalId(m.device) == targetCanon);
+  final available = rooms.where((r) => !alreadyIn(r)).toList();
+  final chosen = <String>{if (available.length == 1) available.first.rid};
+  String? error;
+  var busy = false;
+  gFFI.dialogManager.show((setState, close, context) {
+    submit() async {
+      if (chosen.isEmpty) return;
+      setState(() {
+        busy = true;
+        error = null;
+      });
+      for (final rid in chosen.toList()) {
+        final e =
+            await lanModel.call('invite', {'rid': rid, 'target': deviceId});
+        if (e != null) {
+          setState(() {
+            busy = false;
+            error = e;
+          });
+          return;
+        }
+        chosen.remove(rid);
+      }
+      close();
+      showToast(translate('invitation-sent'),
+          timeout: const Duration(seconds: 5));
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate('Invite to my LAN rooms')),
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+              displayName.isEmpty
+                  ? translate(available.isEmpty
+                      ? 'all-rooms-already-joined'
+                      : 'invite-device-room-tip')
+                  : '$displayName · ${translate(available.isEmpty ? 'all-rooms-already-joined' : 'invite-device-room-tip')}',
+              style: TextStyle(
+                  fontSize: 13, height: 1.4, color: Glass.of(context).textDim)),
+          const SizedBox(height: 8),
+          for (final r in rooms)
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: alreadyIn(r) || chosen.contains(r.rid),
+              onChanged: busy || alreadyIn(r)
+                  ? null
+                  : (v) => setState(() =>
+                      v == true ? chosen.add(r.rid) : chosen.remove(r.rid)),
+              title: Text(r.name,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: alreadyIn(r)
+                  ? Text(translate('Already in this room'))
+                  : null,
+            ),
+          _errorAndProgress(error, busy),
+        ],
+      ),
+      actions: [
+        dialogButton('Cancel', onPressed: busy ? null : close, isOutline: true),
+        if (available.isNotEmpty)
+          dialogButton('Invite',
+              onPressed: busy || chosen.isEmpty ? null : submit),
+      ],
+      onSubmit: busy || available.isEmpty || chosen.isEmpty ? null : submit,
+      onCancel: busy ? null : close,
+    );
+  });
+}
+
+void showRoomRequests(String rid) {
+  gFFI.dialogManager.show((setState, close, context) {
+    final g = Glass.of(context);
+    return CustomAlertDialog(
+      title: Text(translate('Requests')),
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 440),
+      content: Obx(() {
+        final room = lanModel.status.value.room(rid);
+        final requests = room?.requests ?? const <LanRequest>[];
+        if (requests.isEmpty) {
+          return Text(translate('no-room-requests'),
+              style: TextStyle(fontSize: 14, height: 1.45, color: g.textDim));
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < requests.length; i++) ...[
+              if (i > 0)
+                Divider(height: 16, thickness: 1, color: g.hairline),
+              Row(children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(requests[i].name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: g.text)),
+                      const SizedBox(height: 2),
+                      Text(requests[i].device,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: g.textDim)),
+                    ],
+                  ),
+                ),
+                GlassIconButton(
+                    icon: Icons.close_rounded,
+                    filled: true,
+                    tooltip: translate('Reject'),
+                    onPressed: () => _do(lanModel
+                        .call('reject', {'rid': rid, 'request': requests[i].id}))),
+                const SizedBox(width: 6),
+                GlassIconButton(
+                    icon: Icons.check_rounded,
+                    filled: true,
+                    color: Glass.online,
+                    tooltip: translate('Accept'),
+                    onPressed: () => _do(lanModel
+                        .call('accept', {'rid': rid, 'request': requests[i].id}))),
+              ]),
+            ],
+          ],
+        );
+      }),
+      actions: [
+        dialogButton('Close', onPressed: close, isOutline: true),
+      ],
+      onCancel: close,
+    );
+  });
+}
+
+void joinRoomDialog() {
+  final name = _Field('Room name', hint: 'invitation-tip');
+  final password = _Field('Room password',
+      hint: 'room-password-optional-hint', secret: true);
+  final id = _Field('ID of a member', hint: 'member-id-tip');
+  var byId = false;
+  var busy = false;
+  String? error;
+  // The device with that ID is in several rooms: id and name of each.
+  var rooms = <(String, String)>[];
+  var chosen = '';
+  gFFI.dialogManager.show((setState, close, context) {
+    // An invitation says where the room is, and its name.
+    name.onChanged = (text) async {
+      if (!text.trim().startsWith(LanModel.invitation)) return;
+      final room = await lanModel.readInvite(text);
+      setState(() {
+        error = room == null ? translate('Davet geçersiz') : null;
+        if (room != null) name.text.text = room;
+      });
+    };
+    password.onChanged = (_) => setState(() {});
+
+    submit() async {
+      setState(() {
+        busy = true;
+        error = null;
+      });
+      final reply = byId
+          ? await lanModel.ask('ask',
+              {'target': id.text.text.replaceAll(' ', ''), 'rid': chosen})
+          : await lanModel.ask(
+              'join', {'room': name.text.text, 'password': password.text.text});
+      final e = LanModel.errorOf(reply);
+      if (e == null && reply['choose'] is List) {
+        setState(() {
+          busy = false;
+          rooms = [
+            for (final r in reply['choose']) ('${r['rid']}', '${r['name']}')
+          ];
+          chosen = rooms.first.$1;
+        });
+      } else if (e == null) {
+        close();
+        if (reply['requested'] == true) {
+          showToast(translate('join-request-sent'),
+              timeout: const Duration(seconds: 5));
+        } else if (!byId) {
+          _entered();
+        }
+      } else {
+        setState(() {
+          busy = false;
+          error = e;
+        });
+      }
+    }
+
+    final wantsRequest = byId || password.text.text.isEmpty;
+
+    return CustomAlertDialog(
+      title: Text(translate('Join a room')),
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GlassSegmented<bool>(
+              options: {
+                false: translate('Name and password'),
+                true: translate('With an ID')
+              },
+              selected: byId,
+              onChanged: busy
+                  ? null
+                  : (v) => setState(() {
+                        byId = v;
+                        rooms = [];
+                        chosen = '';
+                      })),
+          Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                  translate(rooms.isNotEmpty
+                      ? 'which-room-tip'
+                      : (byId ? 'join-by-id-tip' : 'join-room-tip')),
+                  style: TextStyle(
+                      fontSize: 13,
+                      height: 1.4,
+                      color: Glass.of(context).textDim))),
+          for (final (rid, room) in rooms)
+            RadioListTile<String>(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                value: rid,
+                groupValue: chosen,
+                onChanged:
+                    busy ? null : (v) => setState(() => chosen = v ?? rid),
+                title:
+                    Text(room, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          if (rooms.isEmpty)
+            for (final f in byId ? [id] : [name, password])
+              ..._field(f, busy, f == id || f == name, submit, setState),
+          _errorAndProgress(error, busy),
+        ],
+      ),
+      actions: [
+        dialogButton('Cancel', onPressed: busy ? null : close, isOutline: true),
+        dialogButton(wantsRequest ? 'Send request' : 'Join',
+            onPressed: busy ? null : submit),
+      ],
+      onSubmit: busy ? null : submit,
+      onCancel: busy ? null : close,
+    );
+  });
+}
+
+void inviteDevicesDialog(LanRoom room) {
+  final inside = room.members.map((m) => m.device).toSet();
+  final devices =
+      gFFI.groupModel.peers.where((p) => !inside.contains(p.id)).toList();
+  final chosen = <String>{};
+  String? error;
+  var busy = false;
+  gFFI.dialogManager.show((setState, close, context) {
+    submit() async {
+      setState(() => busy = true);
+      for (final id in chosen.toList()) {
+        final e =
+            await lanModel.call('invite', {'rid': room.rid, 'target': id});
+        if (e != null) {
+          setState(() {
+            busy = false;
+            error = e;
+          });
+          return;
+        }
+        chosen.remove(id);
+      }
+      close();
+      showToast(translate('devices-added-tip'),
+          timeout: const Duration(seconds: 5));
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate('Invite devices')),
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+              translate(
+                  devices.isEmpty ? 'no-devices-to-add' : 'add-devices-tip'),
+              style: TextStyle(
+                  fontSize: 13, height: 1.4, color: Glass.of(context).textDim)),
+          const SizedBox(height: 8),
+          for (final p in devices)
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: chosen.contains(p.id),
+              onChanged: busy
+                  ? null
+                  : (v) => setState(
+                      () => v == true ? chosen.add(p.id) : chosen.remove(p.id)),
+              title: Text(messageModel.nameOf(p.id),
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(p.id),
+            ),
+          _errorAndProgress(error, busy),
+        ],
+      ),
+      actions: [
+        dialogButton('Cancel', onPressed: busy ? null : close, isOutline: true),
+        if (devices.isNotEmpty)
+          dialogButton('OK', onPressed: busy ? null : submit),
+      ],
+      onSubmit: busy || devices.isEmpty ? null : submit,
+      onCancel: busy ? null : close,
+    );
+  });
+}

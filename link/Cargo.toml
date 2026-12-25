@@ -1,0 +1,48 @@
+[package]
+name = "byteconnect-link"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "How the devices of Byte Connect find and reach each other, built on iroh (MIT/Apache-2.0)"
+
+[lib]
+name = "bytelink"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+hmac = "0.12"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring", "portmapper"] }
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+# Two libraries with small changes. Each of them says "Changed for Byte Connect".
+[patch.crates-io]
+iroh = { path = "iroh" }
+netwatch = { path = "netwatch" }
+
+# The app must survive a fault in here, so a panic does not end the process.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Every packet of the picture passes here.
+[profile.release.package.noq]
+opt-level = 3
+[profile.release.package.noq-proto]
+opt-level = 3
+[profile.release.package.noq-udp]
+opt-level = 3
+[profile.release.package.ring]
+opt-level = 3

@@ -1,0 +1,59 @@
+# Secrets. Whoever has them can publish updates that every installed app accepts.
+/signing/
+
+# Personal files of the developer and old parts that are no longer used
+/private/
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+local.properties
+.env
+.env.*
+update-key*
+ag-anahtari*
+
+# Personal data and databases
+accounts.db*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+room.dat
+
+# Built files belong to the releases, not to the source
+/dist/
+build/
+target/
+/client/target
+*.exe
+*.apk
+*.aab
+*.dll
+*.so
+*.pdb
+*.log
+/client/logs/
+/client/libs/portable/data.bin
+/client/libs/portable/app_metadata.toml
+/client/libs/portable/Runner.res
+__pycache__/
+*.pyc
+
+# The history of RustDesk, for merging its fixes. Only on the developer's PC
+/upstream/
+
+# Store pictures and texts of RustDesk
+/client/fastlane/
+
+# Tools
+.gradle/
+.kotlin/
+.dart_tool/
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini

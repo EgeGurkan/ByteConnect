@@ -1,0 +1,116 @@
+package com.carriez.flutter_hbb
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
+import java.io.File
+
+/** Installs a newer version of this app over itself. The file was compared with the signed release before. */
+object AppUpdate {
+    private const val PREF_STARTED = "update-started"
+
+    fun mayInstall(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+
+    /** The page on which the user allows this app to install its updates. Android asks for it once. */
+    fun askToInstall(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        context.startActivity(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    fun install(context: Context, file: File) {
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(context.packageName)
+        params.setSize(file.length())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // An app may replace itself without a question. Where Android still wants one, it says so below.
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val installer = context.packageManager.packageInstaller
+        val id = installer.createSession(params)
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("app", 0, file.length()).use { output ->
+                    file.inputStream().use { it.copyTo(output) }
+                    session.fsync(output)
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+                val answer = Intent(context, AppUpdateReceiver::class.java)
+                setStarted(context, true)
+                session.commit(PendingIntent.getBroadcast(context, id, answer, flags).intentSender)
+            }
+        } catch (e: Exception) {
+            setStarted(context, false)
+            runCatching { installer.abandonSession(id) }
+            throw e
+        } finally {
+            file.delete()
+        }
+    }
+
+    fun setStarted(context: Context, started: Boolean) {
+        context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_STARTED, started).commit()
+    }
+
+    fun wasStarted(context: Context): Boolean =
+        context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE).getBoolean(PREF_STARTED, false)
+}
+
+class AppUpdateReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            if (!AppUpdate.wasStarted(context)) return
+            AppUpdate.setStarted(context, false)
+            openAgain(context)
+            return
+        }
+        when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                val question = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+                runCatching { context.startActivity(question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    .onFailure { Log.e("AppUpdate", "question: $it") }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {}
+            else -> {
+                AppUpdate.setStarted(context, false)
+                Log.e("AppUpdate", "status $status: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+                if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+                    Toast.makeText(context, R.string.update_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** Android ends the app to replace it. Only an app that may draw over others can open itself again. */
+    private fun openAgain(context: Context) {
+        val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(context)) {
+            runCatching { context.startActivity(open) }
+            return
+        }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        manager.createNotificationChannel(
+            android.app.NotificationChannel("update", "Byte Connect", android.app.NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        manager.notify("update".hashCode(), androidx.core.app.NotificationCompat.Builder(context, "update")
+            .setSmallIcon(R.mipmap.ic_stat_logo)
+            .setContentTitle("Byte Connect")
+            .setContentText(context.getString(R.string.update_done))
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(context, 8, open, PendingIntent.FLAG_IMMUTABLE))
+            .build())
+    }
+}

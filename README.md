@@ -1,0 +1,216 @@
+<p align="center">
+  <img src="assets/icon.png" alt="Byte Connect icon" width="112" height="112"><br>
+  <strong>Byte Connect</strong><br>
+  Remote control, file transfer, messages and virtual LAN rooms for <b>Windows</b> and <b>Android</b>. No account, no server of your own.
+</p>
+
+<p align="center">
+  <a href="https://github.com/EgeGurkan/ByteConnect/releases/latest"><b>Download</b></a> ·
+  <a href="#getting-started"><b>Getting started</b></a> ·
+  <a href="#build-from-source"><b>Build</b></a> ·
+  <a href="#license"><b>License</b></a>
+</p>
+
+---
+
+Byte Connect is built on the source code of [RustDesk 1.5.5](https://github.com/rustdesk/rustdesk). It is a personal project and **not affiliated with or endorsed by RustDesk**. The interface is available in English and Turkish.
+
+## Contents
+
+- [Download](#download)
+- [Getting started](#getting-started)
+- [Automatic updates](#automatic-updates)
+- [Installing on Android](#installing-on-android)
+- [How devices find each other](#how-devices-find-each-other)
+- [ID and password](#id-and-password)
+- [LAN Bridge: virtual LAN rooms](#lan-bridge-virtual-lan-rooms)
+- [Messages](#messages)
+- [Staying reachable](#staying-reachable)
+- [During a session](#during-a-session)
+- [Security](#security)
+- [Where data is stored](#where-data-is-stored)
+- [Build from source](#build-from-source)
+- [Components and versions](#components-and-versions)
+- [License](#license)
+
+## Download
+
+Get the files from the [latest release](https://github.com/EgeGurkan/ByteConnect/releases/latest).
+
+| File | For |
+|---|---|
+| `ByteConnect.exe` | Windows (64-bit). One file, runs without installation. It can install itself if you want it to. |
+| `ByteConnect.apk` | Android 5.1 or newer (arm64). |
+
+The other two files, `byteconnect-update.json` and `.sig`, are read by the automatic update. You do not need them.
+
+The files contain nothing personal: every installation creates its own key and ID on its first start.
+
+## Getting started
+
+1. Open `ByteConnect.exe` on the computer and install `ByteConnect.apk` on the phone. Give each device a name.
+2. Enter the **ID** and the **password** of the device you want to reach.
+
+That is all. The *Devices* tab holds the devices you added yourself. *Nearby* finds devices in the same network, *Recent Sessions* lists earlier connections. The list is only a convenience: it neither gives nor blocks access.
+
+| Status | Meaning |
+|---|---|
+| **Connected** | The device can be reached from anywhere. |
+| **Connecting** | The app just started or the network changed. |
+| **No internet, local network only** | Only devices in the same network can connect. |
+| **Connection failed** | There is no network. |
+
+## Automatic updates
+
+From version 1.5.6 on, the app updates itself from the [releases](https://github.com/EgeGurkan/ByteConnect/releases) of this repository. It looks shortly after the start and every 30 minutes; on Android also when you return to the app.
+
+| Where | What happens |
+|---|---|
+| **Windows, installed** | The background service downloads and installs the new version without a question. |
+| **Windows, single file** | The file replaces itself and starts again. |
+| **Android** | The app downloads the new version and hands it to Android. Allow *Install unknown apps* for Byte Connect once. Android 12 and newer can then update without asking; older versions ask every time. |
+
+- An update never starts during a session.
+- Every download is compared with a list that is signed with an Ed25519 key. A file that was changed on the way, or on GitHub, is refused.
+- Turn it off under *Settings › General › Updates*. *Check for Updates* on the same page looks right away.
+- The check is a plain request to GitHub. It sends no ID and no other information about the device.
+
+## Installing on Android
+
+Google Play Protect may refuse the **first** installation with *"App blocked to protect your device"*. Remote control of a phone needs an Android accessibility service, and [Google blocks apps that declare one](https://developers.google.com/android/play-protect/warning-dev-guidance) when they are opened from a browser, a messaging app or a file manager. It does not mean that something was found in the app.
+
+Installing from a computer works: turn on *USB debugging* on the phone and run
+
+```
+adb install ByteConnect.apk
+```
+
+Later versions are installed by the app itself.
+
+## How devices find each other
+
+Devices meet through the public relays of the [iroh](https://github.com/n0-computer/iroh) project and then talk to each other **directly**.
+
+- **Speed:** picture and files go from device to device, at the speed of your network.
+- **Changing networks:** when a phone moves from Wi-Fi to mobile data, the session pauses for a few seconds and goes on.
+- **No direct way:** some mobile and company networks do not allow one. The data then passes through a shared relay, which is slow (about 0.4 Mbit/s). The shield icon of the session tells you which way is used.
+- **Who sees what:** the content is encrypted from device to device. A relay sees only IP addresses, times and the amount of data.
+- **No guarantee:** the public relays are free and may be unavailable. Devices in the same network still reach each other.
+- **Your own relay (optional):** run an [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay) and put its address in the `link-relays` option on every device.
+
+## ID and password
+
+- The **one-time password** has 10 characters. It changes on every start, after every session and after 10 wrong attempts.
+- The **permanent password** has at least 6 characters with upper case, lower case and punctuation.
+- **Fixed access** gives a device a name of your choice instead of a random ID.
+- When a connection breaks, the app tries again by itself. After a restart of the computer the same session returns without a password within 20 minutes, once.
+
+## LAN Bridge: virtual LAN rooms
+
+Computers and phones in a room see each other at `10.201.x.y` as if they were in the same house: for games, shared folders, printers and web pages.
+
+- A device can be in up to 10 rooms, a room has up to 100 members. Each room is its own encrypted network.
+- Join with the name and the password of the room, or leave the password empty to send a **join request**. Any member can accept or decline it. Room names are case-sensitive.
+- Invite a device from its menu; it answers under *My Invitations*.
+- Every member is equal and holds a copy of the room. It works without the device that created it and ends when the last member leaves.
+- Removing somebody renews the secret key of the room.
+- On Windows, sharing is prepared while a room is open and put back afterwards. The adapter is called `ByteConnectLAN`.
+- Android runs one VPN at a time, so other VPN apps stop while a room is open.
+- Very old games that only speak IPX need IPXWrapper.
+
+Members can reach the network shares and open ports of your device as in a home network. They **cannot** control it without its password. Do not share a room with people you do not know.
+
+## Messages
+
+Devices that know each other, and members of the same room, can write to each other. Messages are encrypted from device to device and stored nowhere else. If the other device is off, the message waits on yours. Up to 1000 messages of the last 60 days are kept.
+
+## Staying reachable
+
+- **Stay reachable** keeps a computer that is plugged in from going to sleep.
+- **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in.
+- **Wake on LAN** wakes a sleeping computer through another of your devices in its network. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
+
+## During a session
+
+- Sound and microphone are off at the start.
+- On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
+- To let others control a phone, start *Share Screen* and allow *Input Control* (the accessibility setting of Android). Android shows *Restricted setting* for apps from outside the Play Store: open *Settings › Apps › Byte Connect › ⋮ › Allow restricted settings*.
+
+## Security
+
+- You need the **ID and the password** of a device to connect. Whoever knows both has full control by default; limit it under *Settings › Security › Permissions*.
+- **The password is never sent.** Both sides prove that they know it (SPAKE2), and the proof is bound to the encrypted connection.
+- The ID is an address, not a secret.
+- Unknown devices have to wait 60 minutes after 30 wrong attempts.
+- Every device has its own secret key, created on the first start and stored encrypted.
+- Logs are off by default, and Android cloud backup is disabled for the app.
+
+Please report a vulnerability through [GitHub security advisories](https://github.com/EgeGurkan/ByteConnect/security/advisories/new), not in a public issue.
+
+Use Byte Connect only on devices that are yours or whose owners agreed.
+
+## Where data is stored
+
+| Place | Content |
+|---|---|
+| `%LocalAppData%\ByteConnect\config` | Settings; secrets are encrypted for this computer |
+| `%LocalAppData%\ByteConnect\config\link` | Key of the device, device list, messages and rooms, encrypted |
+| `%LocalAppData%\ByteConnect\app` | The program unpacked by the single file |
+| `C:\Program Files\ByteConnect` | The program, when installed |
+| Private storage of the app | Everything on Android |
+
+## Build from source
+
+| Folder | Content |
+|---|---|
+| `client/` | The app, based on RustDesk (Rust, Flutter) |
+| `link/` | Connections between the devices, built on iroh |
+| `lan/` | Network of the LAN rooms, built on EasyTier |
+| `scripts/` | Build and release scripts (Windows) |
+| `licenses/` | Licenses of the bundled components |
+
+**Tools:** Rust 1.75 (`client/`) and stable (`link/`, `lan/`), `cargo-ndk`, Flutter 3.24.5, LLVM 15, vcpkg, Visual Studio 2022 with C++, Android SDK with NDK r28c, JDK 17, Python 3 with `brotli` and `cryptography`. The scripts look for them in the folder of `BYTECONNECT_TOOLS` (default `C:\rdbuild`); the exact places are in [`scripts/env.ps1`](scripts/env.ps1).
+
+**Before the first build**
+
+1. Install the libraries of `client/vcpkg.json` with vcpkg and the overlays in `client/res/vcpkg`.
+2. Create the bridge between Rust and Flutter with `flutter_rust_bridge_codegen` 1.80.1, from `client/src/flutter_ffi.rs`.
+3. Put [`wintun.dll`](https://www.wintun.net/) and the Amyuni `usbmmidd_v2` driver where [`scripts/windows.ps1`](scripts/windows.ps1) expects them.
+4. Create your own Android key and describe it in `client/flutter/android/key.properties`.
+
+**Build**
+
+```powershell
+.\scripts\build_all.ps1             # dist\ByteConnect.exe and dist\ByteConnect.apk
+.\scripts\build_all.ps1 -NoEngine   # when link/ and lan/ did not change
+.\scripts\link.ps1 test             # tests of the connection engine
+```
+
+**Publish:** raise the version in `client/Cargo.toml`, `client/libs/portable/Cargo.toml`, `client/Cargo.lock` and `client/flutter/pubspec.yaml`, build, then run `python scripts/publish.py --notes "..."`. It signs the files and creates the release that the apps look for.
+
+A fork needs its own update key and repository: change `UPDATE_REPO_OWNER` and `UPDATE_REPO_NAME` in `client/src/common.rs`, the public key in `client/src/update_metadata.rs` and `REPO` in `scripts/publish.py`.
+
+## Components and versions
+
+| Project | Version | Used for |
+|---|---|---|
+| [RustDesk](https://github.com/rustdesk/rustdesk) | 1.5.5 and 27 later fixes | Remote control, files, clipboard |
+| [iroh](https://github.com/n0-computer/iroh) | 1.7.0, slightly changed | Finding devices, encrypted connections |
+| [EasyTier](https://github.com/EasyTier/EasyTier) | 2.7.2 | LAN rooms |
+| [libvpx](https://github.com/webmproject/libvpx) | 1.15.2 with the fix for CVE-2026-2447 | VP8 and VP9 video |
+| [libaom](https://aomedia.googlesource.com/aom) | 3.14.1 | AV1 video |
+| [FFmpeg](https://ffmpeg.org) | 7.1.1 | Hardware H.264 and H.265 |
+| [Opus](https://github.com/xiph/opus) | 1.5.2 | Sound |
+| [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo) | 3.2.0 | Camera picture |
+| [libyuv](https://chromium.googlesource.com/libyuv/libyuv) | 1857 | Color conversion |
+| [Wintun](https://www.wintun.net/) | 0.14.1 | Virtual network card on Windows |
+| [RustCrypto SPAKE2](https://github.com/RustCrypto/PAKEs) | 0.4.0 | Proving the password |
+| [Flutter](https://flutter.dev) | 3.24.5 | Interface |
+
+## License
+
+Byte Connect is free software under the [GNU Affero General Public License v3.0](LICENSE), like RustDesk. You may use, change and share it. If you share a changed version, or let others use one over a network, you have to offer its source code under the same license.
+
+The origin, copyright and license of every component, and what was changed, are in [NOTICE.md](NOTICE.md). The license texts are in [`licenses/`](licenses).
+
+There is no warranty, to the extent permitted by law.

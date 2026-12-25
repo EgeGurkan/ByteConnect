@@ -1,0 +1,5 @@
+<resources>
+    <string name="accessibility_service_description">Ekran paylaşımı açıkken bağlanan cihazın bu telefonu dokunarak ve yazarak kontrol etmesini sağlar.</string>
+    <string name="update_failed">Byte Connect güncellenemedi.</string>
+    <string name="update_done">Güncellendi. Açmak için dokunun.</string>
+</resources>

@@ -1,0 +1,1473 @@
+//! The rooms of this device: how it gets in, how the members keep their copies alike, and the tunnels
+//! that the LAN bridge uses to reach the others (see `room.rs` for what a room is). A device can be in
+//! several rooms at once. They know nothing of each other.
+use crate::{
+    book::Card,
+    engine::{no, Engine, Res, Touch, PORT},
+    keys::{canonical, hex, now_ms, place_of_room, place_of_room_name, room_pass, unhex},
+    room::{Answer, Line, Member, Place, Room},
+    wire,
+};
+use anyhow::Result;
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use iroh::{
+    endpoint::{Connection, RecvStream, SendStream},
+    EndpointId, SecretKey,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::Instant,
+};
+
+const INVITE: &str = "byteconnect-oda:";
+const MAX_WRONG: usize = 8;
+/// From all devices together. A new key costs nothing, so counting by device alone stops nobody.
+const MAX_WRONG_IN_ALL: usize = 60;
+const WRONG_WINDOW: Duration = Duration::from_secs(300);
+/// The note of a room is written again after this time.
+const NOTE_AGAIN: Duration = Duration::from_secs(600);
+/// How many members a note names.
+const IN_NOTE: usize = 3;
+const INVITE_AGAIN: Duration = Duration::from_secs(300);
+const MAX_INVITED: usize = 20;
+/// A member whose app was deleted does not know the room any more.
+const FORGOTTEN_MS: u64 = 10 * 60 * 1000;
+const EVEN_OUT: Duration = Duration::from_secs(30);
+const MAX_ROOMS: usize = 10;
+
+const WRONG: &str = "Oda adı veya parola yanlış";
+const NOBODY: &str = "Odadan kimse şu an çevrimiçi değil";
+const KICKED: &str = "Bu cihaz odadan çıkarılmış. Bir üyenin ID'siyle katılma isteği gönderin";
+const SLOW: &str = "Çok fazla deneme. 5 dakika sonra tekrar deneyin";
+const FULL: &str = "En fazla 10 odada olunabilir. Önce birinden ayrılın";
+const NOT_IN: &str = "Bu cihaz bir odada değil";
+
+/// Waits until a member lets this device in.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Asked {
+    /// The device that was asked.
+    id: String,
+    at: u64,
+    rid: String,
+    name: String,
+    /// That device invited this one, and the user said yes.
+    #[serde(default)]
+    invited: bool,
+}
+
+/// Another device wants this one in its room. The user decides.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct Invited {
+    rid: String,
+    /// The name of the room.
+    name: String,
+    /// Who invites: the public key.
+    node: String,
+    /// Display name reported by the inviter (fallback when not in `book`).
+    by: String,
+    at: u64,
+}
+
+/// One of the rooms of this device.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Slot {
+    room: Room,
+    /// The user switched its network off on this device.
+    off: bool,
+    /// Devices that this one invited, and when. They need no password.
+    wanted: BTreeMap<String, u64>,
+    /// The numbers of the chat lines on this device.
+    lines: Vec<(u64, String)>,
+    /// How this device was called when it last said so in the room. Another member may call it something
+    /// else, and that stays until the device gets a new name.
+    called: String,
+    #[serde(skip)]
+    touch: HashMap<String, Touch>,
+    #[serde(skip)]
+    told: HashMap<String, Instant>,
+    /// The last note, and when it was written.
+    #[serde(skip)]
+    noted: Option<(String, Instant)>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Mine {
+    /// The private key of this device. Its public half is the address of all its connections, and it
+    /// shows the others in the rooms which member this is.
+    pub key: String,
+    rooms: Vec<Slot>,
+    asking: Vec<Asked>,
+    invited: Vec<Invited>,
+    /// The names of rooms that a member took this device out of, until the user has seen it.
+    removed_from: BTreeMap<String, String>,
+    /// Rooms that this device left, and when.
+    left: BTreeMap<String, u64>,
+    /// Rooms that a member took this device out of, and when.
+    out: BTreeMap<String, u64>,
+    /// Members of the rooms of invitations.
+    contacts: Vec<String>,
+    last_line: u64,
+    #[serde(skip)]
+    asked: HashMap<String, Touch>,
+    /// From a version that knew one room only.
+    #[serde(skip_serializing)]
+    room: Option<Room>,
+    #[serde(skip_serializing)]
+    wanted: BTreeMap<String, u64>,
+    #[serde(skip_serializing)]
+    lines: Vec<(u64, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Invite {
+    r: String,
+    n: Vec<String>,
+}
+
+/// A number for the app, which is the same on every device.
+fn number(key: &str) -> u32 {
+    u32::from_str_radix(key.get(..7).unwrap_or("0"), 16).unwrap_or(0)
+}
+
+fn list(v: &Value) -> Vec<String> {
+    serde_json::from_value(v.clone()).unwrap_or_default()
+}
+
+impl Slot {
+    fn number_lines(&mut self, last: &mut u64) {
+        let known: HashSet<&String> = self.lines.iter().map(|(_, id)| id).collect();
+        let news: Vec<String> = self.room.chat.iter().filter(|l| !known.contains(&l.id)).map(|l| l.id.clone()).collect();
+        for id in news {
+            *last += 1;
+            self.lines.push((*last, id));
+        }
+        let there: HashSet<&String> = self.room.chat.iter().map(|l| &l.id).collect();
+        self.lines.retain(|(_, id)| there.contains(id));
+    }
+}
+
+impl Mine {
+    /// Also reads the file of a version that knew one room.
+    pub fn brought_up(mut self) -> Self {
+        if let Some(room) = self.room.take() {
+            let (wanted, lines) = (std::mem::take(&mut self.wanted), std::mem::take(&mut self.lines));
+            self.rooms.push(Slot { room, wanted, lines, ..Default::default() });
+        }
+        self
+    }
+
+    fn slot(&mut self, rid: &str) -> Option<&mut Slot> {
+        self.rooms.iter_mut().find(|s| s.room.rid == rid)
+    }
+
+    /// The room that the app means. It may leave out which one while there is only one.
+    fn meant(&self, rid: &str) -> Res<usize> {
+        if rid.is_empty() && self.rooms.len() == 1 {
+            return Ok(0);
+        }
+        self.rooms.iter().position(|s| s.room.rid == rid).ok_or_else(|| NOT_IN.into())
+    }
+
+    fn full(&self, rid: &str) -> bool {
+        self.rooms.len() >= MAX_ROOMS && self.rooms.iter().all(|s| s.room.rid != rid)
+    }
+
+    fn enter(&mut self, room: Room) {
+        self.left.remove(&room.rid);
+        self.out.remove(&room.rid);
+        self.removed_from.remove(&room.rid);
+        self.asking.retain(|a| a.rid != room.rid);
+        self.invited.retain(|i| i.rid != room.rid);
+        // Two rooms with the same addresses cannot both be on. The user decides which one is.
+        let off = self.rooms.iter().any(|s| !s.off && s.room.subnet == room.subnet);
+        match self.slot(&room.rid) {
+            Some(s) => s.room.merge(room),
+            None => self.rooms.push(Slot { room, off, ..Default::default() }),
+        }
+        self.number_lines();
+    }
+
+    /// The user is looking, or the network changed: no waiting until the next try.
+    pub fn hurry(&mut self) {
+        let all = self.rooms.iter_mut().flat_map(|s| s.touch.values_mut()).chain(self.asked.values_mut());
+        all.for_each(|t| t.next = None);
+    }
+
+    /// This device is not in the room any more. It remembers that for those who do not know it yet.
+    fn put_out(&mut self, rid: &str, at: u64, kicked: bool) {
+        let Some(i) = self.rooms.iter().position(|s| s.room.rid == rid) else { return };
+        let room = self.rooms.remove(i).room;
+        if kicked {
+            self.removed_from.insert(rid.into(), room.name.v);
+        }
+        let rooms = if kicked { &mut self.out } else { &mut self.left };
+        rooms.insert(room.rid, at);
+        while rooms.len() > 50 {
+            let oldest = rooms.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone());
+            rooms.remove(&oldest.unwrap_or_default());
+        }
+    }
+
+    fn number_lines(&mut self) {
+        let Mine { rooms, last_line, .. } = self;
+        rooms.iter_mut().for_each(|s| s.number_lines(last_line));
+    }
+}
+
+impl Engine {
+    pub fn room_key(&self) -> SecretKey {
+        SecretKey::from_bytes(&unhex(&self.mine.lock().unwrap().key).unwrap_or([7; 32]))
+    }
+
+    fn my_key(&self) -> String {
+        hex(self.room_key().public().as_bytes())
+    }
+
+    fn my_place(&self) -> Place {
+        let s = self.settings();
+        let node = self.net().map(|n| n.ep.id().to_string()).unwrap_or_default();
+        let home = self.own_ips().into_iter().map(|i| i.to_string()).collect();
+        Place { device: s.id, node, home, at: 0 }
+    }
+
+    /// What the others in a room get to know about this device. Which member it is they see from the
+    /// connection itself.
+    fn who(&self) -> Value {
+        let place = self.my_place();
+        json!({ "name": self.settings().name, "device": place.device, "home": place.home })
+    }
+
+    fn read_who(c: &Connection, v: &Value) -> (String, String, Place) {
+        let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let (key, home) = (hex(c.remote_id().as_bytes()), serde_json::from_value(v["home"].clone()).unwrap_or_default());
+        (key.clone(), text("name"), Place { device: text("device"), node: key, home, at: 0 })
+    }
+
+    pub(crate) fn is_member(&self, node: &str) -> bool {
+        self.mine.lock().unwrap().rooms.iter().any(|s| s.room.has(node))
+    }
+
+    fn too_many(&self, who: &str) -> bool {
+        let mut w = self.wrong.lock().unwrap();
+        w.retain(|_, t| {
+            t.retain(|t| t.elapsed() < WRONG_WINDOW);
+            !t.is_empty()
+        });
+        let all: usize = w.values().map(|t| t.len()).sum();
+        w.get(who).map_or(all >= MAX_WRONG_IN_ALL, |t| t.len() >= MAX_WRONG)
+    }
+
+    // ---- what other devices ask ----
+
+    pub async fn room_called(self: &Arc<Self>, c: &Connection, v: Value, mut s: SendStream, mut r: RecvStream) -> Result<()> {
+        let (key, name, place) = Self::read_who(c, &v["who"]);
+        let friend = self.book.lock().unwrap().by_node(&key).filter(|d| d.is_friend()).map(|d| canonical(&d.card.id));
+        let op = v["op"].as_str().unwrap_or_default();
+        let rid = v["rid"].as_str().unwrap_or_default().to_owned();
+        if op == "sync" {
+            return self.room_sync_called(key, v, s, r).await;
+        }
+        let reply = match op {
+            "join" => self.join_called(c, &v, &key, &name, place),
+            "ask" => {
+                let have = list(&v["have"]);
+                let room_name = v["room"].as_str().unwrap_or_default().trim();
+                let mut m = self.mine.lock().unwrap();
+                let none = m.rooms.is_empty();
+                let which = |r: &&mut Room| {
+                    if !rid.is_empty() {
+                        r.rid == rid
+                    } else if !room_name.is_empty() {
+                        r.is_called(room_name)
+                    } else {
+                        !have.contains(&r.rid)
+                    }
+                };
+                let mut rooms: Vec<&mut Room> = m.rooms.iter_mut().map(|s| &mut s.room).filter(which).collect();
+                match &mut rooms[..] {
+                    [] => no(if none || !room_name.is_empty() { "none" } else { "same" }),
+                    [room] if room.has(&key) => json!({ "ok": true, "doc": room.for_member(&key) }),
+                    [room] => match room.ask(&key, &name, place) {
+                        Ok(()) => json!({ "ok": true, "rid": room.rid, "name": room.name.v }),
+                        Err(e) => json!({ "error": e }),
+                    },
+                    // The names are for friends only.
+                    _ if friend.is_none() => no("which"),
+                    several => {
+                        let names: Vec<Value> = several.iter().map(|r| json!({ "rid": r.rid, "name": r.name.v })).collect();
+                        json!({ "ok": true, "rooms": names })
+                    }
+                }
+            }
+            "asked" => {
+                let m = self.mine.lock().unwrap();
+                let rooms: Vec<&Room> = m.rooms.iter().map(|s| &s.room).filter(|r| rid.is_empty() || r.rid == rid).collect();
+                let open = |r: &&&Room| r.asks.get(&key).map_or(false, |a| a.answer == Answer::Open);
+                if let Some(room) = rooms.iter().find(|r| r.has(&key)) {
+                    json!({ "ok": true, "doc": room.for_member(&key) })
+                } else if rooms.iter().any(|r| open(&r)) {
+                    json!({ "ok": true, "open": true })
+                } else {
+                    no("no")
+                }
+            }
+            "unask" => {
+                for s in &mut self.mine.lock().unwrap().rooms {
+                    if (rid.is_empty() || s.room.rid == rid) && s.room.asks.contains_key(&key) {
+                        s.room.answer(&key, false).ok();
+                    }
+                }
+                json!({ "ok": true })
+            }
+            // This member was taken out. It hears that when it asks, and gets no copy before.
+            "look" => {
+                let inside = self.mine.lock().unwrap().slot(&rid).map_or(false, |s| s.room.has(&key));
+                if inside {
+                    self.look(rid, key, place);
+                }
+                json!({ "ok": true })
+            }
+            // Another device wants this one in its room. The user gets asked.
+            "invite" if friend.is_none() && !self.is_member(&key) && !self.is_neighbour(&key) => no("stranger"),
+            "invite" => {
+                let mut m = self.mine.lock().unwrap();
+                let rname = crate::room::clean(v["name"].as_str().unwrap_or_default(), "").unwrap_or_default();
+                let known = m.slot(&rid).is_some() || m.asking.iter().any(|a| a.rid == rid);
+                if rid.len() != 32 || rname.is_empty() {
+                    no("bad")
+                } else {
+                    if !known {
+                        let by = if name.trim().is_empty() { place.device.clone() } else { name.clone() };
+                        m.invited.retain(|i| i.rid != rid);
+                        m.invited.truncate(MAX_INVITED - 1);
+                        m.invited.push(Invited { rid, name: rname, node: key, by, at: now_ms() });
+                    }
+                    json!({ "ok": true })
+                }
+            }
+            // An invited device says yes, or no.
+            "take" => {
+                let mut m = self.mine.lock().unwrap();
+                let wanted = |s: &Slot| s.wanted.contains_key(&key) || friend.as_ref().map_or(false, |id| s.wanted.contains_key(id));
+                match m.slot(&rid) {
+                    Some(s) if s.room.has(&key) => json!({ "ok": true, "doc": s.room.for_member(&key) }),
+                    Some(s) if wanted(s) => {
+                        s.wanted.remove(&key);
+                        if let Some(id) = &friend {
+                            s.wanted.remove(id);
+                        }
+                        match s.room.let_in(&key, &name, place) {
+                            Ok(()) => json!({ "ok": true, "doc": s.room.for_member(&key) }),
+                            Err(e) => json!({ "error": e }),
+                        }
+                    }
+                    _ => no("no"),
+                }
+            }
+            "refuse" => {
+                if let Some(s) = self.mine.lock().unwrap().slot(&rid) {
+                    s.wanted.remove(&key);
+                    if let Some(id) = &friend {
+                        s.wanted.remove(id);
+                    }
+                }
+                json!({ "ok": true })
+            }
+            _ => no("not here"),
+        };
+        if matches!(op, "join" | "ask" | "unask" | "invite" | "take" | "refuse") {
+            self.news();
+        }
+        wire::send(&mut s, &reply).await?;
+        s.finish().ok();
+        r.stop(0u32.into()).ok();
+        Ok(())
+    }
+
+    fn join_called(&self, c: &Connection, v: &Value, key: &str, name: &str, place: Place) -> Value {
+        let who = c.remote_id().to_string();
+        let name_of_room = v["room"].as_str().unwrap_or_default();
+        let rooms: Vec<Room> = {
+            let m = self.mine.lock().unwrap();
+            m.rooms.iter().map(|s| &s.room).filter(|r| r.is_called(name_of_room)).cloned().collect()
+        };
+        if rooms.is_empty() {
+            return no("none");
+        }
+        if self.too_many(&who) {
+            return no("slow");
+        }
+        let password = v["password"].as_str().unwrap_or_default();
+        let Some(fits) = rooms.iter().find(|r| r.password_fits(password)) else {
+            self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
+            return no("wrong");
+        };
+        let mut m = self.mine.lock().unwrap();
+        let Some(room) = m.slot(&fits.rid).map(|s| &mut s.room) else { return no("none") };
+        // Also under a new key, after the app was installed again.
+        let kicked = room.was_kicked(key) || room.members.values().any(|m| m.kicked && !m.is_in() && m.place.device == place.device);
+        if kicked && !room.has(key) {
+            return no("kicked");
+        }
+        match room.let_in(key, name, place) {
+            Ok(()) => json!({ "ok": true, "doc": room.for_member(key) }),
+            Err(e) => json!({ "error": e }),
+        }
+    }
+
+    async fn room_sync_called(self: &Arc<Self>, key: String, v: Value, mut s: SendStream, mut r: RecvStream) -> Result<()> {
+        let mine = self.my_key();
+        let rid = v["rid"].as_str().unwrap_or_default();
+        let (reply, more) = {
+            let m = self.mine.lock().unwrap();
+            match m.rooms.iter().map(|s| &s.room).find(|r| r.rid == rid) {
+                None => match m.left.get(rid).or(m.out.get(rid)) {
+                    Some(at) => (json!({ "e": "left", "at": at, "kicked": !m.left.contains_key(rid) }), false),
+                    None => (no("unknown"), false),
+                },
+                Some(room) if !room.has(&key) => {
+                    let m = room.members.get(&key);
+                    (json!({ "e": "out", "gone": m.map_or(0, |m| m.gone), "kicked": m.map_or(false, |m| m.kicked) }), false)
+                }
+                Some(room) if v["digest"] == room.digest(&mine, &key).as_str() => (json!({ "ok": true, "same": true }), false),
+                Some(room) => (json!({ "ok": true, "doc": room.for_member(&key) }), true),
+            }
+        };
+        wire::send(&mut s, &reply).await?;
+        if more {
+            let doc: Room = wire::receive(&mut r, wire::MAX_NOTE).await?;
+            self.take(doc);
+        }
+        s.finish().ok();
+        Ok(())
+    }
+
+    /// Takes the copy of another member. Returns whether something changed.
+    fn take(self: &Arc<Self>, doc: Room) -> bool {
+        let mine = self.my_key();
+        let mut m = self.mine.lock().unwrap();
+        let Some(room) = m.slot(&doc.rid).map(|s| &mut s.room) else { return false };
+        let before = room.clone();
+        room.merge(doc);
+        if *room == before {
+            return false;
+        }
+        if !room.has(&mine) {
+            let (gone, kicked) = (room.members.get(&mine).map_or(0, |m| m.gone), room.was_kicked(&mine));
+            m.put_out(&before.rid, gone, kicked);
+        } else {
+            m.number_lines();
+        }
+        drop(m);
+        self.news();
+        self.tell_those_out(&before);
+        true
+    }
+
+    fn look(self: &Arc<Self>, rid: String, key: String, place: Place) {
+        let me = self.clone();
+        tokio::spawn(async move { me.even_out(&rid, &key, &place).await });
+    }
+
+    /// Calls the devices that are not in the room any more since `before`, so that they ask at once.
+    fn tell_those_out(self: &Arc<Self>, before: &Room) {
+        let out: Vec<Connection> = {
+            let mut m = self.mine.lock().unwrap();
+            let Some(room) = m.slot(&before.rid).map(|s| &s.room) else { return };
+            let gone = before.inside().filter(|(k, _)| room.was_kicked(k));
+            gone.filter_map(|(_, m)| self.live(m.place.node.parse().ok()?)).collect()
+        };
+        for c in out {
+            let (me, rid) = (self.clone(), before.rid.clone());
+            tokio::spawn(async move {
+                let v = json!({ "op": "look", "who": me.who(), "rid": rid });
+                me.ask(&c, "room", v).await.map(|_| ())
+            });
+        }
+    }
+
+    pub async fn lan_called(self: &Arc<Self>, c: &Connection, v: Value, mut s: SendStream, r: RecvStream) -> Result<()> {
+        let port = || {
+            let mut m = self.mine.lock().unwrap();
+            let room = &m.slot(v["rid"].as_str()?)?.room;
+            room.has(&hex(c.remote_id().as_bytes())).then(|| self.port_of(room))?
+        };
+        let Some(port) = port() else { return wire::send(&mut s, &no("not here")).await };
+        let Ok(tcp) = TcpStream::connect(("127.0.0.1", port)).await else {
+            return wire::send(&mut s, &no("off")).await;
+        };
+        wire::send(&mut s, &json!({ "ok": true })).await?;
+        self.carry_app(c, s, r, tcp).await
+    }
+
+    // ---- keeping the copies alike ----
+
+    async fn member_link(self: &Arc<Self>, p: &Place) -> Res<Connection> {
+        let node: EndpointId = p.node.parse().map_err(|_| "offline")?;
+        let mut hints: Vec<String> = p.home.iter().map(|h| format!("{h}:{PORT}")).collect();
+        if let Some(d) = self.book.lock().unwrap().by_node(&p.node) {
+            hints.extend(d.card.addrs.iter().cloned());
+        }
+        self.reach(node, &hints).await
+    }
+
+    /// Its copy may be old. No waiting until the next try.
+    pub fn member_is_back(&self, node: EndpointId) {
+        for Slot { room, touch, .. } in &mut self.mine.lock().unwrap().rooms {
+            for (key, _) in room.inside().filter(|(_, m)| m.place.node == node.to_string()) {
+                if let Some(t) = touch.get_mut(key) {
+                    t.next = None;
+                }
+            }
+        }
+    }
+
+    pub async fn tend_room(self: &Arc<Self>) {
+        let mine = self.my_key();
+        let (place, name) = (self.my_place(), self.settings().name);
+        let mut work: Vec<(String, String, Place)> = vec![];
+        let mut wanted: Vec<(String, String)> = vec![];
+        let mut asking: Vec<Asked> = vec![];
+        let mut moved = false;
+        {
+            let mut m = self.mine.lock().unwrap();
+            m.number_lines();
+            let Mine { rooms, asking: a, asked, invited, .. } = &mut *m;
+            for Slot { room, touch, wanted: w, told, called, .. } in rooms {
+                moved |= room.place(&mine, place.clone());
+                if *called != name && !name.trim().is_empty() {
+                    called.clone_from(&name);
+                    room.now_called(&mine, &name);
+                    moved = true;
+                }
+                for (key, member) in room.inside().filter(|(k, _)| **k != mine) {
+                    let node = member.place.node.parse::<EndpointId>().ok();
+                    let live = node.map_or(false, |n| self.live(n).is_some());
+                    let t = touch.entry(key.clone()).or_default();
+                    let fresh = t.at.map_or(false, |at| at.elapsed() < EVEN_OUT);
+                    if t.due() && !(live && fresh && t.synced == room.digest(&mine, key)) {
+                        t.busy = true;
+                        work.push((room.rid.clone(), key.clone(), member.place.clone()));
+                    }
+                }
+                let old = now_ms().saturating_sub(7 * 24 * 3600 * 1000);
+                w.retain(|_, at| *at > old);
+                for id in w.keys().filter(|id| self.live_device(id).is_some()) {
+                    if told.get(id).map_or(true, |t| t.elapsed() > INVITE_AGAIN) {
+                        told.insert(id.clone(), Instant::now());
+                        wanted.push((room.rid.clone(), id.clone()));
+                    }
+                }
+            }
+            let old = now_ms().saturating_sub(7 * 24 * 3600 * 1000);
+            invited.retain(|i| i.at > old);
+            for a in a {
+                let t = asked.entry(a.key()).or_default();
+                if t.due() {
+                    t.busy = true;
+                    asking.push(a.clone());
+                }
+            }
+        }
+        if moved {
+            self.news();
+        }
+        for (rid, key, place) in work {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let ok = me.even_out(&rid, &key, &place).await.is_ok();
+                if let Some(t) = me.mine.lock().unwrap().slot(&rid).and_then(|s| s.touch.get_mut(&key)) {
+                    t.done(ok);
+                }
+            });
+        }
+        for (rid, id) in wanted {
+            let me = self.clone();
+            tokio::spawn(async move { me.invite(&rid, &id, false).await });
+        }
+        self.tend_notes();
+        for a in asking {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let ok = me.am_i_in(&a).await;
+                if let Some(t) = me.mine.lock().unwrap().asked.get_mut(&a.key()) {
+                    t.done(ok);
+                    t.next = Some(Instant::now() + Duration::from_secs(4));
+                }
+            });
+        }
+    }
+
+    /// Asks a device whether it wants to come into a room of this one. Returns whether it knows this
+    /// device, or nothing while it is away.
+    async fn invite(self: &Arc<Self>, rid: &str, id: &str, dial: bool) -> Option<bool> {
+        let c = match self.live_device(id) {
+            Some(c) => c,
+            None if dial => self.link(id, &[]).await.ok()?,
+            None => return None,
+        };
+        let peer_key = hex(c.remote_id().as_bytes());
+        let (name, inside) = {
+            let mut m = self.mine.lock().unwrap();
+            let slot = m.slot(rid)?;
+            let inside = slot.room.has(&peer_key);
+            if !inside {
+                slot.wanted.insert(peer_key.clone(), now_ms());
+            }
+            (slot.room.name.v.clone(), inside)
+        };
+        let (_, _, r) = self.ask(&c, "room", json!({ "op": "invite", "who": self.who(), "rid": rid, "name": name })).await.ok()?;
+        if inside || r["e"].is_string() {
+            if let Some(s) = self.mine.lock().unwrap().slot(rid) {
+                s.wanted.remove(id);
+                s.wanted.remove(&peer_key);
+            }
+            self.news();
+        }
+        Some(r["ok"] == true)
+    }
+
+    /// The members leave a note where whoever knows the name and the password finds it,
+    /// and a second note by room name alone so passwordless join requests can locate the room.
+    fn tend_notes(self: &Arc<Self>) {
+        let Some(net) = self.net() else { return };
+        if net.notes.is_none() {
+            return;
+        }
+        let relay = net.ep.addr().relay_urls().next().cloned();
+        let mine = self.my_key();
+        let mut work = vec![];
+        for Slot { room, noted, .. } in &mut self.mine.lock().unwrap().rooms {
+            if room.pass.v.is_empty() || !room.has(&mine) {
+                continue;
+            }
+            // This device first, and some others that are there.
+            let others = room.inside().filter(|(k, _)| **k != mine).filter_map(|(k, _)| k.parse::<EndpointId>().ok()).filter(|n| self.live(*n).is_some());
+            let all: Vec<String> = mine.parse::<EndpointId>().into_iter().chain(others).take(IN_NOTE).map(|n| URL_SAFE_NO_PAD.encode(n.as_bytes())).collect();
+            let now = format!("{} {} {:?}", room.name.v, room.pass.v, relay);
+            if noted.as_ref().map_or(true, |(was, at)| *was != now || at.elapsed() > NOTE_AGAIN) {
+                *noted = Some((now, Instant::now()));
+                work.push((room.rid.clone(), room.name.v.clone(), room.pass.v.clone(), all.join(" ")));
+            }
+        }
+        for (rid, rname, rpass, text) in work {
+            let (me, relay) = (self.clone(), relay.clone());
+            tokio::spawn(async move {
+                let keys = tokio::task::spawn_blocking(move || (place_of_room(&rname, &rpass), place_of_room_name(&rname))).await;
+                let Ok((by_pass, by_name)) = keys else { return };
+                let (a, b) = tokio::join!(me.write_note(&by_pass, &text, relay.clone()), me.write_note(&by_name, &text, relay));
+                if a.is_err() || b.is_err() {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    if let Some(s) = me.mine.lock().unwrap().slot(&rid) {
+                        s.noted = None;
+                    }
+                }
+            });
+        }
+    }
+
+    fn decode_note_members(text: &str, relay: Option<String>) -> Vec<(EndpointId, Vec<String>)> {
+        let relay_hint: Vec<String> = relay.into_iter().map(|r| format!("relay {r}")).collect();
+        text.split(' ')
+            .take(IN_NOTE)
+            .filter_map(|n| EndpointId::from_bytes(&URL_SAFE_NO_PAD.decode(n).ok()?.try_into().ok()?).ok())
+            .map(|id| (id, relay_hint.clone()))
+            .collect()
+    }
+
+    /// The members that left a note for whoever knows this name and this password.
+    async fn members_from_note(&self, name: &str, password: &str) -> Vec<(EndpointId, Vec<String>)> {
+        let (name, password) = (name.to_owned(), password.to_owned());
+        let Ok(at) = tokio::task::spawn_blocking(move || place_of_room(&name, &room_pass(&password)).public()).await else { return vec![] };
+        let Some((text, relay)) = self.read_note(at).await else { return vec![] };
+        Self::decode_note_members(&text, relay)
+    }
+
+    /// The members that left a note under this exact room name alone, for passwordless join requests.
+    async fn members_from_room_name(&self, name: &str) -> Vec<(EndpointId, Vec<String>)> {
+        let name = name.to_owned();
+        let Ok(at) = tokio::task::spawn_blocking(move || place_of_room_name(&name).public()).await else { return vec![] };
+        let Some((text, relay)) = self.read_note(at).await else { return vec![] };
+        Self::decode_note_members(&text, relay)
+    }
+
+    async fn even_out(self: &Arc<Self>, rid: &str, key: &str, place: &Place) -> Res<()> {
+        let c = self.member_link(place).await?;
+        let mine = self.my_key();
+        let mut digest = self.mine.lock().unwrap().slot(rid).map(|s| s.room.digest(&mine, key)).ok_or("no room")?;
+        let v = json!({ "op": "sync", "who": self.who(), "rid": rid, "digest": &digest });
+        let (mut s, _r, mut reply) = self.ask(&c, "room", v).await.map_err(|_| "offline")?;
+        match reply["e"].as_str() {
+            Some("out") => {
+                let gone = reply["gone"].as_u64().unwrap_or(0);
+                let mut m = self.mine.lock().unwrap();
+                let joined = m.slot(rid).and_then(|s| s.room.members.get(&mine)).map(|me| me.joined);
+                if joined.map_or(false, |joined| joined <= gone) {
+                    m.put_out(rid, gone, reply["kicked"] == true);
+                } else if let Some(t) = m.slot(rid).and_then(|s| s.touch.get_mut(key)) {
+                    // Let in again, which that member still has to hear from somebody else.
+                    t.synced = digest;
+                    return Ok(());
+                }
+                drop(m);
+                self.news();
+                return Ok(());
+            }
+            Some(e @ ("left" | "unknown")) => {
+                let at = reply["at"].as_u64().unwrap_or(0);
+                let went = |m: &Member| e == "left" && at >= m.joined;
+                let mut m = self.mine.lock().unwrap();
+                let member = m.slot(rid).and_then(|s| s.room.members.get_mut(key));
+                let mut news = false;
+                if let Some(member) = member {
+                    if member.is_in() && (went(member) || e == "unknown" && now_ms() > member.joined + FORGOTTEN_MS) {
+                        member.kicked = reply["kicked"] == true;
+                        member.gone = if member.kicked { at } else { now_ms().max(member.joined + 1) };
+                        news = true;
+                    }
+                }
+                drop(m);
+                if news {
+                    self.news();
+                }
+                return Err("not in".into());
+            }
+            Some(e) => return Err(e.into()),
+            None => {}
+        }
+        if reply["same"] != true {
+            let doc: Room = serde_json::from_value(reply["doc"].take()).map_err(|_| "offline")?;
+            self.take(doc);
+            let back = self.mine.lock().unwrap().slot(rid).map(|s| (s.room.for_member(key), s.room.digest(&mine, key)));
+            if let Some((back, now)) = back {
+                wire::send(&mut s, &back).await.map_err(|_| "offline")?;
+                // This is what the other side has now. The room may already be another one again.
+                digest = now;
+            }
+            s.finish().ok();
+            tokio::time::timeout(Duration::from_secs(5), s.stopped()).await.ok();
+        }
+        if let Some(t) = self.mine.lock().unwrap().slot(rid).and_then(|s| s.touch.get_mut(key)) {
+            t.synced = digest;
+        }
+        Ok(())
+    }
+
+    async fn am_i_in(self: &Arc<Self>, a: &Asked) -> bool {
+        // Whoever invited is known by the public key.
+        let c = match a.id.parse() {
+            Ok(node) => self.reach(node, &[]).await,
+            Err(_) => self.link(&a.id, &[]).await,
+        };
+        let Ok(c) = c else { return false };
+        let v = json!({ "op": if a.invited { "take" } else { "asked" }, "who": self.who(), "rid": a.rid });
+        let Ok((_, _, mut reply)) = self.ask(&c, "room", v).await else { return false };
+        let doc = serde_json::from_value(reply["doc"].take()).ok().and_then(Room::accept);
+        let mine = self.my_key();
+        let mut m = self.mine.lock().unwrap();
+        // The user may have withdrawn the request meanwhile.
+        if m.asking.iter().all(|x| x.key() != a.key()) {
+            return true;
+        }
+        match doc.filter(|d| d.has(&mine)) {
+            Some(room) => m.enter(room),
+            // Somebody said no, or the room is gone.
+            None if reply["e"].is_string() => {}
+            None => return true,
+        }
+        m.asking.retain(|x| x.key() != a.key());
+        m.asked.remove(&a.key());
+        drop(m);
+        self.news();
+        true
+    }
+
+    // ---- what the app asks ----
+
+    fn change(&self, rid: &str, f: impl FnOnce(&mut Room, &str) -> Res<()>) -> Value {
+        let mine = self.my_key();
+        let mut m = self.mine.lock().unwrap();
+        let done = m.meant(rid).and_then(|i| f(&mut m.rooms[i].room, &mine));
+        m.number_lines();
+        drop(m);
+        match done {
+            Ok(()) => {
+                self.news();
+                json!({ "ok": true })
+            }
+            Err(e) => json!({ "error": e }),
+        }
+    }
+
+    /// Sends a join request to members of a room named [name] when no password was given.
+    async fn try_ask_room(self: &Arc<Self>, name: &str) -> Value {
+        let error = |e: &str| json!({ "error": e });
+        let want = name.trim();
+        if want.is_empty() {
+            return error("Oda adı 1-40 karakter olmalı");
+        }
+        let have: Vec<String> = {
+            let m = self.mine.lock().unwrap();
+            if m.rooms.iter().any(|s| s.room.is_called(want)) {
+                return error("Bu odadasınız zaten");
+            }
+            if m.full("") {
+                return error(FULL);
+            }
+            m.rooms.iter().map(|s| s.room.rid.clone()).collect()
+        };
+        let mut all: Vec<EndpointId> = self.mine.lock().unwrap().contacts.iter().filter_map(|n| n.parse().ok()).collect();
+        let friends: Vec<EndpointId> = self.book.lock().unwrap().devices().filter_map(|d| d.node.parse().ok()).collect();
+        all.extend(friends);
+        all.extend(self.neighbours().into_iter().map(|n| n.0));
+        let from_note = self.members_from_room_name(want).await;
+        let mut note_hints: HashMap<EndpointId, Vec<String>> = HashMap::new();
+        for (id, h) in from_note {
+            all.push(id);
+            note_hints.entry(id).or_default().extend(h);
+        }
+        all.sort();
+        all.dedup();
+        let mut tries = tokio::task::JoinSet::new();
+        for node in all.into_iter().filter(|n| n.to_string() != self.my_key()) {
+            let (me, name, have) = (self.clone(), want.to_owned(), have.clone());
+            let mut hints = self.peer_hints(&node);
+            if let Some(extra) = note_hints.get(&node) {
+                hints.extend(extra.iter().cloned());
+                hints.sort();
+                hints.dedup();
+            }
+            tries.spawn(async move {
+                let c = me.reach(node, &hints).await.ok()?;
+                let v = json!({ "op": "ask", "who": me.who(), "room": name, "have": have });
+                let (_, _, r) = me.ask(&c, "room", v).await.ok()?;
+                // Older peers ignore `room` and return a `rooms` list for friends in multiple rooms.
+                if let Some(list) = r["rooms"].as_array() {
+                    let found = list.iter().find(|x| x["name"].as_str().unwrap_or_default().trim() == name);
+                    let rid = found.and_then(|x| x["rid"].as_str()).unwrap_or_default();
+                    if rid.is_empty() {
+                        return None;
+                    }
+                    let v2 = json!({ "op": "ask", "who": me.who(), "rid": rid, "have": have });
+                    return me.ask(&c, "room", v2).await.ok().map(|(_, _, r2)| (node, r2));
+                }
+                // Guard against an older peer in one differently named room matching without `room`.
+                if r["ok"] == true && r["doc"].is_null() {
+                    let rid = r["rid"].as_str().unwrap_or_default();
+                    let got = r["name"].as_str().unwrap_or_default().trim();
+                    if !rid.is_empty() && !got.is_empty() && got != name {
+                        me.ask(&c, "room", json!({ "op": "unask", "who": me.who(), "rid": rid })).await.ok();
+                        return None;
+                    }
+                }
+                Some((node, r))
+            });
+        }
+        let mine = self.my_key();
+        let mut asked: Option<(EndpointId, String, String)> = None;
+        let mut last_error: Option<String> = None;
+        let mut found_at: Option<Instant> = None;
+        loop {
+            let next = match found_at {
+                None => tries.join_next().await,
+                Some(t) => {
+                    let left = Duration::from_millis(600).saturating_sub(t.elapsed());
+                    match tokio::time::timeout(left, tries.join_next()).await {
+                        Ok(res) => res,
+                        Err(_) => break,
+                    }
+                }
+            };
+            let Some(res) = next else { break };
+            let Ok(Some((node, mut r))) = res else { continue };
+            let doc = serde_json::from_value(r["doc"].take()).ok().and_then(Room::accept);
+            if let Some(room) = doc.filter(|d| d.has(&mine)) {
+                return self.enter_room(room);
+            }
+            if r["ok"] == true {
+                let rid = r["rid"].as_str().unwrap_or_default().to_owned();
+                let rname = r["name"].as_str().unwrap_or(want).to_owned();
+                if !rid.is_empty() && asked.is_none() {
+                    asked = Some((node, rid, rname));
+                    found_at = Some(Instant::now());
+                }
+            } else if let Some(e) = r["error"].as_str() {
+                last_error = Some(e.to_owned());
+            }
+        }
+        if let Some((node, rid, rname)) = asked {
+            let a = Asked { id: node.to_string(), at: now_ms(), rid, name: rname, invited: false };
+            let mut m = self.mine.lock().unwrap();
+            m.asking.retain(|x| x.key() != a.key());
+            m.asking.push(a);
+            drop(m);
+            self.news();
+            return json!({ "ok": true, "requested": true });
+        }
+        match last_error {
+            Some(e) => error(&e),
+            None => error("Bu adda bir oda bulunamadı"),
+        }
+    }
+
+    /// Asks everybody who may be in a room of that name to let this device in.
+    async fn try_join(self: &Arc<Self>, name: &str, password: &str) -> Res<Option<Room>> {
+        let mut all: Vec<EndpointId> = self.mine.lock().unwrap().contacts.iter().filter_map(|n| n.parse().ok()).collect();
+        // The devices of the book that are there, and those on the same network.
+        let friends: Vec<EndpointId> = self.book.lock().unwrap().devices().filter_map(|d| d.node.parse().ok()).collect();
+        all.extend(friends.into_iter().filter(|n| self.live(*n).is_some()));
+        all.extend(self.neighbours().into_iter().map(|n| n.0));
+        let from_note = self.members_from_note(name, password).await;
+        let mut note_hints: HashMap<EndpointId, Vec<String>> = HashMap::new();
+        for (id, h) in from_note {
+            all.push(id);
+            note_hints.entry(id).or_default().extend(h);
+        }
+        all.sort();
+        all.dedup();
+        let mut tries = tokio::task::JoinSet::new();
+        for node in all.into_iter().filter(|n| n.to_string() != self.my_key()) {
+            let (me, name, password) = (self.clone(), name.to_owned(), password.to_owned());
+            let mut hints = self.peer_hints(&node);
+            if let Some(extra) = note_hints.get(&node) {
+                hints.extend(extra.iter().cloned());
+                hints.sort();
+                hints.dedup();
+            }
+            tries.spawn(async move {
+                let c = me.reach(node, &hints).await.ok()?;
+                let v = json!({ "op": "join", "who": me.who(), "room": name, "password": password });
+                me.ask(&c, "room", v).await.ok().map(|(_, _, r)| r)
+            });
+        }
+        let mine = self.my_key();
+        let (mut error, mut answered) = (None, false);
+        while let Some(r) = tries.join_next().await {
+            let Ok(Some(mut r)) = r else { continue };
+            answered = true;
+            let doc = serde_json::from_value(r["doc"].take()).ok().and_then(Room::accept);
+            if let Some(room) = doc.filter(|d| d.has(&mine)) {
+                return Ok(Some(room));
+            }
+            let e = match r["e"].as_str() {
+                Some("none") | None if r["error"].is_null() => continue,
+                Some("wrong") => WRONG,
+                Some("kicked") => KICKED,
+                Some("slow") => SLOW,
+                _ => r["error"].as_str().unwrap_or(WRONG),
+            };
+            error = Some(e.to_owned());
+        }
+        match error {
+            Some(e) => Err(e),
+            None if answered => Ok(None),
+            None => Err(NOBODY.into()),
+        }
+    }
+
+    fn room_state(&self) -> Value {
+        let mine = self.my_key();
+        let m = self.mine.lock().unwrap();
+        let rooms = m.rooms.iter().map(|Slot { room: r, off, lines, .. }| {
+            let mut members: Vec<_> = r.inside().collect();
+            members.sort_by_key(|(_, m)| m.host);
+            let members: Vec<Value> = members
+                .into_iter()
+                .map(|(k, x)| {
+                    let live = x.place.node.parse().ok().and_then(|n| self.live(n));
+                    json!({ "id": number(k), "name": x.name.v, "device": x.place.device, "ip": r.ip(k), "home": x.place.home,
+                        "online": *k == mine || live.is_some(), "direct": live.map_or(false, |c| wire::way(&c).0), "me": *k == mine })
+                })
+                .collect();
+            let requests: Vec<Value> =
+                r.open_asks().map(|(k, a)| json!({ "id": number(k), "name": a.name, "device": a.place.device, "at": a.asked / 1000 })).collect();
+            json!({ "rid": r.rid, "name": r.name.v, "ip": format!("{}/24", r.ip(&mine)), "members": members, "requests": requests,
+                "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off })
+        });
+        let invited: Vec<Value> = {
+            let b = self.book.lock().unwrap();
+            let by = |i: &Invited| {
+                b.by_node(&i.node)
+                    .map(|d| if d.alias.is_empty() { d.card.name.clone() } else { d.alias.clone() })
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| i.by.clone())
+            };
+            m.invited.iter().map(|i| json!({ "rid": i.rid, "name": i.name, "by": by(i) })).collect()
+        };
+        let waiting: Vec<Value> = m.asking.iter().map(|a| json!({ "target": a.id, "rid": a.rid, "name": a.name, "invited": a.invited })).collect();
+        let removed: Vec<Value> = m.removed_from.iter().map(|(rid, name)| json!({ "rid": rid, "name": name })).collect();
+        json!({ "rooms": rooms.collect::<Vec<_>>(), "waiting": waiting, "removed": removed, "invited": invited })
+    }
+
+    pub async fn room_op(self: &Arc<Self>, v: Value) -> Value {
+        let text = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
+        let error = |e: &str| json!({ "error": e });
+        let op = v["do"].as_str().unwrap_or_default();
+        let rid = text("rid");
+        let id = v["member"].as_u64().or(v["request"].as_u64()).unwrap_or(0) as u32;
+        let member = |r: &Room| r.inside().find(|(k, _)| number(k) == id).map(|(k, _)| k.clone()).ok_or("Bu kişi artık odada değil".to_owned());
+        match op {
+            "status" => self.room_state(),
+            "create" => {
+                let password = v["password"].as_str().unwrap_or_default();
+                let taken: Vec<u8> = {
+                    let m = self.mine.lock().unwrap();
+                    if m.full("") {
+                        return error(FULL);
+                    }
+                    if m.rooms.iter().any(|s| s.room.is_called(&text("room"))) {
+                        return error("Bu adda bir odanız zaten var");
+                    }
+                    m.rooms.iter().map(|s| s.room.subnet).collect()
+                };
+                let mut new = match Room::create(&text("room"), password, &self.my_key(), &self.settings().name, self.my_place()) {
+                    Ok(r) => r,
+                    Err(e) => return error(&e),
+                };
+                // The rooms of a device need addresses of their own.
+                while taken.contains(&new.subnet) {
+                    new.subnet = new.subnet % 254 + 1;
+                }
+                let mut joined = false;
+                let room = match self.try_join(&text("room"), password).await {
+                    // Whoever knows the name and the password is at home there.
+                    Ok(Some(there)) => {
+                        joined = true;
+                        there
+                    }
+                    Err(e) if e == WRONG => return error("Bu adda bir oda var ve şu an kullanılıyor. Parolasıyla katılın ya da başka bir ad seçin"),
+                    Err(e) if e == KICKED => return error(&e),
+                    _ => new,
+                };
+                let mut done = self.enter_room(room);
+                done["joined"] = json!(joined);
+                done
+            }
+            "join" if self.mine.lock().unwrap().full("") => error(FULL),
+            "join" => {
+                let password = v["password"].as_str().unwrap_or_default();
+                if password.is_empty() {
+                    self.try_ask_room(&text("room")).await
+                } else {
+                    match self.try_join(&text("room"), password).await {
+                        Ok(Some(room)) => self.enter_room(room),
+                        Ok(None) => error(WRONG),
+                        Err(e) => error(&e),
+                    }
+                }
+            }
+            "ask" => {
+                let target = text("target");
+                let have: Vec<String> = {
+                    let m = self.mine.lock().unwrap();
+                    if m.full(&rid) {
+                        return error(FULL);
+                    }
+                    m.rooms.iter().map(|s| s.room.rid.clone()).collect()
+                };
+                let Ok(c) = self.link(&target, &[]).await else { return error("Bu ID şu an çevrimdışı ya da yanlış") };
+                let r = self.ask(&c, "room", json!({ "op": "ask", "who": self.who(), "rid": rid, "have": have })).await;
+                let Ok((_, _, mut r)) = r else { return error("Bu ID şu an çevrimdışı ya da yanlış") };
+                if let Some(room) = serde_json::from_value(r["doc"].take()).ok().and_then(Room::accept) {
+                    return self.enter_room(room);
+                }
+                if r["e"] == "same" {
+                    return error("Bu cihazla zaten aynı odadasınız");
+                }
+                if r["e"] == "which" {
+                    return error("Bu cihaz birden fazla odada. Oda adını ve parolasını yazarak katılın");
+                }
+                if r["ok"] != true {
+                    return error(r["error"].as_str().unwrap_or("Bu ID bir odada değil"));
+                }
+                // That device is in several rooms. The user says which one it should be.
+                if r["rooms"].is_array() {
+                    return json!({ "ok": true, "choose": r["rooms"] });
+                }
+                let text = |k: &str| r[k].as_str().unwrap_or_default().to_owned();
+                let a = Asked { id: target, at: now_ms(), rid: text("rid"), name: text("name"), invited: false };
+                let mut m = self.mine.lock().unwrap();
+                m.asking.retain(|x| x.key() != a.key());
+                m.asking.push(a);
+                drop(m);
+                self.news();
+                json!({ "ok": true })
+            }
+            "cancel" => {
+                let gone: Vec<Asked> = {
+                    let mut m = self.mine.lock().unwrap();
+                    let which = |a: &Asked| rid.is_empty() && v["target"].is_null() || a.rid == rid && a.id == text("target");
+                    let (gone, stay) = std::mem::take(&mut m.asking).into_iter().partition(which);
+                    m.asking = stay;
+                    gone
+                };
+                self.news();
+                for a in gone {
+                    let c = a.id.parse().ok().and_then(|n| self.live(n)).or_else(|| self.live_device(&a.id));
+                    if let Some(c) = c {
+                        let op = if a.invited { "refuse" } else { "unask" };
+                        self.ask(&c, "room", json!({ "op": op, "who": self.who(), "rid": a.rid })).await.ok();
+                    }
+                }
+                json!({ "ok": true })
+            }
+            // The user answers an invitation of another device.
+            "enter" | "refuse" => {
+                let invited = {
+                    let mut m = self.mine.lock().unwrap();
+                    if op == "enter" && m.full(&rid) {
+                        return error(FULL);
+                    }
+                    let i = m.invited.iter().position(|i| i.rid == rid);
+                    i.map(|i| m.invited.remove(i))
+                };
+                let Some(i) = invited else { return error("Bu davet artık yok") };
+                let a = Asked { id: i.node.clone(), at: now_ms(), rid: i.rid, name: i.name, invited: true };
+                if op == "enter" {
+                    let mut m = self.mine.lock().unwrap();
+                    m.asking.retain(|x| x.key() != a.key());
+                    m.asking.push(a.clone());
+                    drop(m);
+                    // At once if that device is there, else as soon as it is.
+                    tokio::time::timeout(Duration::from_secs(4), self.am_i_in(&a)).await.ok();
+                    let there = self.mine.lock().unwrap().slot(&a.rid).is_some();
+                    let still = self.mine.lock().unwrap().asking.iter().any(|x| x.key() == a.key());
+                    self.news();
+                    return if there || still { json!({ "ok": true, "in": there }) } else { error("Bu davet artık yok") };
+                }
+                self.news();
+                if let Some(c) = i.node.parse().ok().and_then(|n| self.live(n)) {
+                    self.ask(&c, "room", json!({ "op": "refuse", "who": self.who(), "rid": a.rid })).await.ok();
+                }
+                json!({ "ok": true })
+            }
+            "leave" => {
+                let room = {
+                    let m = self.mine.lock().unwrap();
+                    m.meant(&rid).map(|i| m.rooms[i].room.clone())
+                };
+                match room {
+                    Ok(room) => self.leave_now(room).await,
+                    Err(e) => return error(&e),
+                }
+                json!({ "ok": true })
+            }
+            "seen-removed" => {
+                self.mine.lock().unwrap().removed_from.remove(&rid);
+                self.news();
+                json!({ "ok": true })
+            }
+            "switch" => {
+                let mut m = self.mine.lock().unwrap();
+                let i = match m.meant(&rid) {
+                    Ok(i) => i,
+                    Err(e) => return error(&e),
+                };
+                let (on, subnet) = (v["on"] == true, m.rooms[i].room.subnet);
+                if on && m.rooms.iter().enumerate().any(|(j, s)| j != i && !s.off && s.room.subnet == subnet) {
+                    return error("Bu odanın adresleri açık olan başka bir odanızla aynı. Önce onu kapatın");
+                }
+                m.rooms[i].off = !on;
+                drop(m);
+                self.news();
+                json!({ "ok": true })
+            }
+            "accept" | "reject" => self.change(&rid, |r, _| {
+                let key = r.open_asks().find(|(k, _)| number(k) == id).map(|(k, _)| k.clone()).ok_or("Bu istek artık yok")?;
+                r.answer(&key, op == "accept")
+            }),
+            "kick" => {
+                let before = {
+                    let m = self.mine.lock().unwrap();
+                    m.meant(&rid).map(|i| m.rooms[i].room.clone())
+                };
+                let done = self.change(&rid, |r, me| {
+                    let key = member(r)?;
+                    if key == me {
+                        return Err("Kendiniz için odadan ayrılmayı kullanın".into());
+                    }
+                    r.leave(&key, true);
+                    Ok(())
+                });
+                before.iter().for_each(|b| self.tell_those_out(b));
+                done
+            }
+            "rename-room" => self.change(&rid, |r, _| r.rename(&text("room"))),
+            "rename-member" => self.change(&rid, |r, _| {
+                let key = member(r)?;
+                r.rename_member(&key, &text("new-name"))
+            }),
+            "password" => self.change(&rid, |r, _| r.set_password(v["password"].as_str().unwrap_or_default())),
+            // The user wants to write to a member.
+            "know" => {
+                let node = {
+                    let m = self.mine.lock().unwrap();
+                    m.meant(&rid).and_then(|i| Ok(m.rooms[i].room.members[&member(&m.rooms[i].room)?].place.node.clone()))
+                };
+                match node {
+                    Ok(node) if self.know_member(&node).await => {
+                        self.news();
+                        json!({ "ok": true })
+                    }
+                    Ok(_) => error("Failed"),
+                    Err(e) => error(&e),
+                }
+            }
+            "invite" => {
+                let target = canonical(&text("target"));
+                let rid = {
+                    let mut m = self.mine.lock().unwrap();
+                    let Ok(i) = m.meant(&rid) else { return error(NOT_IN) };
+                    m.rooms[i].wanted.insert(target.clone(), now_ms());
+                    m.rooms[i].told.insert(target.clone(), Instant::now());
+                    m.rooms[i].room.rid.clone()
+                };
+                match self.invite(&rid, &target, true).await {
+                    Some(false) => return error("Bu cihaz sizi tanımıyor. Önce bir kez uzaktan bağlanın ya da davet metnini gönderin"),
+                    Some(true) => {}
+                    // It hears of it as soon as it is there.
+                    None => {
+                        if let Some(s) = self.mine.lock().unwrap().slot(&rid) {
+                            s.told.remove(&target);
+                        }
+                    }
+                }
+                self.news();
+                json!({ "ok": true })
+            }
+            "say" | "chat" => {
+                if op == "say" {
+                    let done = self.change(&rid, |r, me| r.say(me, v["text"].as_str().unwrap_or_default()).map(|_: Line| ()));
+                    if done["ok"] != true {
+                        return done;
+                    }
+                }
+                self.chat(&rid, v["after"].as_u64().unwrap_or(0))
+            }
+            "make-invite" => {
+                let m = self.mine.lock().unwrap();
+                let Ok(i) = m.meant(&rid) else { return error(NOT_IN) };
+                let r = &m.rooms[i].room;
+                let n = r.inside().map(|(_, m)| m.place.node.clone()).filter(|n| !n.is_empty()).take(8).collect();
+                let i = Invite { r: r.name.v.clone(), n };
+                json!({ "ok": true, "text": format!("{INVITE}{}", STANDARD.encode(serde_json::to_vec(&i).unwrap_or_default())) })
+            }
+            "read-invite" => {
+                let raw = text("text");
+                let i = raw.strip_prefix(INVITE).and_then(|b| STANDARD.decode(b.trim()).ok()).and_then(|b| serde_json::from_slice::<Invite>(&b).ok());
+                match i.filter(|i| (1..=8).contains(&i.n.len()) && i.n.iter().all(|n| n.parse::<EndpointId>().is_ok())) {
+                    Some(i) => {
+                        let mut m = self.mine.lock().unwrap();
+                        m.contacts.retain(|c| !i.n.contains(c));
+                        m.contacts.splice(0..0, i.n);
+                        m.contacts.truncate(24);
+                        drop(m);
+                        self.news();
+                        json!({ "ok": true, "room": i.r })
+                    }
+                    None => error("Davet geçersiz"),
+                }
+            }
+            _ => error("Failed"),
+        }
+    }
+
+    /// Whoever is in a room with this device may write to it, also without a session before. From then on
+    /// the two know each other. Returns whether they do.
+    pub(crate) async fn know_member(&self, node: &str) -> bool {
+        let card = {
+            let m = self.mine.lock().unwrap();
+            let found = m.rooms.iter().flat_map(|s| s.room.inside()).map(|(_, m)| m).find(|m| m.place.node == node);
+            found.map(|m| Card { id: m.place.device.clone(), name: m.name.v.clone(), ..Default::default() })
+        };
+        let Some(card) = card else { return false };
+        // An ID that the user has noted belongs to the device to which it leads, not to whoever claims it.
+        let taken = self.book.lock().unwrap().device(&card.id).map_or(false, |d| d.node != node);
+        let sure = match node.parse() {
+            Ok(n) if taken => self.is_sure(n, &card.id).await,
+            _ => false,
+        };
+        if taken && !sure {
+            return false;
+        }
+        let mut b = self.book.lock().unwrap();
+        b.pair(card, node, sure);
+        b.is_friend(node)
+    }
+
+    fn enter_room(&self, room: Room) -> Value {
+        let rid = room.rid.clone();
+        self.mine.lock().unwrap().enter(room);
+        self.news();
+        json!({ "ok": true, "rid": rid })
+    }
+
+    /// Every room has a port of its own, the same one on all its members.
+    fn port_of(&self, room: &Room) -> Option<u16> {
+        let lan = self.settings().lan;
+        (lan != 0).then(|| lan.saturating_add(room.subnet as u16))
+    }
+
+    /// Leaves, and tells those who are there. The others hear it when they ask this device.
+    async fn leave_now(self: &Arc<Self>, mut room: Room) {
+        let mine = self.my_key();
+        // The clock of whoever let this device in may be ahead.
+        let joined = room.members.get(&mine).map_or(0, |me| me.joined);
+        self.mine.lock().unwrap().put_out(&room.rid, now_ms().max(joined + 1), false);
+        self.news();
+        room.leave(&mine, false);
+        let mut told = tokio::task::JoinSet::new();
+        for (key, m) in room.inside() {
+            let Some(c) = m.place.node.parse().ok().and_then(|n| self.live(n)) else { continue };
+            let (me, back, rid) = (self.clone(), room.for_member(key), room.rid.clone());
+            told.spawn(async move {
+                // Another digest makes the other side take the copy in which this device is gone.
+                let v = json!({ "op": "sync", "who": me.who(), "rid": rid, "digest": "" });
+                if let Ok((mut s, _r, reply)) = me.ask(&c, "room", v).await {
+                    if reply["doc"].is_object() {
+                        wire::send(&mut s, &back).await.ok();
+                        s.finish().ok();
+                        tokio::time::timeout(Duration::from_secs(3), s.stopped()).await.ok();
+                    }
+                }
+            });
+        }
+        while told.join_next().await.is_some() {}
+    }
+
+    fn chat(&self, rid: &str, after: u64) -> Value {
+        let mine = self.my_key();
+        let m = self.mine.lock().unwrap();
+        let Ok(i) = m.meant(rid) else { return json!({ "error": NOT_IN }) };
+        let Slot { room: r, lines, .. } = &m.rooms[i];
+        let all: Vec<Value> = lines
+            .iter()
+            .filter(|(n, _)| *n > after)
+            .filter_map(|(n, id)| {
+                let l = r.chat.iter().find(|l| l.id == *id)?;
+                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine }))
+            })
+            .collect();
+        json!({ "ok": true, "messages": all[all.len().saturating_sub(200)..] })
+    }
+
+    // ---- the virtual network ----
+
+    /// A port on this device that leads to the LAN bridge of a member, wherever that is.
+    fn door(self: &Arc<Self>, rid: &str, key: &str) -> Option<u16> {
+        let mut doors = self.doors.lock().unwrap();
+        let name = format!("{rid} {key}");
+        if let Some((port, _)) = doors.get(&name) {
+            return Some(*port);
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        l.set_nonblocking(true).ok()?;
+        let (port, l) = (l.local_addr().ok()?.port(), TcpListener::from_std(l).ok()?);
+        let (me, rid, key) = (Arc::downgrade(self), rid.to_owned(), key.to_owned());
+        let task = tokio::spawn(async move {
+            while let Ok((tcp, _)) = l.accept().await {
+                let Some(me) = me.upgrade() else { break };
+                let (rid, key) = (rid.clone(), key.clone());
+                tokio::spawn(async move { me.through_door(&rid, &key, tcp).await });
+            }
+        });
+        doors.insert(name, (port, task));
+        Some(port)
+    }
+
+    async fn through_door(self: Arc<Self>, rid: &str, key: &str, tcp: TcpStream) -> Option<()> {
+        let place = self.mine.lock().unwrap().slot(rid)?.room.members.get(key).filter(|m| m.is_in())?.place.clone();
+        let c = self.member_link(&place).await.ok()?;
+        let (s, r, reply) = self.ask(&c, "lan", json!({ "rid": rid })).await.ok()?;
+        if reply["ok"] != true {
+            return None;
+        }
+        self.carry_app(&c, s, r, tcp).await.ok()
+    }
+
+    /// What the LAN bridge needs, or null while no room is on.
+    pub fn room_settings(self: &Arc<Self>) -> Value {
+        let mine = self.my_key();
+        let on: Vec<Room> = {
+            let m = self.mine.lock().unwrap();
+            m.rooms.iter().filter(|s| !s.off && s.room.has(&mine)).map(|s| s.room.clone()).collect()
+        };
+        let mut doors = HashSet::new();
+        let mut rooms = vec![];
+        for r in on {
+            let Some(port) = self.port_of(&r) else { continue };
+            let mut peers = vec![];
+            for (key, m) in r.inside().filter(|(k, _)| **k != mine) {
+                peers.extend(m.place.home.iter().map(|h| format!("{h}:{port}")));
+                peers.extend(self.door(&r.rid, key).map(|p| format!("tcp:127.0.0.1:{p}")));
+                doors.insert(format!("{} {key}", r.rid));
+            }
+            rooms.push(json!({ "network": r.net.v.name, "secret": r.net.v.secret, "ip": format!("{}/24", r.ip(&mine)),
+                "name": r.members[&mine].name.v, "port": port, "peers": peers }));
+        }
+        self.doors.lock().unwrap().retain(|k, (_, task)| {
+            let stays = doors.contains(k);
+            if !stays {
+                task.abort();
+            }
+            stays
+        });
+        if rooms.is_empty() { Value::Null } else { json!({ "rooms": rooms }) }
+    }
+}
+
+impl Asked {
+    fn key(&self) -> String {
+        format!("{} {}", self.id, self.rid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_of_the_first_version_still_opens() {
+        let place = Place { device: "pc".into(), ..Default::default() };
+        let mut room = Room::create("Ev", "oda-parolasi", &"a".repeat(64), "PC", place).unwrap();
+        let line = room.say(&"a".repeat(64), "merhaba").unwrap();
+        let old = json!({ "key": "k", "room": room, "asked": null, "removed": false, "left": {}, "out": {}, "contacts": ["n"],
+            "wanted": { "tel": 5 }, "lines": [[7, line.id]], "last_line": 7 });
+        let m = serde_json::from_value::<Mine>(old).unwrap().brought_up();
+        assert_eq!((m.rooms.len(), m.key.as_str(), m.last_line), (1, "k", 7));
+        assert_eq!((&m.rooms[0].room, m.rooms[0].wanted["tel"], m.rooms[0].lines[0].0, m.rooms[0].off), (&room, 5, 7, false));
+        let again: Mine = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+        assert_eq!(again.brought_up().rooms.len(), 1);
+    }
+
+    #[test]
+    fn two_rooms_with_the_same_addresses_are_not_both_on() {
+        let room = |name: &str, subnet| Room { subnet, ..Room::create(name, "oda-parolasi", &"a".repeat(64), "PC", Place::default()).unwrap() };
+        let mut m = Mine::default();
+        for (name, subnet) in [("Ev", 5), ("Oyun", 6), ("Okul", 5)] {
+            m.enter(room(name, subnet));
+        }
+        assert_eq!(m.rooms.iter().map(|s| s.off).collect::<Vec<_>>(), [false, false, true]);
+        m.enter(m.rooms[0].room.clone());
+        assert_eq!(m.rooms.len(), 3, "a room is there once");
+        for i in 0..MAX_ROOMS {
+            m.enter(room(&format!("{i}"), 10 + i as u8));
+        }
+        assert!(m.full("") && !m.full(&m.rooms[0].room.rid.clone()));
+    }
+}
+

@@ -1,0 +1,639 @@
+//! A room of the LAN bridge: a virtual local network of its members. Whoever knows its name and its
+//! password joins at once; whoever only knows the ID of a member asks, and any member lets them in.
+//! All members are equal: each may rename the room and the members, and take members out.
+//!
+//! Every member has a copy of the room. Members that meet even out their copies, and the newest
+//! change counts, so the room needs no computer that has to be on, also not the one that opened it.
+use crate::keys::{digest, now_ms, random_hex, room_pass};
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
+
+const MAX_MEMBERS: usize = 100;
+const MAX_ASKS: usize = 20;
+const ASK_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
+const KEPT_LINES: usize = 500;
+const MAX_LINE: usize = 4000;
+/// A time from the far future would never be replaced again.
+const MAX_AHEAD_MS: u64 = 24 * 3600 * 1000;
+/// Rooms use 10.201.1.0/24 to 10.201.254.0/24.
+const ROOM_NET: &str = "10.201";
+
+pub type Res<T> = Result<T, String>;
+
+/// A value that anybody in the room may change. The newest change counts.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct Field<T> {
+    pub v: T,
+    pub at: u64,
+}
+
+impl<T: PartialOrd + Clone> Field<T> {
+    fn new(v: T) -> Self {
+        Self { v, at: now_ms() }
+    }
+
+    fn set(&mut self, v: T) {
+        self.at = now_ms().max(self.at + 1);
+        self.v = v;
+    }
+
+    /// Both sides have to choose the same when two changes have the same time.
+    fn merge(&mut self, o: Self) {
+        let newer = o.at > self.at || o.at == self.at && o.v.partial_cmp(&self.v) == Some(std::cmp::Ordering::Greater);
+        if newer && o.at <= now_ms() + MAX_AHEAD_MS {
+            *self = o;
+        }
+    }
+}
+
+/// Name and secret of the virtual network. Both are new after somebody was taken out.
+#[derive(Serialize, Deserialize, Clone, PartialEq, PartialOrd, Debug, Default)]
+pub struct Net {
+    pub name: String,
+    pub secret: String,
+}
+
+impl Net {
+    fn random() -> Self {
+        Self { name: format!("bc-{}", random_hex(16)), secret: random_hex(32) }
+    }
+}
+
+/// How a member can be reached. Only the member itself writes this.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Place {
+    /// Its device ID.
+    pub device: String,
+    /// The public key of its connection.
+    pub node: String,
+    /// Its addresses on the home network.
+    pub home: Vec<String>,
+    pub at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Member {
+    pub name: Field<String>,
+    pub place: Place,
+    /// The last number of its address in the room.
+    pub host: u8,
+    pub joined: u64,
+    /// When it left or was taken out. In the room is who joined after that.
+    pub gone: u64,
+    pub kicked: bool,
+}
+
+impl Member {
+    pub fn is_in(&self) -> bool {
+        self.joined > self.gone
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Answer {
+    #[default]
+    Open,
+    Yes,
+    No,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Ask {
+    pub name: String,
+    pub place: Place,
+    pub asked: u64,
+    pub answer: Answer,
+    pub at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Line {
+    pub id: String,
+    /// The key of the member that said it.
+    pub who: String,
+    pub name: String,
+    pub at: u64,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Room {
+    /// Stays, whatever the name is.
+    pub rid: String,
+    pub subnet: u8,
+    pub name: Field<String>,
+    /// Argon2 of the password.
+    pub password: Field<String>,
+    /// Made from the password too: with the name it leads to the note that the members leave for
+    /// whoever wants to join (see `keys.rs`).
+    pub pass: Field<String>,
+    pub net: Field<Net>,
+    /// By the public key that each member made up for rooms.
+    pub members: BTreeMap<String, Member>,
+    pub asks: BTreeMap<String, Ask>,
+    pub chat: Vec<Line>,
+}
+
+pub fn clean(name: &str, what: &str) -> Res<String> {
+    let name: String = name.trim().chars().filter(|c| !c.is_control()).collect();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(format!("{what} 1-40 karakter olmalı"));
+    }
+    Ok(name)
+}
+
+/// What a device calls itself may be longer than a name in a room.
+fn name_of(name: &str, device: &str) -> String {
+    clean(&name.chars().take(40).collect::<String>(), "").unwrap_or_else(|_| device.chars().take(40).collect())
+}
+
+fn hashed(password: &str) -> Res<String> {
+    if password.chars().count() < 8 || password.len() > 256 {
+        return Err("Oda parolası en az 8 karakter olmalı".into());
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
+}
+
+impl Place {
+    fn cleaned(mut self) -> Self {
+        self.home.retain(|h| h.parse::<Ipv4Addr>().map_or(false, |i| (i.is_private() || is_vpn(i)) && !i.is_loopback()));
+        self.home.truncate(4);
+        self.device = self.device.chars().filter(|c| !c.is_control()).take(100).collect();
+        self
+    }
+}
+
+fn is_vpn(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
+impl Room {
+    pub fn create(name: &str, password: &str, key: &str, my_name: &str, place: Place) -> Res<Self> {
+        let mut r = Self {
+            rid: random_hex(16),
+            subnet: rand::random::<u8>() % 254 + 1,
+            name: Field::new(clean(name, "Oda adı")?),
+            password: Field::new(hashed(password)?),
+            pass: Field::new(room_pass(password)),
+            net: Field::new(Net::random()),
+            ..Default::default()
+        };
+        r.let_in(key, my_name, place)?;
+        Ok(r)
+    }
+
+    pub fn password_fits(&self, password: &str) -> bool {
+        PasswordHash::new(&self.password.v)
+            .map_or(false, |h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+    }
+
+    pub fn set_password(&mut self, password: &str) -> Res<()> {
+        self.password.set(hashed(password)?);
+        self.pass.set(room_pass(password));
+        Ok(())
+    }
+
+    pub fn rename(&mut self, name: &str) -> Res<()> {
+        self.name.set(clean(name, "Oda adı")?);
+        Ok(())
+    }
+
+    /// The device itself is called differently now. Returns whether that is news.
+    pub fn now_called(&mut self, key: &str, name: &str) -> bool {
+        let Some(m) = self.members.get_mut(key) else { return false };
+        let name = name_of(name, &m.place.device);
+        if m.name.v == name {
+            return false;
+        }
+        m.name.set(name);
+        true
+    }
+
+    pub fn rename_member(&mut self, key: &str, name: &str) -> Res<()> {
+        let name = clean(name, "Ad")?;
+        self.members.get_mut(key).ok_or("Bu kişi artık odada değil")?.name.set(name);
+        Ok(())
+    }
+
+    /// A room as another device described it, without anything that does not belong into one.
+    pub fn accept(o: Room) -> Option<Self> {
+        if o.rid.len() != 32 || !(1..=254).contains(&o.subnet) {
+            return None;
+        }
+        let mut r = Self { rid: o.rid.clone(), subnet: o.subnet, ..Default::default() };
+        r.merge(o);
+        (!r.name.v.is_empty() && !r.net.v.secret.is_empty()).then_some(r)
+    }
+
+    pub fn is_called(&self, name: &str) -> bool {
+        self.name.v == name.trim()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.members.get(key).map_or(false, Member::is_in)
+    }
+
+    pub fn inside(&self) -> impl Iterator<Item = (&String, &Member)> {
+        self.members.iter().filter(|(_, m)| m.is_in())
+    }
+
+    pub fn was_kicked(&self, key: &str) -> bool {
+        self.members.get(key).map_or(false, |m| m.kicked && !m.is_in())
+    }
+
+    /// The first number that nobody has. A member that comes back gets its old one, if it is free.
+    fn free_host(&self, wish: u8) -> Res<u8> {
+        let taken: BTreeSet<u8> = self.inside().map(|(_, m)| m.host).collect();
+        if wish != 0 && !taken.contains(&wish) {
+            return Ok(wish);
+        }
+        (1..=254).find(|h| !taken.contains(h)).ok_or_else(|| "Oda dolu".into())
+    }
+
+    pub fn let_in(&mut self, key: &str, name: &str, place: Place) -> Res<()> {
+        self.asks.remove(key);
+        if self.has(key) {
+            return Ok(());
+        }
+        if self.inside().count() >= MAX_MEMBERS {
+            return Err("Oda dolu".into());
+        }
+        // A computer that was set up again made up another key. Its old entry goes.
+        let before: Vec<String> = self.inside().filter(|(_, m)| m.place.device == place.device).map(|(k, _)| k.clone()).collect();
+        let mut wish = self.members.get(key).map_or(0, |m| m.host);
+        for k in before {
+            wish = self.members[&k].host;
+            self.leave(&k, false);
+        }
+        let host = self.free_host(wish)?;
+        let now_called = name_of(name, &place.device);
+        let old = self.members.remove(key);
+        let joined = now_ms().max(old.as_ref().map_or(0, |m| m.gone.max(m.joined) + 1));
+        // It may be called differently than the last time that it was here.
+        let mut name = old.map(|m| m.name).unwrap_or_default();
+        if name.v != now_called {
+            name.set(now_called);
+        }
+        self.members.insert(key.into(), Member { name, place: place.cleaned(), host, joined, ..Default::default() });
+        Ok(())
+    }
+
+    pub fn leave(&mut self, key: &str, kicked: bool) {
+        if let Some(m) = self.members.get_mut(key) {
+            m.gone = now_ms().max(m.joined + 1);
+            m.kicked = kicked;
+        }
+        if kicked {
+            // Only those who are still in get to know the new network.
+            self.net.set(Net::random());
+        }
+    }
+
+    pub fn ask(&mut self, key: &str, name: &str, place: Place) -> Res<()> {
+        let now = now_ms();
+        self.asks.retain(|_, a| now.saturating_sub(a.asked) < ASK_TTL_MS);
+        if self.asks.values().filter(|a| a.answer == Answer::Open).count() >= MAX_ASKS {
+            return Err("Bu odada bekleyen çok fazla istek var".into());
+        }
+        let at = now.max(self.asks.get(key).map_or(0, |a| a.at + 1));
+        let name = name_of(name, &place.device);
+        self.asks.insert(key.into(), Ask { name, place: place.cleaned(), asked: now, answer: Answer::Open, at });
+        Ok(())
+    }
+
+    pub fn answer(&mut self, key: &str, yes: bool) -> Res<()> {
+        let ask = self.asks.get(key).cloned().ok_or("Bu istek artık yok")?;
+        if yes {
+            self.let_in(key, &ask.name, ask.place.clone())?;
+        }
+        let answer = if yes { Answer::Yes } else { Answer::No };
+        self.asks.insert(key.into(), Ask { answer, at: now_ms().max(ask.at + 1), ..ask });
+        Ok(())
+    }
+
+    pub fn open_asks(&self) -> impl Iterator<Item = (&String, &Ask)> {
+        self.asks.iter().filter(|(k, a)| a.answer == Answer::Open && !self.has(k) && now_ms().saturating_sub(a.asked) < ASK_TTL_MS)
+    }
+
+    pub fn say(&mut self, key: &str, text: &str) -> Res<Line> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_LINE {
+            return Err("Mesaj boş ya da çok uzun".into());
+        }
+        let now = now_ms();
+        if self.chat.iter().filter(|l| l.who == key && now.saturating_sub(l.at) < 10_000).count() >= 20 {
+            return Err("Çok hızlı yazıyorsunuz, biraz bekleyin".into());
+        }
+        let name = self.members.get(key).map(|m| m.name.v.clone()).unwrap_or_default();
+        let at = now.max(self.chat.last().map_or(0, |l| l.at + 1));
+        let line = Line { id: random_hex(12), who: key.into(), name, at, text: text.into() };
+        self.chat.push(line.clone());
+        self.trim_chat();
+        Ok(line)
+    }
+
+    fn trim_chat(&mut self) {
+        self.chat.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+        let too_many = self.chat.len().saturating_sub(KEPT_LINES);
+        self.chat.drain(..too_many);
+    }
+
+    /// Where the member itself says it is. Returns whether that is news.
+    pub fn place(&mut self, key: &str, place: Place) -> bool {
+        let Some(m) = self.members.get_mut(key) else { return false };
+        let place = place.cleaned();
+        if (Place { at: 0, ..place.clone() }) == (Place { at: 0, ..m.place.clone() }) {
+            return false;
+        }
+        m.place = Place { at: now_ms().max(m.place.at + 1), ..place };
+        true
+    }
+
+    /// What `key` may see: nothing that was said before it came in.
+    pub fn for_member(&self, key: &str) -> Self {
+        let since = self.members.get(key).map_or(u64::MAX, |m| m.joined);
+        Self { chat: self.chat.iter().filter(|l| l.at >= since).cloned().collect(), ..self.clone() }
+    }
+
+    /// Two members with the same digest have nothing to tell each other.
+    pub fn digest(&self, a: &str, b: &str) -> String {
+        let since = |k: &str| self.members.get(k).map_or(u64::MAX, |m| m.joined);
+        let since = since(a).max(since(b));
+        let lines: Vec<&str> = self.chat.iter().filter(|l| l.at >= since).map(|l| l.id.as_str()).collect();
+        let all = (&self.rid, self.subnet, &self.name, (&self.password, &self.pass), &self.net, &self.members, &self.asks, lines);
+        digest(&serde_json::to_string(&all).unwrap_or_default())
+    }
+
+    /// Takes what is newer from the copy of another member.
+    pub fn merge(&mut self, o: Room) {
+        if o.rid != self.rid {
+            return;
+        }
+        let latest = now_ms() + MAX_AHEAD_MS;
+        if clean(&o.name.v, "").map_or(false, |n| n == o.name.v) {
+            self.name.merge(o.name);
+        }
+        if PasswordHash::new(&o.password.v).is_ok() {
+            self.password.merge(o.password);
+        }
+        if o.pass.v.len() == 64 {
+            self.pass.merge(o.pass);
+        }
+        if o.net.v.secret.len() == 64 && (8..=64).contains(&o.net.v.name.len()) {
+            self.net.merge(o.net);
+        }
+        for (key, m) in o.members {
+            let in_time = m.joined.max(m.gone).max(m.place.at) <= latest;
+            if key.len() != 64 || !in_time || !(1..=254).contains(&m.host) {
+                continue;
+            }
+            let Some(mine) = self.members.get_mut(&key) else {
+                if self.members.len() < 4 * MAX_MEMBERS {
+                    self.members.insert(key, Member { place: m.place.cleaned(), ..m });
+                }
+                continue;
+            };
+            if clean(&m.name.v, "").map_or(false, |n| n == m.name.v) {
+                mine.name.merge(m.name);
+            }
+            if m.place.at > mine.place.at {
+                mine.place = m.place.cleaned();
+            }
+            if m.joined > mine.joined || m.joined == mine.joined && m.host > mine.host {
+                (mine.joined, mine.host) = (m.joined, m.host);
+            }
+            if m.gone > mine.gone {
+                (mine.gone, mine.kicked) = (m.gone, m.kicked);
+            }
+        }
+        for (key, a) in o.asks {
+            let newer = self.asks.get(&key).map_or(self.asks.len() < 4 * MAX_ASKS, |mine| a.at > mine.at);
+            if key.len() == 64 && newer && a.at <= latest {
+                self.asks.insert(key, Ask { place: a.place.cleaned(), name: a.name.chars().take(40).collect(), ..a });
+            }
+        }
+        let known: BTreeSet<String> = self.chat.iter().map(|l| l.id.clone()).collect();
+        let news = o.chat.into_iter().filter(|l| {
+            !known.contains(&l.id) && l.id.len() == 24 && l.at <= latest && l.text.chars().count() <= MAX_LINE && l.name.chars().count() <= 40
+        });
+        self.chat.extend(news.take(KEPT_LINES).collect::<Vec<_>>());
+        self.trim_chat();
+        self.settle_hosts();
+    }
+
+    /// Two members may let in two others at the same moment and give both the same number. Whoever
+    /// came later takes the next free one. Every copy comes to the same result.
+    fn settle_hosts(&mut self) {
+        let mut order: Vec<(u64, String)> = self.inside().map(|(k, m)| (m.joined, k.clone())).collect();
+        order.sort();
+        let mut taken = BTreeSet::new();
+        let mut late = vec![];
+        for (_, k) in order {
+            if !taken.insert(self.members[&k].host) {
+                late.push(k);
+            }
+        }
+        for k in late {
+            if let Some(h) = (1..=254).find(|h| !taken.contains(h)) {
+                taken.insert(h);
+                self.members.get_mut(&k).expect("just seen").host = h;
+            }
+        }
+    }
+
+    pub fn ip(&self, key: &str) -> String {
+        format!("{ROOM_NET}.{}.{}", self.subnet, self.members.get(key).map_or(0, |m| m.host))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    fn place(device: &str) -> Place {
+        Place { device: device.into(), node: "n".into(), home: vec!["192.168.1.5".into(), "8.8.8.8".into(), "127.0.0.1".into()], at: 0 }
+    }
+
+    fn room() -> Room {
+        Room::create("Ev", "oda-parolasi", &key('a'), "PC", place("pc")).unwrap()
+    }
+
+    fn meet(a: (char, &mut Room), b: (char, &mut Room)) {
+        let to_a = b.1.for_member(&key(a.0));
+        a.1.merge(to_a);
+        let to_b = a.1.for_member(&key(b.0));
+        b.1.merge(to_b);
+        assert_eq!(a.1.digest(&key(a.0), &key(b.0)), b.1.digest(&key(a.0), &key(b.0)));
+    }
+
+    #[test]
+    fn name_and_password_open_the_door() {
+        let mut r = room();
+        assert!(r.is_called(" Ev ") && !r.is_called("ev") && !r.is_called("EV") && !r.is_called("Ev 2"));
+        assert!(r.password_fits("oda-parolasi") && !r.password_fits("oda-parolas") && !r.password_fits(""));
+        assert!(!serde_json::to_string(&r).unwrap().contains("oda-parolasi"));
+        r.set_password("yeni-parola-1").unwrap();
+        assert!(r.password_fits("yeni-parola-1") && !r.password_fits("oda-parolasi"));
+        for bad in ["", "1234567"] {
+            assert!(Room::create("Ev", bad, &key('a'), "PC", place("pc")).is_err() && r.set_password(bad).is_err());
+        }
+        assert!(Room::create(" ", "oda-parolasi", &key('a'), "PC", place("pc")).is_err());
+        assert_eq!(r.members[&key('a')].place.home, ["192.168.1.5"]);
+    }
+
+    #[test]
+    fn copies_come_together_whatever_happened_apart() {
+        let mut a = room();
+        a.let_in(&key('b'), "Telefon", place("phone")).unwrap();
+        let mut b = a.for_member(&key('b'));
+        // Apart from each other both let somebody in and change something.
+        a.let_in(&key('c'), "Tablet", place("tablet")).unwrap();
+        a.name.set("Ev Ağı".into());
+        b.let_in(&key('d'), "Laptop", place("laptop")).unwrap();
+        b.members.get_mut(&key('a')).unwrap().name.set("Masaüstü".into());
+        meet(('a', &mut a), ('b', &mut b));
+        for r in [&a, &b] {
+            assert_eq!((r.inside().count(), r.name.v.as_str(), r.members[&key('a')].name.v.as_str()), (4, "Ev Ağı", "Masaüstü"));
+            let hosts: BTreeSet<u8> = r.inside().map(|(_, m)| m.host).collect();
+            assert_eq!(hosts.len(), 4, "everybody has an address of its own");
+        }
+        assert_eq!(a, Room { chat: a.chat.clone(), ..b.clone() });
+    }
+
+    #[test]
+    fn whoever_is_taken_out_stays_out_and_does_not_learn_the_new_network() {
+        let mut a = room();
+        a.let_in(&key('b'), "Telefon", place("phone")).unwrap();
+        let mut b = a.for_member(&key('b'));
+        let old = a.net.v.clone();
+        a.leave(&key('b'), true);
+        assert!(a.net.v != old && !a.has(&key('b')) && a.was_kicked(&key('b')));
+        // Its own old copy does not bring it back.
+        a.merge(b.clone());
+        assert!(!a.has(&key('b')) && a.net.v != old);
+        // A member lets it in again.
+        a.ask(&key('b'), "Telefon", place("phone")).unwrap();
+        assert_eq!(a.open_asks().count(), 1);
+        a.answer(&key('b'), true).unwrap();
+        assert!(a.has(&key('b')) && a.open_asks().count() == 0 && !a.was_kicked(&key('b')));
+        b.merge(a.for_member(&key('b')));
+        assert_eq!(b.net.v, a.net.v);
+    }
+
+    #[test]
+    fn leaving_is_not_being_taken_out() {
+        let mut a = room();
+        a.let_in(&key('b'), "Telefon", place("phone")).unwrap();
+        let (net, host) = (a.net.clone(), a.members[&key('b')].host);
+        a.leave(&key('b'), false);
+        assert!(!a.has(&key('b')) && !a.was_kicked(&key('b')) && a.net == net);
+        // It is called differently when it comes back.
+        a.let_in(&key('b'), "Yeni Telefon", place("phone")).unwrap();
+        assert_eq!((a.members[&key('b')].host, a.members[&key('b')].name.v.as_str()), (host, "Yeni Telefon"));
+    }
+
+    #[test]
+    fn a_device_that_was_set_up_again_takes_its_old_place() {
+        let mut a = room();
+        a.let_in(&key('b'), "Telefon", place("phone")).unwrap();
+        let ip = a.ip(&key('b'));
+        a.let_in(&key('c'), "Telefon", place("phone")).unwrap();
+        assert!(!a.has(&key('b')) && a.has(&key('c')));
+        assert_eq!(a.ip(&key('c')), ip);
+    }
+
+    #[test]
+    fn a_no_is_a_no_until_the_device_asks_again() {
+        let mut a = room();
+        a.ask(&key('b'), "Telefon", place("phone")).unwrap();
+        a.answer(&key('b'), false).unwrap();
+        assert!(a.asks[&key('b')].answer == Answer::No && !a.has(&key('b')) && a.open_asks().count() == 0);
+        a.ask(&key('b'), "Telefon", place("phone")).unwrap();
+        assert_eq!(a.open_asks().count(), 1);
+        assert!(a.answer(&key('x'), true).is_err());
+        for i in 0..MAX_ASKS {
+            a.ask(&format!("{i:064}"), "x", place("x")).ok();
+        }
+        assert!(a.ask(&key('y'), "x", place("x")).is_err());
+    }
+
+    #[test]
+    fn a_newcomer_does_not_see_what_was_said_before() {
+        let mut a = room();
+        a.say(&key('a'), "önce").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        a.let_in(&key('b'), "Telefon", place("phone")).unwrap();
+        let mut b = a.for_member(&key('b'));
+        assert!(b.chat.is_empty());
+        b.say(&key('b'), "sonra").unwrap();
+        meet(('a', &mut a), ('b', &mut b));
+        assert_eq!(a.chat.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["önce", "sonra"]);
+        assert_eq!(b.chat.len(), 1);
+        assert!(a.say(&key('a'), "  ").is_err() && a.say(&key('a'), &"x".repeat(MAX_LINE + 1)).is_err());
+        assert!((0..30).any(|_| a.say(&key('a'), "x").is_err()), "nobody floods the room");
+    }
+
+    #[test]
+    fn a_copy_with_nonsense_changes_nothing() {
+        let mut a = room();
+        let before = a.clone();
+        let mut evil = a.clone();
+        evil.name = Field { v: "x".repeat(300), at: now_ms() + 1000 };
+        evil.password = Field { v: "plain".into(), at: now_ms() + 1000 };
+        evil.net = Field { v: Net { name: "n".into(), secret: "s".into() }, at: now_ms() + 1000 };
+        evil.members.insert("short".into(), Member { joined: 5, host: 9, ..Default::default() });
+        evil.members.insert(key('z'), Member { joined: now_ms() + 2 * MAX_AHEAD_MS, host: 9, ..Default::default() });
+        evil.chat.push(Line { id: "x".into(), text: "x".into(), at: 1, ..Default::default() });
+        a.merge(evil);
+        assert_eq!(a, before);
+        a.merge(Room { rid: "other".into(), ..room() });
+        assert_eq!(a, before);
+        // Nobody can fix a value for ever with a time from the future.
+        a.merge(Room { name: Field { v: "Yarın".into(), at: now_ms() + 2 * MAX_AHEAD_MS }, ..before.clone() });
+        assert_eq!(a, before);
+    }
+
+    #[test]
+    fn only_a_whole_room_is_accepted() {
+        let r = room();
+        assert_eq!(Room::accept(r.clone()), Some(r.clone()));
+        for bad in [Room::default(), Room { rid: "x".into(), ..r.clone() }, Room { subnet: 0, ..r.clone() }, Room { name: Default::default(), ..r.clone() }, Room { net: Default::default(), ..r.clone() }] {
+            assert!(Room::accept(bad).is_none());
+        }
+    }
+
+    #[test]
+    fn a_member_is_called_what_its_device_is_called() {
+        let mut a = room();
+        assert!(!a.now_called(&key('a'), "PC") && !a.now_called(&key('q'), "x"));
+        assert!(a.now_called(&key('a'), "Deniz") && a.members[&key('a')].name.v == "Deniz");
+        assert!(a.now_called(&key('a'), &"x".repeat(60)) && a.members[&key('a')].name.v.len() == 40);
+        assert!(a.now_called(&key('a'), " ") && a.members[&key('a')].name.v == "pc");
+    }
+
+    #[test]
+    fn places_follow_the_device() {
+        let mut a = room();
+        assert!(!a.place(&key('a'), place("pc")), "nothing new");
+        assert!(a.place(&key('a'), place("office-pc")) && a.members[&key('a')].place.device == "office-pc");
+        assert!(!a.place(&key('q'), place("x")));
+    }
+}
