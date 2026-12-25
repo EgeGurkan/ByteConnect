@@ -11,6 +11,8 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
+from check_private import found_in
+
 REPO = "EgeGurkan/ByteConnect"
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "client/res/update/generate_update_metadata.py"
@@ -45,6 +47,12 @@ def main():
     dist = ROOT / "dist"
     exe, apk = dist / "ByteConnect.exe", dist / "ByteConnect.apk"
     metadata, signature = dist / "byteconnect-update.json", dist / "byteconnect-update.json.sig"
+
+    stage = Path(os.environ.get("BYTECONNECT_TOOLS", r"C:\rdbuild")) / "stage/ByteConnect"
+    if not stage.is_dir():
+        sys.exit(f"{stage} is missing: build first")
+    if private := found_in([exe, apk, stage]):
+        sys.exit("private content in: " + ", ".join(private))
 
     seed = (ROOT / "signing/update-key.txt").read_text().strip()
     public = ed25519.Ed25519PrivateKey.from_private_bytes(base64.b64decode(seed)).public_key().public_bytes(

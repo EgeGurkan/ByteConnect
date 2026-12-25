@@ -1,6 +1,18 @@
 ﻿# Everything: engines, cores, APK, EXE. -NoEngine leaves link/ and lan/ as they were built last.
 param([switch]$NoEngine)
 . "$PSScriptRoot\env.ps1"
+# The compilers write the place of the source into the programs. So the work happens in a copy at a
+# neutral place, and nothing about the folders of the developer gets into a release.
+$copy = "$Tools\src\ByteConnect"
+if ($Root -ne $copy) {
+  robocopy $Root $copy /MIR /XJ /XD .git upstream signing private dist target build .dart_tool .gradle .kotlin ephemeral jniLibs __pycache__ /XF .flutter-plugins .flutter-plugins-dependencies local.properties data.bin app_metadata.toml Runner.res /NFL /NDL /NJH /NJS | Out-Null
+  if ($LASTEXITCODE -ge 8) { throw 'The copy of the source failed' }
+  if (-not (Test-Path "$copy\client\target")) { New-Item -ItemType Directory -Force "$Tools\target" | Out-Null; cmd /c mklink /J "$copy\client\target" "$Tools\target" | Out-Null }
+  & "$copy\scripts\build_all.ps1" -NoEngine:$NoEngine
+  New-Item -ItemType Directory -Force "$Root\dist" | Out-Null
+  Copy-Item "$copy\dist\ByteConnect.exe", "$copy\dist\ByteConnect.apk" "$Root\dist" -Force
+  return
+}
 $log = "$Tools\release-logs"; New-Item -ItemType Directory -Force $log | Out-Null
 function Start-Part([string]$Name, [string]$File, [string]$More = '') {
   Start-Process powershell -WindowStyle Hidden -PassThru -RedirectStandardOutput "$log\$Name.txt" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\$File`" $More"
