@@ -7,6 +7,7 @@ $copy = "$Tools\src\ByteConnect"
 if ($Root -ne $copy) {
   robocopy $Root $copy /MIR /XJ /XD .git upstream signing private dist target build .dart_tool .gradle .kotlin ephemeral jniLibs __pycache__ /XF .flutter-plugins .flutter-plugins-dependencies local.properties data.bin app_metadata.toml Runner.res /NFL /NDL /NJH /NJS | Out-Null
   if ($LASTEXITCODE -ge 8) { throw 'The copy of the source failed' }
+  $global:LASTEXITCODE = 0 # robocopy says 1 to 7 when all is well
   if (-not (Test-Path "$copy\client\target")) { New-Item -ItemType Directory -Force "$Tools\target" | Out-Null; cmd /c mklink /J "$copy\client\target" "$Tools\target" | Out-Null }
   & "$copy\scripts\build_all.ps1" -NoEngine:$NoEngine
   New-Item -ItemType Directory -Force "$Root\dist" | Out-Null

@@ -76,6 +76,8 @@ fn acquire_mac_update_lock() -> ResultType<MacUpdateLock> {
 
 enum UpdateMsg {
     CheckUpdate,
+    /// The window found a newer version: no waiting for the next regular check.
+    InstallNow,
     Exit,
 }
 
@@ -85,17 +87,17 @@ lazy_static::lazy_static! {
 
 static CONTROLLING_SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Initial wait after startup before the first update check (30 seconds).
-pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(30);
+/// Initial wait after startup before the first update check (10 seconds).
+pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(10);
 
 /// Default interval between update checks (30 minutes).
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 30);
 
-/// Minimum interval between consecutive update checks (10 minutes).
-pub const MIN_INTERVAL: Duration = Duration::from_secs(60 * 10);
+/// Minimum interval between consecutive update checks (1 minute).
+pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Retry interval when an update check fails or a session is active (30 minutes).
-pub const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 30);
+/// Retry interval when an update check fails or a session is active (5 minutes).
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 5);
 
 pub fn update_controlling_session_count(count: usize) {
     CONTROLLING_SESSION_COUNT.store(count, Ordering::SeqCst);
@@ -111,6 +113,11 @@ pub fn manually_check_update() -> ResultType<()> {
     let sender = TX_MSG.lock().unwrap();
     sender.send(UpdateMsg::CheckUpdate)?;
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_now() {
+    TX_MSG.lock().unwrap().send(UpdateMsg::InstallNow).ok();
 }
 
 #[allow(dead_code)]
@@ -158,17 +165,23 @@ fn start_auto_update_check() -> Sender<UpdateMsg> {
 
 fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
     std::thread::sleep(INITIAL_CHECK_DELAY);
-    if let Err(e) = check_update(false) {
-        log::error!("Error checking for updates: {}", e);
-    }
-
     let mut last_check_time = Instant::now();
-    let mut check_interval = CHECK_INTERVAL;
+    // The network may still be missing right after the start of the computer.
+    let mut check_interval = if !has_no_active_conns() {
+        RETRY_INTERVAL
+    } else if let Err(e) = check_update(false) {
+        log::error!("Error checking for updates: {}", e);
+        RETRY_INTERVAL
+    } else {
+        CHECK_INTERVAL
+    };
     loop {
         let recv_res = rx_msg.recv_timeout(check_interval);
         match &recv_res {
-            Ok(UpdateMsg::CheckUpdate) | Err(_) => {
-                if last_check_time.elapsed() < MIN_INTERVAL {
+            Ok(UpdateMsg::CheckUpdate) | Ok(UpdateMsg::InstallNow) | Err(_) => {
+                if !matches!(recv_res, Ok(UpdateMsg::InstallNow))
+                    && last_check_time.elapsed() < MIN_INTERVAL
+                {
                     // log::debug!("Update check skipped due to minimum interval.");
                     continue;
                 }
@@ -197,9 +210,7 @@ fn check_update(manually: bool) -> ResultType<()> {
     if !manually {
         return Ok(());
     }
-    #[cfg(target_os = "windows")]
-    let update_msi = crate::platform::is_msi_installed()? && !crate::is_custom_client();
-    #[cfg(not(target_os = "windows"))]
+    // Byte Connect has no MSI package.
     let update_msi = false;
     if !(manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {
         return Ok(());

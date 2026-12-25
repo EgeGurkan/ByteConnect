@@ -1058,5 +1058,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("up-to-date-tip", "En yeni sürümü kullanıyorsunuz."),
         ("update-check-failed-tip", "Güncellemeler denetlenemedi. Daha sonra yeniden deneyin."),
         ("app-update-failed-tip", "Güncelleme indirilemedi. Yeniden deneyin."),
+        ("allow-app-update-tip", "Byte Connect güncellemelerini kurabilsin diye bu izni açın. Bir kez yapmanız yeterli."),
     ].iter().cloned().collect();
 }

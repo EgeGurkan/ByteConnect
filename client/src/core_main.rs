@@ -38,6 +38,14 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 
 /// shared by flutter and sciter main function
 ///
+/// How the window appears. Only the window itself looks at it.
+fn is_start_arg(_arg: &str) -> bool {
+    #[cfg(windows)]
+    return crate::autostart::START_ARGS.contains(&_arg);
+    #[cfg(not(windows))]
+    false
+}
+
 /// [Note]
 /// If it returns [`None`], then the process will terminate, and flutter gui will not be started.
 /// If it returns [`Some`], the action determines whether to start the UI or report failure.
@@ -99,7 +107,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 _is_quick_support = true;
             } else if arg == "--no-server" {
                 no_server = true;
-            } else if cfg!(windows) && arg == "--start-hidden" {
+            } else if cfg!(windows) && is_start_arg(&arg) {
                 // The window itself looks at it.
             } else {
                 args.push(arg);

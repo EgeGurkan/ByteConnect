@@ -3434,8 +3434,19 @@ pub fn main_window() -> Option<winapi::shared::windef::HWND> {
     (!h.is_null()).then_some(h)
 }
 
-pub fn is_main_window_shown() -> bool {
-    main_window().is_some_and(|h| unsafe { winapi::um::winuser::IsWindowVisible(h) != 0 })
+/// Starts the program again so that its window looks as it does now.
+pub fn main_window_start_arg() -> &'static str {
+    use winapi::um::winuser::{IsIconic, IsWindowVisible};
+    match main_window() {
+        Some(h) if unsafe { IsWindowVisible(h) } != 0 => {
+            if unsafe { IsIconic(h) } != 0 {
+                crate::autostart::ARG_MINIMIZED
+            } else {
+                crate::autostart::ARG_SHOWN
+            }
+        }
+        _ => crate::autostart::ARG_HIDDEN,
+    }
 }
 
 /// Also when it is hidden or minimized. Returns whether there is one.
@@ -3668,14 +3679,17 @@ pub fn update_me(debug: bool) -> ResultType<()> {
     // icon and main window until the app is launched again. Reading the command
     // line through `NtQueryInformationProcess` instead would fix the queries for
     // every caller.
-    // Whoever has it in the notification area does not want a window to appear.
-    let main_window_args = if is_main_window_shown() {
-        vec![]
-    } else {
-        vec![crate::autostart::ARG_HIDDEN]
-    };
-    let main_window_pids =
+    let main_window_args = vec![main_window_start_arg()];
+    let mut main_window_pids =
         crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe_name, &[]);
+    // It starts with Windows or after an update like this. It is the same window when it was
+    // opened later.
+    for arg in crate::autostart::START_ARGS {
+        main_window_pids.extend(crate::platform::get_pids_of_process_with_args(
+            &app_exe_name,
+            &[arg],
+        ));
+    }
     let main_window_sessions = main_window_pids
         .iter()
         .map(|pid| get_session_id_of_process(pid.as_u32()))

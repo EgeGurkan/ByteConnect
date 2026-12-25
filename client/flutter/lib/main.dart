@@ -167,6 +167,13 @@ void runMainApp(bool startService) async {
       // Started with Windows: waits in the notification area.
       windowManager.hide();
       rustDeskWinManager.registerActiveWindow(kWindowMainId);
+    } else if (isWindows && kBootArgs.contains('--start-minimized')) {
+      // After an update, as the window was before.
+      await windowManager.minimize();
+      rustDeskWinManager.registerActiveWindow(kWindowMainId);
+    } else if (isWindows && kBootArgs.contains('--start-shown')) {
+      await windowManager.show(inactive: true);
+      rustDeskWinManager.registerActiveWindow(kWindowMainId);
     } else if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {
       windowManager.hide();
     } else {

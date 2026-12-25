@@ -714,5 +714,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("up-to-date-tip", "You have the newest version."),
         ("update-check-failed-tip", "Could not check for updates. Please try again later."),
         ("app-update-failed-tip", "The update could not be downloaded. Please try again."),
+        ("allow-app-update-tip", "Allow Byte Connect to install its updates. You only do this once."),
     ].iter().cloned().collect();
 }

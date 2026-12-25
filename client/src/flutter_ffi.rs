@@ -2909,11 +2909,8 @@ fn push_update_me_error(error: String) {
 fn verified_update_artifact_for_release_page_url(
     release_page_url: &str,
 ) -> ResultType<crate::update_metadata::VerifiedUpdateArtifact> {
-    #[cfg(target_os = "windows")]
-    let update_msi = crate::platform::windows::is_msi_installed()? && !crate::is_custom_client();
-    #[cfg(not(target_os = "windows"))]
-    let update_msi = false;
-    let query = crate::updater::current_update_artifact_query(update_msi);
+    // Byte Connect has no MSI package.
+    let query = crate::updater::current_update_artifact_query(false);
     crate::updater::verified_update_artifact_for_release_page_url(release_page_url, query)
 }
 
@@ -2942,6 +2939,16 @@ pub fn main_set_common(_key: String, _value: String) {
     #[cfg(target_os = "windows")]
     if _key == "autostart" {
         crate::autostart::apply();
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if _key == "update-now" {
+        if crate::platform::is_installed() {
+            // The service may replace the installed program without a question.
+            std::thread::spawn(|| crate::ipc::set_config("update-now", "Y".to_owned()).ok());
+        } else {
+            crate::updater::install_now();
+        }
         return;
     }
     #[cfg(target_os = "windows")]

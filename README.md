@@ -62,15 +62,15 @@ That is all. The *Devices* tab holds the devices you added yourself. *Nearby* fi
 
 ## Automatic updates
 
-From version 1.5.6 on, the app updates itself from the [releases](https://github.com/EgeGurkan/ByteConnect/releases) of this repository. It looks shortly after the start and every 30 minutes; on Android also when you return to the app.
+From version 1.5.6 on, the app updates itself from the [releases](https://github.com/EgeGurkan/ByteConnect/releases) of this repository. It looks shortly after the start and every 30 minutes; on Android also when you return to the app. Use version 1.5.8 or newer: the single Windows file of 1.5.6 and 1.5.7 could not replace itself.
 
 | Where | What happens |
 |---|---|
 | **Windows, installed** | The background service downloads and installs the new version without a question. |
 | **Windows, single file** | The file replaces itself and starts again. |
-| **Android** | The app downloads the new version and hands it to Android. Allow *Install unknown apps* for Byte Connect once. Android 12 and newer can then update without asking; older versions ask every time. |
+| **Android** | The app downloads the new version by itself and starts the installation. The first time, Android asks you to allow *Install unknown apps* for Byte Connect. Android 12 and newer then update without a question; Xiaomi phones and older versions want one tap on *Update*, and Google Play Protect may scan the new version first. |
 
-- An update never starts during a session.
+- An update never starts during a session. On Windows the window comes back as it was: open, minimized or in the notification area.
 - Every download is compared with a list that is signed with an Ed25519 key. A file that was changed on the way, or on GitHub, is refused.
 - Turn it off under *Settings › General › Updates*. *Check for Updates* on the same page looks right away.
 - The check is a plain request to GitHub. It sends no ID and no other information about the device.

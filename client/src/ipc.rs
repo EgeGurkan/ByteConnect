@@ -1122,6 +1122,10 @@ async fn handle(data: Data, stream: &mut Connection) {
                     // The user allowed the administrator question.
                     #[cfg(windows)]
                     crate::lan_bridge::allow();
+                } else if name == "update-now" {
+                    // Only a signed release of this project is installed, whoever asks.
+                    #[cfg(windows)]
+                    crate::updater::install_now();
                 } else {
                     return;
                 }

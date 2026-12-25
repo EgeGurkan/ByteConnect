@@ -457,7 +457,7 @@ class MainActivity : FlutterActivity() {
                     val file = File(call.arguments as? String ?: "")
                     thread {
                         try {
-                            AppUpdate.install(applicationContext, file)
+                            AppUpdate.install(this, file)
                             runOnUiThread { result.success(true) }
                         } catch (e: Exception) {
                             Log.e(logTag, "update", e)

@@ -49,6 +49,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- Shows the downloaded update, and nothing else, to the installer of Android. -->
+        <provider
+            android:name=".AppUpdateProvider"
+            android:authorities="${applicationId}.update"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
+
         <receiver
             android:name=".AppUpdateReceiver"
             android:exported="false">

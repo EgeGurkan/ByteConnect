@@ -8,6 +8,20 @@ fn beside(launcher: &Path, ending: &str) -> PathBuf {
     launcher.with_file_name(name)
 }
 
+/// A virus scanner looks into a new program for a moment. Nobody can move the file meanwhile.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 40;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(_) if tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// The old file stays until the new one is in its place, so that a failure leaves a working program.
 fn replace(launcher: &Path, new_file: &Path, sha256: &str) -> ResultType<PathBuf> {
     let (next, old) = (beside(launcher, ".new.exe"), beside(launcher, ".old.exe"));
@@ -19,9 +33,9 @@ fn replace(launcher: &Path, new_file: &Path, sha256: &str) -> ResultType<PathBuf
         return Err(err);
     }
     std::fs::remove_file(&old).ok();
-    let moved = std::fs::rename(launcher, &old).and_then(|_| {
-        std::fs::rename(&next, launcher).map_err(|err| {
-            std::fs::rename(&old, launcher).ok();
+    let moved = rename(launcher, &old).and_then(|_| {
+        rename(&next, launcher).map_err(|err| {
+            rename(&old, launcher).ok();
             err
         })
     });
@@ -37,15 +51,13 @@ pub fn replace_and_restart(new_file: &Path, sha256: &str) -> ResultType<()> {
     let Some(launcher) = crate::autostart::single_file() else {
         bail!("The program was not started from its single file");
     };
-    let hidden = !crate::platform::windows::is_main_window_shown();
+    let start_arg = crate::platform::windows::main_window_start_arg();
     let old = replace(&launcher, new_file, sha256)?;
     let mut command = std::process::Command::new(&launcher);
-    if hidden {
-        command.arg(crate::autostart::ARG_HIDDEN);
-    }
+    command.arg(start_arg);
     if let Err(err) = command.spawn() {
         std::fs::remove_file(&launcher).ok();
-        std::fs::rename(&old, &launcher).ok();
+        rename(&old, &launcher).ok();
         return Err(err.into());
     }
     log::info!("Updated {}", launcher.display());
@@ -75,6 +87,23 @@ mod tests {
         let old = replace(&launcher, &dir.join("download"), NEW).unwrap();
         assert_eq!(std::fs::read_to_string(&launcher).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(old).unwrap(), "old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_somebody_reads_is_replaced_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("busy");
+        let launcher = dir.join("Byte Connect.exe");
+        // Reading is shared, moving is not.
+        let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(&launcher).unwrap();
+        let end = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            drop(reader);
+        });
+        replace(&launcher, &dir.join("download"), NEW).unwrap();
+        end.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&launcher).unwrap(), "new");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

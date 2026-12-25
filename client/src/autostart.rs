@@ -9,6 +9,11 @@ use winreg::{enums::*, RegKey};
 pub const OPTION_START_WITH_WINDOWS: &str = "enable-start-with-windows";
 pub const OPTION_START_HIDDEN: &str = "enable-start-hidden";
 pub const ARG_HIDDEN: &str = "--start-hidden";
+/// After an update the window comes back as it was: in the notification area, minimized or open.
+pub const ARG_MINIMIZED: &str = "--start-minimized";
+/// Open, but not in front of what the user is doing.
+pub const ARG_SHOWN: &str = "--start-shown";
+pub const START_ARGS: [&str; 3] = [ARG_HIDDEN, ARG_MINIMIZED, ARG_SHOWN];
 /// The single file that the user keeps. It unpacks this program and tells it where it is.
 const LAUNCHER_ENV: &str = "BYTECONNECT_LAUNCHER";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

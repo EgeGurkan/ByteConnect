@@ -4108,16 +4108,24 @@ void earlyAssert() {
   assert('\1' == '1');
 }
 
+/// Shows the newer version and, unless the user turned that off, installs it at once.
+void onUpdateFound(String releaseUrl) {
+  stateGlobal.updateUrl.value = releaseUrl;
+  if (releaseUrl.isEmpty) return;
+  if (isAndroid) {
+    updateAndroidByItself(releaseUrl);
+  } else if (isWindows && mainGetBoolOptionSync(kOptionAllowAutoUpdate)) {
+    bind.mainSetCommon(key: 'update-now', value: '');
+  }
+}
+
 /// Shortly after the start, every half an hour, and on phones whenever the app comes back.
 void checkUpdate() {
   if (isWeb) return;
   platformFFI.registerEventHandler(
       kCheckSoftwareUpdateFinish, kCheckSoftwareUpdateFinish,
       (Map<String, dynamic> evt) async {
-    if (evt['url'] is String) {
-      stateGlobal.updateUrl.value = evt['url'];
-      if (isAndroid) updateAndroidByItself(evt['url']);
-    }
+    if (evt['url'] is String) onUpdateFound(evt['url']);
   });
   var last = DateTime.now();
   void check() {
@@ -4129,6 +4137,7 @@ void checkUpdate() {
   Timer.periodic(const Duration(minutes: 30), (_) => check());
   if (isMobile) {
     AppLifecycleListener(onResume: () {
+      if (isAndroid) continueAndroidUpdate();
       if (DateTime.now().difference(last).inMinutes >= 2) check();
     });
   }

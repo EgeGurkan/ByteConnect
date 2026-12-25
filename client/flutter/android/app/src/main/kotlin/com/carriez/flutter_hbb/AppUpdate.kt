@@ -28,7 +28,27 @@ object AppUpdate {
         )
     }
 
-    fun install(context: Context, file: File) {
+    fun install(context: Context, downloaded: File) {
+        val file = File(context.cacheDir, "update/ByteConnect.apk")
+        file.parentFile?.mkdirs()
+        downloaded.copyTo(file, overwrite = true)
+        downloaded.delete()
+        // Xiaomi lets nobody but its own installer do it without a question.
+        if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) openInstaller(context, file)
+        else installQuietly(context, file)
+    }
+
+    /** The installer of Android with its usual question. */
+    fun openInstaller(context: Context, file: File = File(context.cacheDir, "update/ByteConnect.apk")) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.update", file)
+        setStarted(context, true)
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private fun installQuietly(context: Context, file: File) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
         params.setSize(file.length())
@@ -54,8 +74,6 @@ object AppUpdate {
             setStarted(context, false)
             runCatching { installer.abandonSession(id) }
             throw e
-        } finally {
-            file.delete()
         }
     }
 
@@ -73,6 +91,7 @@ class AppUpdateReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             if (!AppUpdate.wasStarted(context)) return
             AppUpdate.setStarted(context, false)
+            File(context.cacheDir, "update").deleteRecursively()
             openAgain(context)
             return
         }
@@ -86,6 +105,9 @@ class AppUpdateReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> {}
             else -> {
                 AppUpdate.setStarted(context, false)
+                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                // A maker that forbids it, as Xiaomi does. The user saying no has another text.
+                if (message.contains("Permission denied") && runCatching { AppUpdate.openInstaller(context) }.isSuccess) return
                 Log.e("AppUpdate", "status $status: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
                 if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
                     Toast.makeText(context, R.string.update_failed, Toast.LENGTH_LONG).show()
@@ -114,3 +136,6 @@ class AppUpdateReceiver : BroadcastReceiver() {
             .build())
     }
 }
+
+/** A name of its own: plugins bring providers of the same class. */
+class AppUpdateProvider : androidx.core.content.FileProvider()

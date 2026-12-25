@@ -29,17 +29,39 @@ bool mayUpdateByItself({
     url.isNotEmpty &&
     (url != lastTried || sinceLastTry >= _retryAfter);
 
+bool _busy() =>
+    !stateGlobal.isInMainPage ||
+    gFFI.serverModel.clients.isNotEmpty ||
+    // Nothing may appear over another app.
+    WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+
 void updateAndroidByItself(String releaseUrl) {
   if (!mayUpdateByItself(
     enabled: mainGetBoolOptionSync(kOptionAllowAutoUpdate),
-    busy: !stateGlobal.isInMainPage || gFFI.serverModel.clients.isNotEmpty,
+    busy: _busy(),
     url: releaseUrl,
     lastTried: _lastTried,
     sinceLastTry: DateTime.now().difference(_lastTriedAt),
   )) return;
-  _lastTried = releaseUrl;
-  _lastTriedAt = DateTime.now();
   updateAndroidApp(releaseUrl, asked: false);
+}
+
+/// The checked file, while the user is on the page of Android that allows this app to install it.
+String _waiting = '';
+
+/// The user comes back from that page: go on from there.
+Future<void> continueAndroidUpdate() async {
+  final path = _waiting;
+  if (path.isEmpty) return;
+  _waiting = '';
+  try {
+    if (await gFFI.invokeMethod('can_install_update', false) == true) {
+      await gFFI.invokeMethod('install_update', path);
+    }
+  } catch (e) {
+    debugPrint('update failed: $e');
+    showToast(translate('app-update-failed-tip'));
+  }
 }
 
 String _orThrow(String answer) =>
@@ -51,16 +73,25 @@ Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
   if (appUpdateProgress.value != null) return;
   appUpdateProgress.value = 0;
   try {
-    // Without the permission the download would be for nothing.
-    if (await gFFI.invokeMethod('can_install_update', asked) != true) return;
+    // On its own the app asks for the permission once per version. After a no, only the button stays.
+    const askedFor = 'update-permission-asked';
+    final ask = asked || bind.mainGetLocalOption(key: askedFor) != releaseUrl;
+    if (!ask && await gFFI.invokeMethod('can_install_update', false) != true) {
+      return;
+    }
+    _lastTried = releaseUrl;
+    _lastTriedAt = DateTime.now();
     final url = _orThrow(
         await bind.mainGetCommon(key: 'verified-download-url-$releaseUrl'));
     await _download(url);
     final path =
         _orThrow(await bind.mainGetCommon(key: 'downloaded-update-$url'));
     appUpdateProgress.value = 1;
-    if (!asked &&
-        (!stateGlobal.isInMainPage || gFFI.serverModel.clients.isNotEmpty)) {
+    if (!asked && _busy()) return;
+    if (await gFFI.invokeMethod('can_install_update', true) != true) {
+      _waiting = path;
+      showToast(translate('allow-app-update-tip'));
+      await bind.mainSetLocalOption(key: askedFor, value: releaseUrl);
       return;
     }
     await gFFI.invokeMethod('install_update', path);

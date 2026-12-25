@@ -22,6 +22,12 @@ const std::vector<std::string> parameters_white_list = {"--install", "--cm"};
 
 const wchar_t* getWindowClassName();
 
+/// How the window appears when Windows or an update starts the program, not the user.
+bool IsStartArgument(const std::string& argument) {
+  return argument == "--start-hidden" || argument == "--start-minimized" ||
+         argument == "--start-shown";
+}
+
 /// Only one main window for each user. Returns the exit code when another one is there already.
 std::optional<int> GiveWayToRunningOne(const std::wstring& app_name,
                                        const std::vector<std::string>& command_line_arguments) {
@@ -44,8 +50,8 @@ std::optional<int> GiveWayToRunningOne(const std::wstring& app_name,
   }
   if (hwnd != NULL) {
     // Started with Windows while the program runs already.
-    if (std::find(command_line_arguments.begin(), command_line_arguments.end(),
-                  "--start-hidden") != command_line_arguments.end()) {
+    if (std::any_of(command_line_arguments.begin(), command_line_arguments.end(),
+                    IsStartArgument)) {
       return EXIT_SUCCESS;
     }
     if (!command_line_arguments.empty()) {
@@ -116,7 +122,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // one to take the connections, and then nobody does.
   const bool plain_start =
       command_line_arguments.empty() ||
-      (command_line_arguments.size() == 1 && command_line_arguments[0] == "--start-hidden");
+      (command_line_arguments.size() == 1 && IsStartArgument(command_line_arguments[0]));
   if (plain_start) {
     if (auto result = GiveWayToRunningOne(app_name, command_line_arguments)) {
       return *result;
