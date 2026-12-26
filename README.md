@@ -44,8 +44,6 @@ Get the files from the [latest release](https://github.com/EgeGurkan/ByteConnect
 | `ByteConnect.exe` | Windows (64-bit). One file, runs without installation. It can install itself if you want it to. |
 | `ByteConnect.apk` | Android 5.1 or newer (arm64). |
 
-The other two files, `byteconnect-update.json` and `.sig`, are read by the automatic update. You do not need them.
-
 The files contain nothing personal: every installation creates its own key and ID on its first start.
 
 ## Getting started
