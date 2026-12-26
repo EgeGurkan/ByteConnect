@@ -30,4 +30,29 @@ void main() {
     expect(may(last: url, since: const Duration(hours: 6)), isTrue);
     expect(may(last: '${url}1', since: Duration.zero), isTrue);
   });
+
+  test('does not re-trigger automatically once install prompt was shown for that version', () {
+    expect(
+      mayUpdateByItself(
+        enabled: true,
+        busy: false,
+        url: url,
+        lastTried: '',
+        sinceLastTry: const Duration(days: 2),
+        promptedUrl: url,
+      ),
+      isFalse,
+    );
+    expect(
+      mayUpdateByItself(
+        enabled: true,
+        busy: false,
+        url: '${url}1',
+        lastTried: '',
+        sinceLastTry: Duration.zero,
+        promptedUrl: url,
+      ),
+      isTrue,
+    );
+  });
 }

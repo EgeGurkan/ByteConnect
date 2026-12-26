@@ -13,21 +13,26 @@ import 'package:get/get.dart';
 final appUpdateProgress = Rxn<double>();
 
 const _retryAfter = Duration(hours: 6);
+const _kPromptedVersion = 'update-prompted-version';
 String _lastTried = '';
 DateTime _lastTriedAt = DateTime(2000);
+bool _updateRunning = false;
+DateTime _lastInstallerLaunchAt = DateTime(2000);
 
-/// Whether the update may start on its own: never during a session, and not again right after the
-/// user said no to the same version.
+/// Whether the update may start on its own: never during a session, never again after the user
+/// has already been shown the install dialog for this version, and not right after a retry.
 bool mayUpdateByItself({
   required bool enabled,
   required bool busy,
   required String url,
   required String lastTried,
   required Duration sinceLastTry,
+  String promptedUrl = '',
 }) =>
     enabled &&
     !busy &&
     url.isNotEmpty &&
+    url != promptedUrl &&
     (url != lastTried || sinceLastTry >= _retryAfter);
 
 bool _inSession() =>
@@ -36,8 +41,16 @@ bool _inSession() =>
 bool _inForeground() =>
     WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
-/// Verified APK already downloaded in the background (e.g. while screen was locked), ready to
-/// install the moment the app returns to the foreground without re-downloading.
+String _promptedVersion() => bind.mainGetLocalOption(key: _kPromptedVersion);
+
+Future<void> _markPrompted(String releaseUrl) async {
+  _lastTried = releaseUrl;
+  _lastTriedAt = DateTime.now();
+  await bind.mainSetLocalOption(key: _kPromptedVersion, value: releaseUrl);
+}
+
+/// Verified APK already downloaded (e.g. while screen was locked or before a declined install),
+/// ready to reuse without re-downloading.
 String _readyUrl = '';
 String _readyPath = '';
 
@@ -48,22 +61,28 @@ void updateAndroidByItself(String releaseUrl) {
     url: releaseUrl,
     lastTried: _lastTried,
     sinceLastTry: DateTime.now().difference(_lastTriedAt),
+    promptedUrl: _promptedVersion(),
   )) return;
   updateAndroidApp(releaseUrl, asked: false);
 }
 
 /// The checked file, while the user is on the page of Android that allows this app to install it.
 String _waiting = '';
+String _waitingUrl = '';
 
 /// Called when the app returns to the foreground (screen unlocked or returned from settings):
-/// finishes any pending permission flow, installs a pre-downloaded APK right away, or retries
-/// a found update that could not download earlier.
+/// finishes any pending permission flow, installs a pre-downloaded APK right away (once per
+/// version), or retries an update that has not yet prompted the user.
 Future<void> continueAndroidUpdate() async {
   final waiting = _waiting;
+  final waitingUrl = _waitingUrl;
   if (waiting.isNotEmpty) {
     _waiting = '';
+    _waitingUrl = '';
     try {
       if (await gFFI.invokeMethod('can_install_update', false) == true) {
+        if (waitingUrl.isNotEmpty) await _markPrompted(waitingUrl);
+        _lastInstallerLaunchAt = DateTime.now();
         await gFFI.invokeMethod('install_update', waiting);
       }
     } catch (e) {
@@ -74,13 +93,15 @@ Future<void> continueAndroidUpdate() async {
   }
 
   final url = stateGlobal.updateUrl.value;
-  if (url.isEmpty || _inSession() || appUpdateProgress.value != null) return;
+  if (url.isEmpty || _inSession() || _updateRunning || appUpdateProgress.value != null) {
+    return;
+  }
+  // If we already opened the installer for this version (and the user declined it),
+  // never re-trigger the install dialog automatically when returning to the app.
+  if (_promptedVersion() == url) return;
 
   if (_readyUrl == url && _readyPath.isNotEmpty && File(_readyPath).existsSync()) {
-    final path = _readyPath;
-    _readyUrl = '';
-    _readyPath = '';
-    await _installVerified(url, path, asked: false, inForeground: true);
+    await _installVerified(url, _readyPath, asked: false, inForeground: true);
     return;
   }
 
@@ -100,48 +121,49 @@ Future<void> _installVerified(
 }) async {
   const askedFor = 'update-permission-asked';
   final foreground = inForeground ?? _inForeground();
+  // Always keep the verified path cached so declining and tapping Update again never re-downloads.
+  _readyUrl = releaseUrl;
+  _readyPath = path;
   if (!asked && (_inSession() || !foreground)) {
-    // Keep the verified APK ready so unlocking the screen installs it at once without re-downloading.
-    _readyUrl = releaseUrl;
-    _readyPath = path;
     return;
   }
   final ask = asked || bind.mainGetLocalOption(key: askedFor) != releaseUrl;
   if (await gFFI.invokeMethod('can_install_update', ask) != true) {
     if (ask) {
       _waiting = path;
+      _waitingUrl = releaseUrl;
       showToast(translate('allow-app-update-tip'));
       await bind.mainSetLocalOption(key: askedFor, value: releaseUrl);
     }
     return;
   }
+  // Debounce rapid double-taps while the Android installer sheet is launching.
+  if (DateTime.now().difference(_lastInstallerLaunchAt) <
+      const Duration(seconds: 2)) {
+    return;
+  }
+  await _markPrompted(releaseUrl);
+  _lastInstallerLaunchAt = DateTime.now();
   await gFFI.invokeMethod('install_update', path);
 }
 
-/// Downloads the signed release, checks it and gives it to the installer of Android.
-/// When the screen is locked, downloads and verifies quietly in the background and installs as
-/// soon as the app comes to the foreground.
+/// Downloads the signed release if not already cached and SHA-256 verified on disk, then hands it
+/// to the Android installer. Reuses the verified local APK if the user declined once and taps
+/// Update again later.
 /// [asked]: the user pressed the button, so questions and errors may appear.
 Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
-  if (appUpdateProgress.value != null) return;
-  if (_readyUrl == releaseUrl &&
-      _readyPath.isNotEmpty &&
-      File(_readyPath).existsSync()) {
-    final path = _readyPath;
-    _readyUrl = '';
-    _readyPath = '';
-    try {
-      await _installVerified(releaseUrl, path, asked: asked);
-    } catch (e) {
-      debugPrint('update failed: $e');
-      if (asked) showToast(translate('app-update-failed-tip'));
-    }
-    return;
-  }
-
-  appUpdateProgress.value = 0;
+  if (_updateRunning || appUpdateProgress.value != null) return;
+  _updateRunning = true;
   var downloadedOk = false;
   try {
+    // Fast path: already verified for this release in this session and still on disk.
+    if (_readyUrl == releaseUrl &&
+        _readyPath.isNotEmpty &&
+        File(_readyPath).existsSync()) {
+      await _installVerified(releaseUrl, _readyPath, asked: asked);
+      return;
+    }
+
     // On its own the app asks for the permission once per version. After a no, only the button stays.
     const askedFor = 'update-permission-asked';
     final ask = asked || bind.mainGetLocalOption(key: askedFor) != releaseUrl;
@@ -150,8 +172,21 @@ Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
     }
     _lastTried = releaseUrl;
     _lastTriedAt = DateTime.now();
+
     final url = _orThrow(
         await bind.mainGetCommon(key: 'verified-download-url-$releaseUrl'));
+
+    // Disk cache path (survives app restarts and declined installs): reuse if SHA-256 matches.
+    final cached = await bind.mainGetCommon(key: 'downloaded-update-$url');
+    if (!cached.startsWith('error:') &&
+        cached.isNotEmpty &&
+        File(cached).existsSync()) {
+      downloadedOk = true;
+      await _installVerified(releaseUrl, cached, asked: asked);
+      return;
+    }
+
+    appUpdateProgress.value = 0;
     await _download(url);
     final path =
         _orThrow(await bind.mainGetCommon(key: 'downloaded-update-$url'));
@@ -167,6 +202,7 @@ Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
     if (asked) showToast(translate('app-update-failed-tip'));
   } finally {
     appUpdateProgress.value = null;
+    _updateRunning = false;
   }
 }
 

@@ -4116,12 +4116,15 @@ void earlyAssert() {
 
 /// Shows the newer version in the compact floating popup and, unless turned off, installs it at once.
 void onUpdateFound(String releaseUrl) {
+  final prev = stateGlobal.updateUrl.value;
   stateGlobal.updateUrl.value = releaseUrl;
   if (releaseUrl.isEmpty) {
     floatingNotices.endUpdate();
     return;
   }
-  floatingNotices.resetUpdateDismissal();
+  if (prev != releaseUrl) {
+    floatingNotices.resetUpdateDismissal();
+  }
   if (isAndroid) {
     updateAndroidByItself(releaseUrl);
   } else if (isWindows && mainGetBoolOptionSync(kOptionAllowAutoUpdate)) {

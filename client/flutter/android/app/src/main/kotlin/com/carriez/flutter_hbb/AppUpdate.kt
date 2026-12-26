@@ -15,6 +15,7 @@ import java.io.File
 /** Installs a newer version of this app over itself. The file was compared with the signed release before. */
 object AppUpdate {
     private const val PREF_STARTED = "update-started"
+    private const val PREF_DOWNLOADED_PATH = "update-downloaded-path"
 
     fun mayInstall(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
@@ -31,8 +32,12 @@ object AppUpdate {
     fun install(context: Context, downloaded: File) {
         val file = File(context.cacheDir, "update/ByteConnect.apk")
         file.parentFile?.mkdirs()
-        downloaded.copyTo(file, overwrite = true)
-        downloaded.delete()
+        if (downloaded.canonicalFile != file.canonicalFile) {
+            downloaded.copyTo(file, overwrite = true)
+        }
+        // Keep the verified downloaded file intact until the package is actually replaced,
+        // so tapping Update again after declining never re-downloads the same APK.
+        setDownloadedPath(context, downloaded.absolutePath)
         // Xiaomi lets nobody but its own installer do it without a question.
         if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) openInstaller(context, file)
         else installQuietly(context, file)
@@ -84,15 +89,30 @@ object AppUpdate {
 
     fun wasStarted(context: Context): Boolean =
         context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE).getBoolean(PREF_STARTED, false)
+
+    fun setDownloadedPath(context: Context, path: String) {
+        context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putString(PREF_DOWNLOADED_PATH, path).commit()
+    }
+
+    fun clearDownloadedFile(context: Context) {
+        val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
+        val path = prefs.getString(PREF_DOWNLOADED_PATH, null)
+        if (!path.isNullOrEmpty()) {
+            runCatching { File(path).delete() }
+            prefs.edit().remove(PREF_DOWNLOADED_PATH).commit()
+        }
+    }
 }
 
 class AppUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             startBackgroundServiceIfEnabled(context)
+            AppUpdate.clearDownloadedFile(context)
+            File(context.cacheDir, "update").deleteRecursively()
             if (!AppUpdate.wasStarted(context)) return
             AppUpdate.setStarted(context, false)
-            File(context.cacheDir, "update").deleteRecursively()
             openAgain(context)
             return
         }
