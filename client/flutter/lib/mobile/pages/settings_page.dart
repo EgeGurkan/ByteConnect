@@ -1105,15 +1105,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               title: Text('${translate('Version')} $version'),
               description: const CheckUpdateButton(),
             ),
-            SettingsTile(
-              leading: const Icon(Icons.gavel_rounded),
-              title: Text(translate('Updates') == 'Güncellemeler'
-                  ? 'Lisans ve Açık Kaynak'
-                  : 'License & Open Source'),
-              description: Text('AGPL-3.0 · RustDesk, iroh, EasyTier, Flutter'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onPressed: (ctx) => showLegalNoticeDialog(ctx),
-            ),
           ]),
         if (!bind.isDisableAccount())
           SettingsSection(
@@ -1144,6 +1135,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               ),
             ],
           ),
+        CustomSettingsSection(
+          child: const LegalFooterLink(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 20),
+          ),
+        ),
       ],
     );
     return settings;

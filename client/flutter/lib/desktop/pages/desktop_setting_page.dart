@@ -430,6 +430,7 @@ class _GeneralState extends State<_General> {
         if (isLinux) WaylandCard(),
         other(),
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
+        const LegalFooterLink(padding: EdgeInsets.fromLTRB(12, 14, 12, 6)),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -566,14 +567,6 @@ class _GeneralState extends State<_General> {
             Text('${translate('Version')} $version'),
             const SizedBox(width: 16),
             const Expanded(child: CheckUpdateButton()),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: () => showLegalNoticeDialog(context),
-              icon: const Icon(Icons.gavel_rounded, size: 15),
-              label: Text(translate('Updates') == 'Güncellemeler'
-                  ? 'Lisans ve Açık Kaynak'
-                  : 'License & Open Source'),
-            ),
           ]),
         ),
       ]);
