@@ -371,6 +371,12 @@ fn handle_power_action(action: &str) -> Value {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        // The same switch as for a restart in a session: Settings > Security > Permissions.
+        let key = base::config::keys::OPTION_ENABLE_REMOTE_RESTART;
+        if matches!(action, "sleep" | "restart" | "shutdown") && !option2bool(key, &Config::get_option(key)) {
+            log::info!("Remote power action refused by the permissions: {action}");
+            return json!({ "e": "not-allowed" });
+        }
         match action {
             "lock" => {
                 log::info!("Remote power action: lock screen");
@@ -537,7 +543,9 @@ mod tests {
     #[test]
     fn the_engine_learns_what_it_needs() {
         let v = settings(&json!({ "name": "pc" }));
-        assert_eq!((v["name"].as_str(), v["check_ids"].as_bool()), (Some("pc"), Some(false)));
+        // The name that the user gave this device comes first.
+        let name = crate::common::own_device_name().unwrap_or_else(|| "pc".to_owned());
+        assert_eq!((v["name"].as_str(), v["check_ids"].as_bool()), (Some(name.as_str()), Some(false)));
         assert!(v["id"].is_string() && v["desk"].is_number());
     }
 

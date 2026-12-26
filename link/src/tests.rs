@@ -1441,3 +1441,150 @@ async fn remote_power_actions_require_pairing_and_heartbeat_and_autowake_work() 
     friend.stop().await;
     stranger.stop().await;
 }
+
+/// Stands in for the app: notes what it is told to do.
+async fn app_that_notes() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let told = Arc::new(std::sync::Mutex::new(vec![]));
+    let notes = told.clone();
+    tokio::spawn(async move {
+        while let Ok((mut t, _)) = l.accept().await {
+            let v = crate::wire::read_line(&mut t).await.unwrap_or_default();
+            notes.lock().unwrap().push(v["power"].as_str().unwrap_or("-").to_owned());
+            t.write_all(b"{\"ok\":true}\n").await.ok();
+        }
+    });
+    (port, told)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_cannot_shut_down_another_one() {
+    let (desk, told) = app_that_notes().await;
+    let b = dev(Settings { desk, desk_token: "door".into(), ..settings("owner") }).await;
+    room(&b, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }));
+    let a = dev(settings("guest")).await;
+    hear(&a, &b).await;
+    assert_eq!(room(&a, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    let c = a.reach(b.node().parse().unwrap(), &addrs(&b)).await.unwrap();
+    // Writing makes the two known to each other, and that is all.
+    assert_eq!(a.ask(&c, "say", json!([])).await.unwrap().2["ok"], true);
+    assert_eq!(a.ask(&c, "power", json!({ "action": "shutdown" })).await.unwrap().2["e"], "stranger");
+    assert!(told.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_was_controlled_cannot_shut_down_the_other_one() {
+    let (desk, told) = app_that_notes().await;
+    let (host_desk, host_told) = app_that_notes().await;
+    let viewer = dev(Settings { desk, desk_token: "door".into(), ..settings("viewer") }).await;
+    let host = dev(Settings { desk: host_desk, desk_token: "door".into(), ..settings("host") }).await;
+    hear(&viewer, &host).await;
+    let c = viewer.reach(host.node().parse().unwrap(), &addrs(&host)).await.unwrap();
+    let _session = enter(&viewer, "host", None).await;
+    assert_eq!(viewer.call(json!({ "op": "paired", "id": "host", "name": "h", "os": "Windows" })).await["ok"], true);
+    host.call(json!({ "op": "paired", "id": "viewer", "node": viewer.node(), "name": "v", "os": "Windows" })).await;
+    let back = host.reach(viewer.node().parse().unwrap(), &addrs(&viewer)).await.unwrap();
+    assert_eq!(host.ask(&back, "power", json!({ "action": "shutdown" })).await.unwrap().2["e"], "stranger");
+    assert!(told.lock().unwrap().is_empty());
+    // The way that is meant still works.
+    assert_eq!(viewer.ask(&c, "power", json!({ "action": "lock" })).await.unwrap().2["ok"], true);
+    assert_eq!(host_told.lock().unwrap().last().unwrap(), "lock");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn many_guesses_at_once_are_not_more_than_ten() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+    let b = dev(settings("victim")).await;
+    room(&b, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }));
+    let evil = dev(settings("evil")).await;
+    let c = evil.reach(b.node().parse().unwrap(), &addrs(&b)).await.unwrap();
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..100 {
+        let (e, c) = (evil.e.clone(), c.clone());
+        set.spawn(async move {
+            let (_s, p) = Spake2::<Ed25519Group>::start_a(
+                &Password::new(format!("guess{i}").as_bytes()),
+                &Identity::new(b"byte-connect room joiner"),
+                &Identity::new(b"byte-connect room member"),
+            );
+            let v = json!({ "op": "join", "who": { "device": "evil", "name": "e" }, "room": "Ev", "v": 2, "spake": crate::keys::hex(&p) });
+            // The streams stay open until all are answered.
+            e.ask(&c, "room", v).await.ok()
+        });
+    }
+    let mut all = vec![];
+    while let Some(r) = set.join_next().await {
+        all.extend(r.unwrap());
+    }
+    assert_eq!(all.iter().filter(|a| a.2["mac"].is_string()).count(), 10);
+    assert!(all.iter().any(|a| a.2["e"] == "slow"));
+    // Another device with the right password still comes in, as often as it wants.
+    let friend = dev(settings("friend")).await;
+    hear(&friend, &b).await;
+    for _ in 0..12 {
+        let r = room(&friend, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }));
+        assert_eq!(r["ok"], true, "{r}");
+        room(&friend, json!({ "do": "leave", "rid": r["rid"] }));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_takes_neither_memory_nor_all_connections() {
+    let (b, evil) = (dev(settings("victim")).await, dev(settings("evil")).await);
+    let ep = evil.net().unwrap().ep;
+    let at = iroh::EndpointAddr::from_parts(b.node().parse().unwrap(), addrs(&b).into_iter().map(|a| iroh::TransportAddr::Ip(a.parse().unwrap())));
+    let mut held = vec![];
+    for _ in 0..30 {
+        held.push(ep.connect(at.clone(), crate::engine::ALPN).await.unwrap());
+    }
+    until("the old ones are closed", || held.iter().filter(|c| c.close_reason().is_none()).count() <= 4).await;
+    // The newest one works.
+    let c = held.last().unwrap();
+    assert_eq!(evil.ask(c, "hi", json!({ "to": "victim" })).await.unwrap().2["ok"], true);
+    // Eight megabytes are announced. The answer comes at once and nobody waits for them.
+    let (mut s, mut r) = c.open_bi().await.unwrap();
+    s.write_all(&(8u32 << 20).to_be_bytes()).await.unwrap();
+    let v: Value = crate::wire::receive(&mut r, 4096).await.unwrap();
+    assert_eq!(v["e"], "stranger");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_file_does_not_make_another_device() {
+    let a = dev(settings("pc")).await;
+    let node = a.node();
+    let dir = std::path::PathBuf::from(&a.s.dir);
+    until("the files are written", || dir.join("room.dat.bak").is_file()).await;
+    a.stop().await;
+    for broken in ["", "nonsense"] {
+        std::fs::write(dir.join("room.dat"), broken).unwrap();
+        let again = dev(a.s.clone()).await;
+        assert_eq!(again.node(), node);
+        again.stop().await;
+    }
+    assert!(!dir.join("room.dat.new").exists());
+}
+
+#[tokio::test]
+async fn the_network_is_not_started_afresh_again_and_again() {
+    let a = dev(settings("pc")).await;
+    assert!(a.may_nudge());
+    assert!(!a.may_nudge() && !a.may_nudge());
+}
+
+/// Needs the internet. `cargo test notes_that_cannot -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn notes_that_cannot_be_written_leave_the_network_alone() {
+    std::env::set_var("BYTELINK_NOTES", "https://127.0.0.1:9/pkarr");
+    let a = dev(Settings { relays: vec![], port: 0, ..settings(&random_hex(8)) }).await;
+    let at = Instant::now();
+    while blocking(&a, json!({ "op": "status" }))["online"] != true && at.elapsed() < Duration::from_secs(15) {
+        sleep(Duration::from_millis(200)).await;
+    }
+    sleep(Duration::from_secs(40)).await;
+    let n = a.nudges();
+    println!("fresh starts of the network in 40 seconds: {n}");
+    assert!(n <= 1);
+    assert_eq!(blocking(&a, json!({ "op": "status" }))["online"], true);
+}

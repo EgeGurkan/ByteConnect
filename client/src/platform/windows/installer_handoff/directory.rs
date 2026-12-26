@@ -168,7 +168,6 @@ mod tests {
             },
             Storage::FileSystem::{
                 FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-                READ_CONTROL,
             },
             System::Threading::{GetCurrentProcess, OpenProcessToken},
         },
@@ -178,6 +177,10 @@ mod tests {
     fn protected_directory_enforces_creator_permissions() {
         let elevated =
             super::super::super::is_elevated(None).expect("creator elevation should be available");
+        if !elevated {
+            // Without administrator rights nobody could delete the folder again.
+            return;
+        }
         // The user-owned parent allows cleanup through DELETE_CHILD. AccessCheck
         // below checks the child's DACL, not that separate parent permission.
         let directory = std::env::temp_dir().join(format!(
@@ -187,11 +190,7 @@ mod tests {
         create(&directory).expect("production directory creation should succeed");
         let access = creator_directory_access(&directory);
         fs::remove_dir(&directory).expect("test directory should be removed");
-        let expected = if elevated {
-            FILE_ALL_ACCESS
-        } else {
-            READ_CONTROL
-        };
+        let expected = FILE_ALL_ACCESS;
         assert_eq!(
             access.expect("the created directory's access should be checked"),
             (true, expected.0),

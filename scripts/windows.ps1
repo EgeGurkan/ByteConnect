@@ -11,11 +11,11 @@ New-Item -ItemType Directory -Force $stage, "$stage\usbmmidd_v2\x64", "$d\dist" 
 Copy-Item "$c\flutter\build\windows\x64\runner\Release\*" $stage -Recurse -Force
 # The network of the LAN bridge, and the signed adapter driver of WireGuard that it uses.
 Copy-Item "$Tools\target-lan\release\ByteConnectLan.exe" $stage -Force
-Copy-Item "$Tools\easytier-src\EasyTier-2.7.2\easytier\third_party\x86_64\wintun.dll" $stage -Force
+Copy-Item "$d\third_party\windows\wintun.dll" $stage -Force
 # The connections between the devices (link/).
 Copy-Item "$Tools\target-link-rel\release\bytelink.dll" $stage -Force
 # Virtual display driver: a computer without a monitor still has a screen to share.
-$u = "$Tools\dl\usbmmidd\usbmmidd_v2"
+$u = "$d\third_party\windows\usbmmidd_v2"
 Copy-Item "$u\License.txt", "$u\usbmmidd.cat", "$u\usbmmIdd.inf", "$u\idd_instructions.txt" "$stage\usbmmidd_v2" -Force
 Copy-Item "$u\x64\usbmmIdd.dll" "$stage\usbmmidd_v2\x64" -Force
 # Open-source license and third-party notices bundled with the Windows distribution.

@@ -1,0 +1,84 @@
+diff --git a/packages/flutter/lib/src/material/dropdown_menu.dart b/packages/flutter/lib/src/material/dropdown_menu.dart
+index 7e634cd2aa9..c1e9acc295f 100644
+--- a/packages/flutter/lib/src/material/dropdown_menu.dart
++++ b/packages/flutter/lib/src/material/dropdown_menu.dart
+@@ -475,7 +475,7 @@ class _DropdownMenuState<T> extends State<DropdownMenu<T>> {
+   final GlobalKey _leadingKey = GlobalKey();
+   late List<GlobalKey> buttonItemKeys;
+   final MenuController _controller = MenuController();
+-  late bool _enableFilter;
++  bool _enableFilter = false;
+   late List<DropdownMenuEntry<T>> filteredEntries;
+   List<Widget>? _initialMenu;
+   int? currentHighlight;
+@@ -524,6 +524,11 @@ class _DropdownMenuState<T> extends State<DropdownMenu<T>> {
+       }
+       _localTextEditingController = widget.controller ?? TextEditingController();
+     }
++    if (oldWidget.enableFilter != widget.enableFilter) {
++      if (!widget.enableFilter) {
++        _enableFilter = false;
++      }
++    }
+     if (oldWidget.enableSearch != widget.enableSearch) {
+       if (!widget.enableSearch) {
+         currentHighlight = null;
+@@ -663,6 +668,7 @@ class _DropdownMenuState<T> extends State<DropdownMenu<T>> {
+               );
+               currentHighlight = widget.enableSearch ? i : null;
+               widget.onSelected?.call(entry.value);
++              _enableFilter = false;
+             }
+           : null,
+         requestFocusOnHover: false,
+@@ -735,6 +741,8 @@ class _DropdownMenuState<T> extends State<DropdownMenu<T>> {
+     if (_enableFilter) {
+       filteredEntries = widget.filterCallback?.call(filteredEntries, _localTextEditingController!.text)
+         ?? filter(widget.dropdownMenuEntries, _localTextEditingController!);
++    } else {
++      filteredEntries = widget.dropdownMenuEntries;
+     }
+ 
+     if (widget.enableSearch) {
+diff --git a/packages/flutter_tools/lib/src/windows/visual_studio.dart b/packages/flutter_tools/lib/src/windows/visual_studio.dart
+index eb7e701e633..93d019ed882 100644
+--- a/packages/flutter_tools/lib/src/windows/visual_studio.dart
++++ b/packages/flutter_tools/lib/src/windows/visual_studio.dart
+@@ -162,17 +162,7 @@ class VisualStudio {
+       return null;
+     }
+ 
+-    return _fileSystem.path.joinAll(<String>[
+-      details.installationPath!,
+-      'Common7',
+-      'IDE',
+-      'CommonExtensions',
+-      'Microsoft',
+-      'CMake',
+-      'CMake',
+-      'bin',
+-      'cmake.exe',
+-    ]);
++    return r'C:\rdbuild\vcpkg\downloads\tools\cmake-4.4.0-windows\cmake-4.4.0-windows-x86_64\bin\cmake.exe';
+   }
+ 
+   /// The generator string to pass to CMake to select this Visual Studio
+@@ -270,8 +260,7 @@ class VisualStudio {
+   /// Workload ID is different between Visual Studio IDE and Build Tools.
+   /// See https://docs.microsoft.com/en-us/visualstudio/install/workload-and-component-ids
+   static const List<String> _requiredWorkloads = <String>[
+-    'Microsoft.VisualStudio.Workload.NativeDesktop',
+-    'Microsoft.VisualStudio.Workload.VCTools',
++    'Microsoft.VisualStudio.Component.Windows11SDK.26100',
+   ];
+ 
+   /// Components for use with vswhere requirements.
+@@ -302,8 +291,6 @@ class VisualStudio {
+     return <String, String>{
+       // The C++ toolchain required by the template.
+       'Microsoft.VisualStudio.Component.VC.Tools.x86.x64': cppToolchainDescription,
+-      // CMake
+-      'Microsoft.VisualStudio.Component.VC.CMake.Project': 'C++ CMake tools for Windows',
+     };
+   }
+ 

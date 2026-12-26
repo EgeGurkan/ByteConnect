@@ -33,7 +33,9 @@ Byte Connect is built on the source code of [RustDesk](https://github.com/rustde
 - [Where data is stored](#where-data-is-stored)
 - [Build from source](#build-from-source)
 - [Components and versions](#components-and-versions)
+- [Privacy and services of others](#privacy-and-services-of-others)
 - [License](#license)
+- [Disclaimer](#disclaimer)
 
 ## Download
 
@@ -62,7 +64,7 @@ That is all. The *Devices* tab holds the devices you added yourself. *Nearby* fi
 
 ## Automatic updates
 
-The app updates itself from the [releases](https://github.com/EgeGurkan/ByteConnect/releases) of this repository. It looks shortly after the start, every 30 minutes, and when you return to the app.
+The app updates itself from the [latest release](https://github.com/EgeGurkan/ByteConnect/releases/latest) of this repository; only that one is kept. It looks shortly after the start, every 30 minutes, and when you return to the app.
 
 | Where | What happens |
 |---|---|
@@ -114,11 +116,12 @@ Computers and phones in a room see each other at `10.201.x.y` as if they were in
 - Invite a device from its menu; it answers under *My Invitations*.
 - Every member is equal and holds a copy of the room. It works without the device that created it and ends when the last member leaves.
 - Removing somebody renews the secret key of the room.
+- After 10 wrong passwords a device has to wait 5 minutes.
 - On Windows, sharing is prepared while a room is open and put back afterwards. The adapter is called `ByteConnectLAN`.
 - Android runs one VPN at a time, so other VPN apps stop while a room is open.
 - Very old games that only speak IPX need IPXWrapper.
 
-Members can reach the network shares and open ports of your device as in a home network. They **cannot** control it without its password. Do not share a room with people you do not know.
+Members can reach the network shares and open ports of your device as in a home network. They **cannot** control it, lock it or shut it down without a session that you allowed. Do not share a room with people you do not know.
 
 ## Messages
 
@@ -129,6 +132,8 @@ Devices that know each other, and members of the same room, can write to each ot
 - **Stay reachable** keeps a computer that is plugged in from going to sleep.
 - **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in.
 - **Wake on LAN** wakes a sleeping computer through another of your devices in its network. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
+
+**Lock, sleep, restart and shut down** from the menu of a device work after you have connected to it once with its password (or were let in). It counts in this direction only. The switch for remote restart under *Settings › Security › Permissions* turns off sleep, restart and shutdown.
 
 ## During a session
 
@@ -142,6 +147,7 @@ Devices that know each other, and members of the same room, can write to each ot
 - **The password is never sent.** Both sides prove that they know it (SPAKE2), and the proof is bound to the encrypted connection.
 - The ID is an address, not a secret.
 - Unknown devices have to wait 60 minutes after 30 wrong attempts.
+- A device that is not known here gets only a few connections and little memory, so it cannot keep the others out.
 - Every device has its own secret key, created on the first start and stored encrypted.
 - Logs are off by default, and Android cloud backup is disabled for the app.
 
@@ -154,7 +160,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 | Place | Content |
 |---|---|
 | `%LocalAppData%\ByteConnect\config` | Settings; secrets are encrypted for this computer |
-| `%LocalAppData%\ByteConnect\config\link` | Key of the device, device list, messages and rooms, encrypted |
+| `%LocalAppData%\ByteConnect\config\link` | Key of the device, device list, messages and rooms, encrypted, each with a second copy (`.bak`) |
 | `%LocalAppData%\ByteConnect\app` | The program unpacked by the single file |
 | `C:\Program Files\ByteConnect` | The program, when installed |
 | Private storage of the app | Everything on Android |
@@ -167,7 +173,8 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 | `link/` | Connections between the devices, built on iroh |
 | `lan/` | Network of the LAN rooms, built on EasyTier |
 | `scripts/` | Build and release scripts (Windows) |
-| `licenses/` | Licenses of the bundled components |
+| `licenses/` | Licenses of the bundled components and libraries |
+| `third_party/` | Changes to the Flutter SDK, and the Windows drivers for the build (`windows/`, not in this repository) |
 
 **Tools:** Rust 1.75 (`client/`) and stable (`link/`, `lan/`), `cargo-ndk`, Flutter 3.24.5, LLVM 15, vcpkg, Visual Studio 2022 with C++, Android SDK with NDK r28c, JDK 17, Python 3 with `brotli` and `cryptography`. The scripts look for them in the folder of `BYTECONNECT_TOOLS` (default `C:\rdbuild`); the exact places are in [`scripts/env.ps1`](scripts/env.ps1).
 
@@ -175,8 +182,9 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 
 1. Install the libraries of `client/vcpkg.json` with vcpkg and the overlays in `client/res/vcpkg`.
 2. Create the bridge between Rust and Flutter with `flutter_rust_bridge_codegen` 1.80.1, from `client/src/flutter_ffi.rs`.
-3. Put [`wintun.dll`](https://www.wintun.net/) and the Amyuni `usbmmidd_v2` driver where [`scripts/windows.ps1`](scripts/windows.ps1) expects them.
-4. Create your own Android key and describe it in `client/flutter/android/key.properties`.
+3. Put the 64-bit [`wintun.dll`](https://www.wintun.net/) into `third_party/windows/` and the Amyuni driver into `third_party/windows/usbmmidd_v2/`.
+4. Apply `third_party/flutter/flutter-3.24.5.patch` to the Flutter SDK with `git apply` (change the path of `cmake.exe` in it to yours), and put the files of the [engine of RustDesk](https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip) into its `bin/cache/artifacts/engine/windows-x64-release`.
+5. Create your own Android key and describe it in `client/flutter/android/key.properties`.
 
 **Build**
 
@@ -186,7 +194,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 .\scripts\link.ps1 test             # tests of the connection engine
 ```
 
-**Publish:** raise the version in `client/Cargo.toml`, `client/libs/portable/Cargo.toml`, `client/Cargo.lock` and `client/flutter/pubspec.yaml`, build, then run `python scripts/publish.py --notes "..."`. It signs the files and creates the release that the apps look for.
+**Publish:** raise the version in `client/Cargo.toml`, `client/libs/portable/Cargo.toml`, `client/Cargo.lock` and `client/flutter/pubspec.yaml`, build, then run `python scripts/publish.py`. It signs the files and creates the release that the apps look for. When the libraries changed, run `python scripts/licenses.py` before.
 
 A fork needs its own update key and repository: change `UPDATE_REPO_OWNER` and `UPDATE_REPO_NAME` in `client/src/common.rs`, the public key in `client/src/update_metadata.rs` and `REPO` in `scripts/publish.py`.
 
@@ -205,12 +213,31 @@ A fork needs its own update key and repository: change `UPDATE_REPO_OWNER` and `
 | [libyuv](https://chromium.googlesource.com/libyuv/libyuv) | 1857 | Color conversion |
 | [Wintun](https://www.wintun.net/) | 0.14.1 | Virtual network card on Windows |
 | [RustCrypto SPAKE2](https://github.com/RustCrypto/PAKEs) | 0.4.0 | Proving the password |
-| [Flutter](https://flutter.dev) | 3.24.5 | Interface |
+| [Flutter](https://flutter.dev) | 3.24.5, slightly changed | Interface |
+| Amyuni `usbmmidd` | v2 | Virtual display on Windows, made by [Amyuni Technologies Inc.](https://www.amyuni.com) |
+
+## Privacy and services of others
+
+There is no account, no advertisement and no statistics, and the developer receives no data. To work, the app contacts these services, which see your IP address as every website does:
+
+| Service | Used for |
+|---|---|
+| Relays and address service of [n0 / iroh](https://www.iroh.computer) | Finding devices, and carrying encrypted data when there is no direct way |
+| STUN servers of Cloudflare, Google and Nextcloud | Finding a direct way between two devices |
+| GitHub | Updates |
+
+They belong to others, their own terms apply, and nobody promises that they stay available.
 
 ## License
 
 Byte Connect is free software under the [GNU Affero General Public License v3.0](LICENSE), like RustDesk. You may use, change and share it. If you share a changed version, or let others use one over a network, you have to offer its source code under the same license.
 
-The origin, copyright and license of every component, and what was changed, are in [NOTICE.md](NOTICE.md). The license texts are in [`licenses/`](licenses).
+The origin, copyright and license of every component, and what was changed, are in [NOTICE.md](NOTICE.md). The license texts are in [`licenses/`](licenses), and all of it is also inside the released files.
 
-There is no warranty, to the extent permitted by law.
+RustDesk and all other product names belong to their owners and are used only to describe where a part comes from or what it works with.
+
+## Disclaimer
+
+Byte Connect is provided **as is, without any warranty**, as sections 15 to 17 of the license say. As far as the law permits, the authors are not liable for any damage from its use, such as lost data, an interrupted connection or access by somebody who had your password.
+
+Remote control is a powerful tool. Use it only on devices that are yours or whose owners agreed, and keep the laws of your country. Anybody who asks you on the phone or by message to install a remote control app and to tell the password is most likely a fraud.

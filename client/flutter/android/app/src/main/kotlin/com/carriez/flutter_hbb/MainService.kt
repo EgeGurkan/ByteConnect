@@ -1003,22 +1003,31 @@ class MainService : Service() {
             notificationChannel = ""
             serviceNotificationChannel = ""
         }
+        // Android ends the app when a notification has no icon.
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
+            .setSmallIcon(R.mipmap.ic_stat_logo)
+            .setColor(ContextCompat.getColor(this, R.color.primary))
+            .setContentIntent(openAppIntent())
+            .setAutoCancel(true)
     }
 
-    @SuppressLint("UnspecifiedImmutableFlag")
-    private fun createForegroundNotification() {
+    private fun openAppIntent(): PendingIntent {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
             putExtra("type", type)
         }
-        val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
         } else {
             PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT)
         }
+    }
+
+    @SuppressLint("UnspecifiedImmutableFlag")
+    private fun createForegroundNotification() {
+        val pendingIntent = openAppIntent()
         val statusText = if (isReady) {
             translate(DEFAULT_NOTIFY_TEXT)
         } else {

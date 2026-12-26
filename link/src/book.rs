@@ -52,6 +52,9 @@ pub struct Device {
     pub listed: bool,
     /// There was a session between the two, so one of them gave the other a password or let it in.
     pub known: bool,
+    /// It had a session on this device, so it proved the password of this one or was let in. The other
+    /// way round, or a room that both are in, does not count: only this lets it lock or shut down.
+    pub controls: bool,
     /// When the two last talked, in seconds.
     pub seen: u64,
 }
@@ -216,6 +219,7 @@ impl Book {
                 // Another device under the same ID, such as a computer that was set up again.
                 d.card.macs.clear();
                 d.card.addrs.clear();
+                d.controls = false;
             }
             d.node = node.into();
             self.hello(node, card);
@@ -223,6 +227,13 @@ impl Book {
         let Some(d) = self.contacts.values_mut().find(|d| d.node == node) else { return false };
         d.seen = now_ms() / 1000;
         !std::mem::replace(&mut d.known, true)
+    }
+
+    /// This device was controlled by that one, after the password or a yes of the user.
+    pub fn was_controlled_by(&mut self, node: &str) {
+        if let Some(d) = self.contacts.values_mut().find(|d| d.known && !node.is_empty() && d.node == node) {
+            d.controls = true;
+        }
     }
 
     /// What a known device says about itself now. Returns whether something changed.

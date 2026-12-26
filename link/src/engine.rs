@@ -54,6 +54,11 @@ const NOTE_AGAIN: Duration = Duration::from_secs(240);
 const NOTE_TTL: u32 = 900;
 /// Wall-clock ceiling without a successful note publish before probing for a half-open relay socket.
 const NOTE_STALE: Duration = Duration::from_secs(600);
+/// The pause after a note that could not be written: after the first time, and after the next ones.
+const NOTE_RETRY: (Duration, Duration) = (Duration::from_secs(4), Duration::from_secs(15));
+/// How long the network is left alone when a fresh start of it did not help to write the note. Twice as
+/// long every time, up to 16 minutes. Real changes of the network never wait for this.
+const NUDGE_AGAIN: Duration = Duration::from_secs(60);
 /// A wall-clock jump this large means the device slept or exited Android Doze.
 const SLEEP_GAP: Duration = Duration::from_secs(15);
 /// In front of the public key in a note.
@@ -67,6 +72,9 @@ const NEAR: Duration = Duration::from_secs(100);
 const IDLE: Duration = Duration::from_secs(120);
 /// Connections of devices that this one does not know.
 const MAX_STRANGERS: usize = 64;
+/// Connections that one of them may have at the same time. After a restart of it the old ones still
+/// look alive for some seconds.
+const MAX_OF_ONE_STRANGER: usize = 4;
 /// When a device that did not answer is tried again, in seconds.
 const TRY_AGAIN: [u64; 6] = [5, 15, 30, 60, 120, 300];
 const STUN: [&str; 3] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302", "stun.nextcloud.com:3478"];
@@ -203,6 +211,8 @@ pub struct Engine {
     last_note_ok: Mutex<Option<std::time::SystemTime>>,
     /// Consecutive pkarr note publish failures while relay appears up.
     note_fails: AtomicU64,
+    /// When the network was last started afresh because of the note, and how often in a row.
+    nudged: Mutex<(Option<std::time::SystemTime>, u32)>,
     pub(crate) book: Mutex<Book>,
     pub(crate) mine: Mutex<Mine>,
     touch: Mutex<HashMap<String, Touch>>,
@@ -230,17 +240,26 @@ pub struct Engine {
     pub(crate) wrong: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
+/// Reads a file, or its second copy when the first one is damaged. Without that a broken disk or a power
+/// cut would make another device out of this one, which nobody knows.
 fn load<T: serde::de::DeserializeOwned + Default>(s: &Settings, file: &str) -> T {
-    let text = std::fs::read_to_string(PathBuf::from(&s.dir).join(file)).unwrap_or_default();
-    unseal(&s.file_key, &text).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let read = |name: String| {
+        let text = std::fs::read_to_string(PathBuf::from(&s.dir).join(name)).ok()?;
+        serde_json::from_slice(&unseal(&s.file_key, &text)?).ok()
+    };
+    read(file.to_owned()).or_else(|| read(format!("{file}.bak"))).unwrap_or_default()
 }
 
-fn store<T: Serialize>(s: &Settings, file: &str, what: &T) {
-    let (path, new) = (PathBuf::from(&s.dir).join(file), PathBuf::from(&s.dir).join(format!("{file}.new")));
-    let Ok(b) = serde_json::to_vec(what) else { return };
-    // A power cut leaves the old file or the new one, never half of one.
-    if std::fs::write(&new, seal(&s.file_key, &b)).is_ok() {
-        std::fs::rename(new, path).ok();
+fn store(s: &Settings, file: &str, what: &[u8]) {
+    use std::io::Write;
+    let sealed = seal(&s.file_key, what);
+    let new = PathBuf::from(&s.dir).join(format!("{file}.new"));
+    for name in [file.to_owned(), format!("{file}.bak")] {
+        // A power cut leaves the old file or the new one, never half of one.
+        let written = std::fs::File::create(&new).and_then(|mut f| f.write_all(sealed.as_bytes()).and_then(|_| f.sync_all()));
+        if written.is_ok() {
+            std::fs::rename(&new, PathBuf::from(&s.dir).join(name)).ok();
+        }
     }
 }
 
@@ -293,6 +312,7 @@ impl Engine {
             noted: Default::default(),
             last_note_ok: Mutex::new(None),
             note_fails: AtomicU64::new(0),
+            nudged: Default::default(),
             touch: Default::default(),
             asked_for: Default::default(),
             version: AtomicU64::new(1),
@@ -404,7 +424,10 @@ impl Engine {
             None
         } else {
             let dns = ep.dns_resolver().map_err(|e| anyhow!("{e:?}"))?.clone();
-            Some(PkarrRelayClient::new(N0_DNS_PKARR_RELAY_PROD.parse()?, ep.tls_config().clone(), dns))
+            let at = N0_DNS_PKARR_RELAY_PROD.to_owned();
+            #[cfg(test)]
+            let at = std::env::var("BYTELINK_NOTES").unwrap_or(at);
+            Some(PkarrRelayClient::new(at.parse()?, ep.tls_config().clone(), dns))
         };
         *self.net.lock().unwrap() = Some(Net { ep, notes, accept: Arc::new(accept) });
         self.touch.lock().unwrap().clear();
@@ -459,6 +482,25 @@ impl Engine {
             .map_or(true, |t| std::time::SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO) >= min_gap)
     }
 
+    /// Whether a note that cannot be written is a reason to start the network afresh. The first time at
+    /// once. When that does not help the place of the notes is down, and starting again and again would
+    /// only disturb the connections that work.
+    pub(crate) fn may_nudge(&self) -> bool {
+        let now = std::time::SystemTime::now();
+        let mut n = self.nudged.lock().unwrap();
+        let wait = NUDGE_AGAIN * (1 << n.1.saturating_sub(1).min(4));
+        if n.0.map_or(false, |t| now.duration_since(t).unwrap_or(wait) < wait) {
+            return false;
+        }
+        *n = (Some(now), n.1 + 1);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nudges(&self) -> u32 {
+        self.nudged.lock().unwrap().1
+    }
+
     /// A relay that stays away is replaced by the next one; when the relay comes back, reconnect at once.
     async fn tend_relay(self: &Arc<Self>, net: &Net) {
         if Self::has_relay(net) {
@@ -478,7 +520,7 @@ impl Engine {
                 .lock()
                 .unwrap()
                 .map_or(false, |t| std::time::SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO) >= NOTE_STALE);
-            if (self.note_fails.load(SeqCst) >= 2 || note_stale) && !self.relays().is_empty() {
+            if (self.note_fails.load(SeqCst) >= 2 || note_stale) && !self.relays().is_empty() && self.may_nudge() {
                 self.note_fails.store(0, SeqCst);
                 self.on_network_changed().await;
             }
@@ -538,10 +580,12 @@ impl Engine {
         if self.write_note(&at, &node, relay).await.is_ok() {
             *self.last_note_ok.lock().unwrap() = Some(std::time::SystemTime::now());
             self.note_fails.store(0, SeqCst);
+            *self.nudged.lock().unwrap() = (None, 0);
             true
         } else {
-            self.note_fails.fetch_add(1, SeqCst);
-            self.noted.lock().unwrap().1 = None;
+            let pause = if self.note_fails.fetch_add(1, SeqCst) == 0 { NOTE_RETRY.0 } else { NOTE_RETRY.1 };
+            // As if the note were old enough to be written again after the pause.
+            self.noted.lock().unwrap().1 = Some(std::time::SystemTime::now() - (NOTE_AGAIN - pause));
             false
         }
     }
@@ -638,7 +682,8 @@ impl Engine {
             if !Self::has_relay(&n) {
                 self.on_network_changed().await;
             } else {
-                let ok = self.publish_note_now(&n, false).await;
+                // After a failure at once, without the usual pause.
+                let ok = self.publish_note_now(&n, self.note_fails.load(SeqCst) > 0).await;
                 if !ok && !self.relays().is_empty() && self.look_for_relay(Duration::from_secs(2)).await {
                     self.on_network_changed().await;
                 } else {
@@ -686,8 +731,14 @@ impl Engine {
     fn save(&self) {
         if self.unsaved.swap(false, SeqCst) {
             let s = self.settings();
-            store(&s, "devices.dat", &*self.book.lock().unwrap());
-            store(&s, "room.dat", &*self.mine.lock().unwrap());
+            // Nobody waits for the disk: the locks are free again before it is written.
+            let book = serde_json::to_vec(&*self.book.lock().unwrap());
+            let mine = serde_json::to_vec(&*self.mine.lock().unwrap());
+            for (file, what) in [("devices.dat", book), ("room.dat", mine)] {
+                if let Ok(what) = what {
+                    store(&s, file, &what);
+                }
+            }
         }
     }
 
@@ -797,11 +848,7 @@ impl Engine {
         }
         let (me, net) = (self.clone(), net.clone());
         tokio::spawn(async move {
-            if !me.publish_note_now(&net, false).await {
-                // Retry after a brief pause if publish failed.
-                sleep(Duration::from_secs(15)).await;
-                me.noted.lock().unwrap().1 = None;
-            }
+            me.publish_note_now(&net, false).await;
         });
     }
 
@@ -967,9 +1014,12 @@ impl Engine {
             c.close(4u32.into(), b"busy");
             return false;
         }
-        self.used.lock().unwrap().insert(node, Instant::now());
         let slot = self.slot(node);
-        slot.conns.lock().unwrap().push(c.clone());
+        if !self.take_in(&slot, c, self.is_known(&node)) {
+            c.close(4u32.into(), b"busy");
+            return false;
+        }
+        self.used.lock().unwrap().insert(node, Instant::now());
         slot.came.notify_waiters();
         self.member_is_back(node);
         self.changed();
@@ -983,6 +1033,20 @@ impl Engine {
                 me.stir.notify_one();
             }
         });
+        true
+    }
+
+    /// Puts a connection to the others of the same device. One stranger does not collect them: its oldest
+    /// one that carries no session makes place. Returns false when all of them do.
+    fn take_in(&self, slot: &Slot, c: &Connection, known: bool) -> bool {
+        let busy: HashSet<usize> = self.loads.lock().unwrap().keys().copied().collect();
+        let mut all = slot.conns.lock().unwrap();
+        all.retain(|c| c.close_reason().is_none());
+        while !known && all.len() >= MAX_OF_ONE_STRANGER {
+            let Some(i) = all.iter().position(|c| !busy.contains(&c.stable_id())) else { return false };
+            all.remove(i).close(4u32.into(), b"busy");
+        }
+        all.push(c.clone());
         true
     }
 
@@ -1028,7 +1092,18 @@ impl Engine {
     }
 
     async fn handle(self: &Arc<Self>, c: &Connection, mut s: SendStream, mut r: RecvStream) -> Result<()> {
-        let mut call: Call = wire::receive(&mut r, wire::MAX_NOTE).await?;
+        let most = if self.is_known(&c.remote_id()) { wire::MAX_NOTE } else { wire::MAX_FROM_STRANGER };
+        let mut call: Call = match wire::receive(&mut r, most).await {
+            Ok(call) => call,
+            Err(e) => {
+                // Such as many messages from a device that was removed here. It should not try forever.
+                if most < wire::MAX_NOTE && e.to_string() == wire::TOO_LONG {
+                    wire::send(&mut s, &no("stranger")).await?;
+                    s.finish().ok();
+                }
+                return Err(e);
+            }
+        };
         let who = c.remote_id().to_string();
         let mut friend = self.book.lock().unwrap().is_friend(&who);
         if !friend && call.s == "say" {
@@ -1061,13 +1136,14 @@ impl Engine {
             }
             "punch" => return self.punched_by(c, call.v, s, r).await,
             "power" => {
-                // Strict trust check: only previously authenticated (paired) devices may execute power actions.
+                // Only a device that had a session here, after the password of this one or a yes of its
+                // user. Being in a room together, or having been controlled from here, is not enough.
                 let paired = self
                     .book
                     .lock()
                     .unwrap()
                     .by_node(&who)
-                    .map_or(false, |d| d.known);
+                    .map_or(false, |d| d.known && d.controls);
                 if !paired {
                     return wire::send(&mut s, &no("stranger")).await;
                 }
@@ -2001,7 +2077,15 @@ impl Engine {
         let Some(node) = node else { return json!({ "ok": false }) };
         // Whoever was called by the ID is behind it. A caller only says so.
         let sure = v["node"].is_null() || self.is_sure(node, &card.id).await;
-        let new = self.book.lock().unwrap().pair(card, &node.to_string(), sure);
+        let new = {
+            let mut b = self.book.lock().unwrap();
+            let new = b.pair(card, &node.to_string(), sure);
+            // Only the side that was controlled knows the caller by its key (`paired_with` of the app).
+            if v["node"].is_string() {
+                b.was_controlled_by(&node.to_string());
+            }
+            new
+        };
         self.touch.lock().unwrap().values_mut().for_each(|t| t.next = None);
         self.news();
         json!({ "ok": true, "new": new })

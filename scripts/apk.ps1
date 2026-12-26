@@ -11,6 +11,11 @@ Copy-Item "$Tools\target-lan-android\aarch64-linux-android\release\libbytelan.so
 & $strip --strip-unneeded "$jni\libbytelan.so"
 & $strip --strip-unneeded "$jni\libbytelink.so"
 & $strip --strip-unneeded "$jni\librustdesk.so"; "strip $LASTEXITCODE"
+# The licenses have to come with the app.
+$legal = "$c\flutter\android\app\src\main\assets\legal"
+if (Test-Path $legal) { Remove-Item $legal -Recurse -Force }
+New-Item -ItemType Directory -Force $legal | Out-Null
+Copy-Item "$d\LICENSE" "$legal\LICENSE.txt"; Copy-Item "$d\NOTICE.md" $legal; Copy-Item "$d\licenses" $legal -Recurse
 Set-Location -LiteralPath "$c\flutter"
 $env:GRADLE_OPTS = '-Dorg.gradle.jvmargs=-Xmx4g'
 flutter build apk --release --target-platform android-arm64 --split-per-abi 2>&1 | ForEach-Object { "$_" } |

@@ -53,7 +53,7 @@ fn verify_join_mac(shared: &[u8], side: &str, joiner: &str, responder: &str, rid
     }
     m.verify_slice(theirs).is_ok()
 }
-const MAX_WRONG: usize = 8;
+const MAX_WRONG: usize = 10;
 /// From all devices together. A new key costs nothing, so counting by device alone stops nobody.
 const MAX_WRONG_IN_ALL: usize = 60;
 const WRONG_WINDOW: Duration = Duration::from_secs(300);
@@ -330,14 +330,30 @@ impl Engine {
             .collect()
     }
 
-    fn too_many(&self, who: &str) -> bool {
+    /// Counts a try before it gets an answer, so that many at the same time are not more tries than one
+    /// after the other. None when there were too many.
+    fn take_try(&self, who: &str) -> Option<Instant> {
         let mut w = self.wrong.lock().unwrap();
         w.retain(|_, t| {
             t.retain(|t| t.elapsed() < WRONG_WINDOW);
             !t.is_empty()
         });
         let all: usize = w.values().map(|t| t.len()).sum();
-        w.get(who).map_or(all >= MAX_WRONG_IN_ALL, |t| t.len() >= MAX_WRONG)
+        if w.get(who).map_or(all >= MAX_WRONG_IN_ALL, |t| t.len() >= MAX_WRONG) {
+            return None;
+        }
+        let now = Instant::now();
+        w.entry(who.to_owned()).or_default().push(now);
+        Some(now)
+    }
+
+    /// The password was right, so it was not a wrong try.
+    fn give_back(&self, who: &str, at: Instant) {
+        if let Some(t) = self.wrong.lock().unwrap().get_mut(who) {
+            if let Some(i) = t.iter().position(|t| *t == at) {
+                t.remove(i);
+            }
+        }
     }
 
     // ---- what other devices ask ----
@@ -502,9 +518,10 @@ impl Engine {
             let m = self.mine.lock().unwrap();
             m.rooms.iter().map(|s| &s.room).filter(|r| r.is_called(&name_of_room)).cloned().collect()
         };
+        let tried = if rooms.is_empty() { None } else { self.take_try(&who) };
         let reply = if rooms.is_empty() {
             no("none")
-        } else if self.too_many(&who) {
+        } else if tried.is_none() {
             no("slow")
         } else if v["v"] == 2 {
             // SPAKE2 zero-knowledge password proof: no plaintext password ever crosses the network.
@@ -529,20 +546,16 @@ impl Engine {
                         let client_mac = proof.as_ref().and_then(|p| p["mac"].as_str()).and_then(|t| unhex::<32>(t));
                         if let Some(mac) = client_mac.filter(|m| verify_join_mac(&shared, "client", &key, &mine_key, &room.rid, m)) {
                             let _ = mac;
+                            tried.into_iter().for_each(|at| self.give_back(&who, at));
                             self.complete_join(&room.rid, &key, &name, place)
                         } else {
-                            self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
                             no("wrong")
                         }
                     } else {
-                        self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
                         no("wrong")
                     }
                 }
-                _ => {
-                    self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
-                    no("wrong")
-                }
+                _ => no("wrong"),
             }
         } else {
             // Legacy v1 joiner compatibility: run Argon2 off the async worker threads.
@@ -554,11 +567,11 @@ impl Engine {
             .ok()
             .flatten();
             match matched {
-                Some(rid) => self.complete_join(&rid, &key, &name, place),
-                None => {
-                    self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
-                    no("wrong")
+                Some(rid) => {
+                    tried.into_iter().for_each(|at| self.give_back(&who, at));
+                    self.complete_join(&rid, &key, &name, place)
                 }
+                None => no("wrong"),
             }
         };
         if reply["ok"] == true {

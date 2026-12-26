@@ -973,6 +973,12 @@ impl Config {
             path.push(p);
             return path;
         }
+        // The tests of cargo (`target/debug/deps`) never touch the settings of the installed app.
+        #[cfg(all(windows, debug_assertions))]
+        if std::env::current_exe().map_or(false, |e| e.parent().map_or(false, |d| d.ends_with("deps"))) {
+            let tests = std::env::temp_dir().join("byteconnect-tests").join(&*APP_NAME.read().unwrap());
+            return tests.join("config").join(p);
+        }
         // Everything of the program is in one folder: `config`, `log`, and the unpacked program in `app`.
         #[cfg(windows)]
         if let Some(local) = dirs_next::data_local_dir() {

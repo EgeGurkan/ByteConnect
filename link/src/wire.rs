@@ -17,13 +17,16 @@ use tokio::{
 pub const NOTE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Enough for the list of devices with all kept messages.
 pub const MAX_NOTE: usize = 8 << 20;
+/// What a device that this one does not know may say. Its questions are short.
+pub const MAX_FROM_STRANGER: usize = 64 << 10;
+pub const TOO_LONG: &str = "note too long";
 
 pub async fn send<T: Serialize>(s: &mut SendStream, note: &T) -> Result<()> {
     let mut b = vec![0u8; 4];
     serde_json::to_writer(&mut b, note)?;
     let len = b.len() - 4;
     if len > MAX_NOTE {
-        bail!("note too long");
+        bail!(TOO_LONG);
     }
     b[..4].copy_from_slice(&(len as u32).to_be_bytes());
     s.write_all(&b).await?;
@@ -36,10 +39,14 @@ pub async fn receive<T: DeserializeOwned>(r: &mut RecvStream, max: usize) -> Res
         r.read_exact(&mut n).await?;
         let n = u32::from_be_bytes(n) as usize;
         if n > max {
-            bail!("note too long");
+            bail!(TOO_LONG);
         }
-        let mut b = vec![0; n];
-        r.read_exact(&mut b).await?;
+        // The length is only a claim. Memory is taken for what really arrives.
+        let mut b = Vec::with_capacity(n.min(CHUNK));
+        (&mut *r).take(n as u64).read_to_end(&mut b).await?;
+        if b.len() != n {
+            bail!("note cut off");
+        }
         Ok(serde_json::from_slice(&b)?)
     })
     .await

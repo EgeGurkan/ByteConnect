@@ -44,8 +44,14 @@ __pycache__/
 # The history of RustDesk, for merging its fixes. Only on the developer's PC
 /upstream/
 
+# Signed drivers of others that go into ByteConnect.exe. Needed for the build, not published here
+/third_party/windows/
+
 # Store pictures and texts of RustDesk
 /client/fastlane/
+
+# Copied into the APK by scripts/apk.ps1
+/client/flutter/android/app/src/main/assets/legal/
 
 # Tools
 .gradle/
