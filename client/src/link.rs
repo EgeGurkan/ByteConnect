@@ -22,7 +22,7 @@ use std::{
     ffi::{c_char, CStr, CString},
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     sync::{Mutex, Once},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Every room of the LAN bridge has one of the 254 ports after this one, the same on all its devices.
@@ -191,6 +191,23 @@ fn forget_old_server() {
     Config::set_option(OPTION_SINCE.to_owned(), "1".to_owned());
 }
 
+/// Notifies the engine immediately when Android or Windows reports a network change or Doze exit.
+pub fn notify_network_change() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap();
+        if last.map_or(false, |t| t.elapsed() < Duration::from_millis(1500)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    std::thread::spawn(|| {
+        call(json!({ "op": "network" }));
+        #[cfg(not(target_os = "ios"))]
+        allow_err!(crate::lan::meet_neighbours());
+    });
+}
+
 /// Starts the engine and keeps it up to date.
 pub fn start() {
     static START: Once = Once::new();
@@ -204,11 +221,15 @@ pub fn start() {
         std::thread::spawn(|| allow_err!(crate::lan::start_listening()));
         std::thread::spawn(|| {
             let (mut last, mut about, mut asked) = (Value::Null, Value::Null, Instant::now());
-            let (mut out, mut looked) = (way_out(), None::<Instant>);
+            let (mut out, mut nets, mut looked) = (way_out(), crate::lan::local_lan_nets(), None::<Instant>);
+            let mut last_wall = SystemTime::now();
             loop {
+                let wall_now = SystemTime::now();
+                let slept = wall_now.duration_since(last_wall).unwrap_or(Duration::ZERO) >= Duration::from_secs(15);
+                last_wall = wall_now;
                 // The hardware addresses come a few seconds after the start.
                 let more = cfg!(windows) && about["macs"] == json!([]) && asked.elapsed() > Duration::from_secs(5);
-                if about.is_null() || more || asked.elapsed() > Duration::from_secs(30) {
+                if about.is_null() || more || slept || asked.elapsed() > Duration::from_secs(30) {
                     (about, asked) = (about_me(), Instant::now());
                 }
                 let now = settings(&about);
@@ -221,10 +242,12 @@ pub fn start() {
                         log::error!("the engine between the devices did not start: {r}");
                     }
                 }
-                // Android does not tell the engine about another network.
+                // Detect route/interface changes (including Wi-Fi reconnects or PC sleep/wake).
                 let now_out = way_out();
-                if now_out != out {
+                let now_nets = crate::lan::local_lan_nets();
+                if slept || now_out != out || now_nets != nets {
                     out = now_out;
+                    nets = now_nets;
                     looked = None;
                     call(json!({ "op": "network" }));
                 }

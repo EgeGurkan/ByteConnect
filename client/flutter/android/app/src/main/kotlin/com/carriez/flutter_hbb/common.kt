@@ -30,6 +30,8 @@ import java.util.*
 // intent action, extra
 const val ACT_REQUEST_MEDIA_PROJECTION = "REQUEST_MEDIA_PROJECTION"
 const val ACT_INIT_MEDIA_PROJECTION_AND_SERVICE = "INIT_MEDIA_PROJECTION_AND_SERVICE"
+const val ACT_START_BACKGROUND_SERVICE = "START_BACKGROUND_SERVICE"
+const val ACT_STOP_BACKGROUND_SERVICE = "STOP_BACKGROUND_SERVICE"
 const val ACT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 const val EXT_INIT_FROM_BOOT = "EXT_INIT_FROM_BOOT"
 const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
@@ -52,6 +54,9 @@ const val RES_FAILED = -100
 const val START_ACTION = "start_action"
 const val GET_START_ON_BOOT_OPT = "get_start_on_boot_opt"
 const val SET_START_ON_BOOT_OPT = "set_start_on_boot_opt"
+const val GET_BACKGROUND_SERVICE_OPT = "get_background_service_opt"
+const val SET_BACKGROUND_SERVICE_OPT = "set_background_service_opt"
+const val IS_BATTERY_OPTIMIZATION_IGNORED = "is_battery_optimization_ignored"
 const val SYNC_APP_DIR_CONFIG_PATH = "sync_app_dir"
 const val PICK_IMPORT_FILES = "pick_import_files"
 const val IMPORT_FILE = "import_file"
@@ -65,6 +70,7 @@ const val KEY_IS_SUPPORT_VOICE_CALL = "KEY_IS_SUPPORT_VOICE_CALL"
 
 const val KEY_SHARED_PREFERENCES = "KEY_SHARED_PREFERENCES"
 const val KEY_START_ON_BOOT_OPT = "KEY_START_ON_BOOT_OPT"
+const val KEY_BACKGROUND_SERVICE_OPT = "KEY_BACKGROUND_SERVICE_OPT"
 const val KEY_APP_DIR_CONFIG_PATH = "KEY_APP_DIR_CONFIG_PATH"
 const val KEY_BATTERY_ASKED = "KEY_BATTERY_ASKED"
 
@@ -167,4 +173,33 @@ fun getScreenSize(windowManager: WindowManager) : Pair<Int, Int>{
  fun translate(input: String): String {
     Log.d("common", "translate:$LOCAL_NAME")
     return FFI.translateLocale(LOCAL_NAME, input)
+}
+
+fun isBatteryOptimizationIgnored(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+fun isBackgroundServiceEnabled(context: Context): Boolean {
+    val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
+    return prefs.getBoolean(KEY_BACKGROUND_SERVICE_OPT, false)
+}
+
+fun startBackgroundServiceIfEnabled(context: Context, force: Boolean = false): Boolean {
+    if (!force && !isBackgroundServiceEnabled(context)) return false
+    val intent = Intent(context, MainService::class.java).apply {
+        action = ACT_START_BACKGROUND_SERVICE
+    }
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+        true
+    } catch (e: Exception) {
+        Log.w("common", "Failed to start background service: ${e.message}")
+        false
+    }
 }

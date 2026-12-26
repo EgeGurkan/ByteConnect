@@ -23,25 +23,24 @@ class BootReceiver : BroadcastReceiver() {
             LanVpnService.startAtBoot(context)
             // check SharedPreferences config
             val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, FlutterActivity.MODE_PRIVATE)
-            if (!prefs.getBoolean(KEY_START_ON_BOOT_OPT, false)) {
-                Log.d(logTag, "KEY_START_ON_BOOT_OPT is false")
+            if (prefs.getBoolean(KEY_START_ON_BOOT_OPT, false) &&
+                XXPermissions.isGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, SYSTEM_ALERT_WINDOW)
+            ) {
+                val it = Intent(context, MainService::class.java).apply {
+                    action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE
+                    putExtra(EXT_INIT_FROM_BOOT, true)
+                }
+                Toast.makeText(context, "Byte Connect", Toast.LENGTH_LONG).show()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(it)
+                } else {
+                    context.startService(it)
+                }
                 return
             }
-            // check pre-permission
-            if (!XXPermissions.isGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, SYSTEM_ALERT_WINDOW)){
-                Log.d(logTag, "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS or SYSTEM_ALERT_WINDOW is not granted")
-                return
-            }
-
-            val it = Intent(context, MainService::class.java).apply {
-                action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE
-                putExtra(EXT_INIT_FROM_BOOT, true)
-            }
-            Toast.makeText(context, "Byte Connect", Toast.LENGTH_LONG).show()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(it)
-            } else {
-                context.startService(it)
+            // Lightweight background service only needs to be enabled (works best without battery restriction).
+            if (isBackgroundServiceEnabled(context)) {
+                startBackgroundServiceIfEnabled(context)
             }
         }
     }

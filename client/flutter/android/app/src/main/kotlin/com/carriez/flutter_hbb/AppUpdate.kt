@@ -89,6 +89,7 @@ object AppUpdate {
 class AppUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            startBackgroundServiceIfEnabled(context)
             if (!AppUpdate.wasStarted(context)) return
             AppUpdate.setStarted(context, false)
             File(context.cacheDir, "update").deleteRecursively()

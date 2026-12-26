@@ -26,6 +26,7 @@ object FFI {
     external fun setClipboardManager(clipboardManager: RdClipboardManager)
     external fun startServer(app_dir: String, home_dir: String, custom_client_config: String)
     external fun startService()
+    external fun onNetworkChanged()
     external fun lanInit(app_dir: String)
     external fun lanSettings(): String
     external fun onVideoFrameUpdate(buf: ByteBuffer)

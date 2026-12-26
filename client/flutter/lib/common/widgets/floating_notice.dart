@@ -7,6 +7,7 @@ import '../../common.dart';
 import '../../desktop/widgets/update_progress.dart';
 import '../../mobile/widgets/app_update.dart';
 import '../../models/state_model.dart';
+import '../../utils/ping.dart';
 import 'glass.dart';
 
 String _tr(String key, String fallback) {
@@ -41,6 +42,7 @@ class FloatingNoticeController {
   static const int maxVisible = 3;
 
   final items = <FloatingNotice>[].obs;
+  final pingSession = Rxn<PingSessionState>();
   final updateBusy = false.obs;
   final updateProgress = Rxn<double>();
   final updateDismissedUrl = ''.obs;
@@ -88,6 +90,17 @@ class FloatingNoticeController {
 
   void clear() {
     items.clear();
+    pingSession.value = null;
+  }
+
+  void setPingSession(PingSessionState? session) {
+    pingSession.value = session;
+  }
+
+  void dismissPingSession([int? id]) {
+    if (id == null || pingSession.value?.id == id) {
+      pingSession.value = null;
+    }
   }
 
   void resetUpdateDismissal() {
@@ -203,6 +216,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
 
     final stack = Obx(() {
       final notices = floatingNotices.items.toList(growable: false);
+      final ping = floatingNotices.pingSession.value;
       final updateUrl = stateGlobal.updateUrl.value;
       final androidProgress = isAndroid ? appUpdateProgress.value : null;
       final updating =
@@ -212,7 +226,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
           (updateUrl.isNotEmpty &&
               floatingNotices.updateDismissedUrl.value != updateUrl);
 
-      if (notices.isEmpty && !showUpdateCard) {
+      if (notices.isEmpty && ping == null && !showUpdateCard) {
         return const SizedBox.shrink();
       }
 
@@ -228,6 +242,23 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
                 notice: n,
                 radius: radius,
                 onDismiss: () => floatingNotices.dismiss(n.id),
+              ),
+            ),
+          if (ping != null)
+            Padding(
+              key: ValueKey('ping-${ping.id}'),
+              padding: const EdgeInsets.only(top: 8),
+              child: FloatingPingCard(
+                session: ping,
+                radius: radius,
+                onDismiss: () => floatingNotices.dismissPingSession(ping.id),
+                onRetry: () => pingDevice(
+                  id: ping.deviceId,
+                  node: ping.node,
+                  name: ping.title,
+                  ip: ping.subtitle == ping.deviceId ? '' : ping.subtitle,
+                  count: ping.total,
+                ),
               ),
             ),
           if (showUpdateCard)
@@ -688,6 +719,441 @@ class _FloatingNoticeCardState extends State<FloatingNoticeCard>
           onEnter: (_) => _onHoverEnter(),
           onExit: (_) => _onHoverExit(),
           child: card,
+        ),
+      ),
+    );
+  }
+}
+
+/// ByteNotes-style floating 5-ping result popup with per-packet ms chips, average latency,
+/// green/red online status badge, and hover-to-pause countdown once finished.
+class FloatingPingCard extends StatefulWidget {
+  final PingSessionState session;
+  final double radius;
+  final VoidCallback onDismiss;
+  final VoidCallback? onRetry;
+  final Duration autoCloseDuration;
+
+  const FloatingPingCard({
+    super.key,
+    required this.session,
+    required this.radius,
+    required this.onDismiss,
+    this.onRetry,
+    this.autoCloseDuration = const Duration(seconds: 12),
+  });
+
+  @override
+  State<FloatingPingCard> createState() => _FloatingPingCardState();
+}
+
+class _FloatingPingCardState extends State<FloatingPingCard>
+    with TickerProviderStateMixin {
+  late final AnimationController _enter;
+  late final AnimationController _countdown;
+  bool _hovered = false;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 180),
+    );
+    _countdown = AnimationController(
+      vsync: this,
+      duration: widget.autoCloseDuration,
+      value: 1.0,
+    );
+    _countdown.addStatusListener((status) {
+      if (status == AnimationStatus.dismissed &&
+          !widget.session.running &&
+          !_hovered &&
+          !_closing) {
+        _close();
+      }
+    });
+    _enter.forward();
+    if (!widget.session.running) {
+      _countdown.reverse(from: 1.0);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant FloatingPingCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session.running && !widget.session.running && !_closing) {
+      _countdown.value = 1.0;
+      if (!_hovered) {
+        _countdown.reverse(from: 1.0);
+      }
+    } else if (!oldWidget.session.running && widget.session.running) {
+      _countdown.stop();
+      _countdown.value = 1.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _countdown.dispose();
+    _enter.dispose();
+    super.dispose();
+  }
+
+  void _onHoverEnter() {
+    if (_closing) return;
+    _hovered = true;
+    _countdown.stop();
+    if (mounted) setState(() {});
+  }
+
+  void _onHoverExit() {
+    if (_closing) return;
+    _hovered = false;
+    if (!widget.session.running) {
+      if (_countdown.value < 0.2) {
+        _countdown.value = 0.22;
+      }
+      _countdown.reverse();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _close() async {
+    if (_closing) return;
+    _closing = true;
+    _countdown.stop();
+    if (mounted) {
+      await _enter.reverse();
+    }
+    widget.onDismiss();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final s = widget.session;
+    final isDone = !s.running;
+    final statusColor = s.online
+        ? Glass.online
+        : (isDone ? Glass.error : g.accent);
+    final surface = dark ? const Color(0xF51A202B) : const Color(0xFAFFFFFF);
+    final borderColor = statusColor.withOpacity(_hovered ? 0.72 : 0.45);
+    final shadowColor =
+        dark ? const Color(0x5A000000) : const Color(0x220D1B2A);
+    final innerRadius = concentricRadius(
+      outerRadius: widget.radius,
+      padding: 0,
+      outerBorder: 1,
+      ownRadius: widget.radius,
+    );
+    final chipRadius = concentricRadius(
+      outerRadius: widget.radius,
+      padding: 10,
+      outerBorder: 1,
+      ownRadius: 8,
+    );
+
+    final statusLabel = s.online
+        ? _tr('Online', 'Online')
+        : (isDone
+            ? _tr('Offline', 'Offline')
+            : '${s.attempts.length}/${s.total}');
+
+    final slide = Tween<Offset>(
+      begin: const Offset(0, 0.16),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(parent: _enter, curve: Curves.easeOutCubic));
+
+    final card = AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(widget.radius),
+        border: Border.all(color: borderColor, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: shadowColor,
+            blurRadius: 16,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(innerRadius),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 8, 9),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                s.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.2,
+                                  color: g.text,
+                                ),
+                              ),
+                              if (s.subtitle.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Text(
+                                    s.subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: g.textDim,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures()
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: statusColor.withOpacity(dark ? 0.2 : 0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (s.running && !s.online)
+                                SizedBox(
+                                  width: 8,
+                                  height: 8,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.6,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                        statusColor),
+                                  ),
+                                )
+                              else
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: statusColor,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              const SizedBox(width: 5),
+                              Text(
+                                statusLabel,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: statusColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isDone && widget.onRetry != null) ...[
+                          const SizedBox(width: 2),
+                          Tooltip(
+                            message: _tr('Retry', 'Retry'),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: widget.onRetry,
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(Icons.refresh_rounded,
+                                    size: 14, color: g.textDim),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 1),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: _close,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(Icons.close_rounded,
+                                size: 14, color: g.textDim),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        for (var i = 0; i < s.total; i++) ...[
+                          if (i > 0) const SizedBox(width: 4),
+                          Expanded(
+                            child: _pingChip(
+                              g: g,
+                              dark: dark,
+                              radius: chipRadius,
+                              attempt:
+                                  i < s.attempts.length ? s.attempts[i] : null,
+                              active: s.running && i == s.attempts.length,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 7),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            s.online
+                                ? '${_tr('Average', 'Average')}: ${s.formattedAvg}'
+                                : (s.running
+                                    ? '${_tr('Pinging...', 'Pinging...')} (${s.attempts.length}/${s.total})'
+                                    : _tr('No response', 'No response')),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: s.online
+                                  ? Glass.online
+                                  : (isDone ? Glass.error : g.textDim),
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (s.online) ...[
+                          Text(
+                            _tr(
+                              s.direct ? 'direct-connection' : 'through-relay',
+                              s.direct ? 'Direct' : 'Relayed',
+                            ),
+                            style: TextStyle(fontSize: 11, color: g.textDim),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Text(
+                          '${s.received}/${s.total}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: g.textDim,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              if (s.running)
+                SizedBox(
+                  height: 2.5,
+                  child: LinearProgressIndicator(
+                    value: s.attempts.isEmpty
+                        ? null
+                        : (s.attempts.length / s.total).clamp(0.0, 1.0),
+                    backgroundColor: g.control,
+                    valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+                  ),
+                )
+              else
+                AnimatedBuilder(
+                  animation: _countdown,
+                  builder: (_, __) => SizedBox(
+                    height: 2.5,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FractionallySizedBox(
+                        widthFactor: _countdown.value.clamp(0.0, 1.0),
+                        child: Container(color: statusColor.withOpacity(0.85)),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return FadeTransition(
+      opacity: _enter,
+      child: SlideTransition(
+        position: slide,
+        child: MouseRegion(
+          onEnter: (_) => _onHoverEnter(),
+          onExit: (_) => _onHoverExit(),
+          child: card,
+        ),
+      ),
+    );
+  }
+
+  Widget _pingChip({
+    required Glass g,
+    required bool dark,
+    required double radius,
+    required PingAttempt? attempt,
+    required bool active,
+  }) {
+    final Color bg;
+    final Color fg;
+    final String label;
+    if (attempt == null) {
+      bg = g.control;
+      fg = active ? g.accent : g.textDim.withOpacity(0.55);
+      label = active ? '···' : '–';
+    } else if (attempt.ok) {
+      bg = Glass.online.withOpacity(dark ? 0.18 : 0.13);
+      fg = Glass.online;
+      label = attempt.formattedMs;
+    } else {
+      bg = Glass.error.withOpacity(dark ? 0.18 : 0.13);
+      fg = Glass.error;
+      label = '×';
+    }
+    return Container(
+      height: 24,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: fg,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
     );

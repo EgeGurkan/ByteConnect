@@ -48,9 +48,11 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// How long the picture may wait for a direct way before it starts over the relay.
 const WAIT_FOR_DIRECT: Duration = Duration::from_millis(1200);
 const TICK: Duration = Duration::from_secs(3);
-/// A note is written again after this time, also if nothing changed.
-const NOTE_AGAIN: Duration = Duration::from_secs(600);
+/// A note is written again after this time, also if nothing changed (must stay below NOTE_TTL).
+const NOTE_AGAIN: Duration = Duration::from_secs(240);
 const NOTE_TTL: u32 = 300;
+/// A wall-clock jump this large means the device slept or exited Android Doze.
+const SLEEP_GAP: Duration = Duration::from_secs(15);
 /// In front of the public key in a note.
 const NOTE: &str = "bc2 ";
 const LOOK: Duration = Duration::from_secs(5);
@@ -207,6 +209,16 @@ pub struct Engine {
     punched: Mutex<HashSet<usize>>,
     /// The relay in use, and since when it is gone.
     relay: Mutex<(Option<RelayUrl>, Option<Instant>)>,
+    /// Whether the home relay was connected on the previous tend tick.
+    relay_up: AtomicBool,
+    /// Consecutive recovery cycles where internet answered but the existing endpoint stayed off-relay.
+    relay_lost_cycles: AtomicU64,
+    /// Prevents concurrent network-change storms when Android/Windows fires burst events.
+    network_busy: AtomicBool,
+    /// Last time we cleanly rebound the endpoint due to a wedged socket (rate-limited for battery).
+    last_rebind: Mutex<Option<Instant>>,
+    /// Wall clock of the previous tend tick to detect OS sleep / Android Doze wakeups.
+    last_wall: Mutex<std::time::SystemTime>,
     pub(crate) wrong: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
@@ -281,6 +293,11 @@ impl Engine {
             doors: Default::default(),
             punched: Default::default(),
             relay: Default::default(),
+            relay_up: AtomicBool::new(false),
+            relay_lost_cycles: AtomicU64::new(0),
+            network_busy: AtomicBool::new(false),
+            last_rebind: Mutex::new(None),
+            last_wall: Mutex::new(std::time::SystemTime::now()),
             wrong: Default::default(),
         });
         let weak = Arc::downgrade(&me);
@@ -394,8 +411,8 @@ impl Engine {
         all.iter().filter(|r| *r != "none").filter_map(|r| r.parse().ok()).collect()
     }
 
-    /// Finds out which relay is the nearest one from here.
-    async fn look_for_relay(&self, patience: Duration) {
+    /// Finds out which relay is the nearest one from here. Returns whether any relay answered.
+    async fn look_for_relay(&self, patience: Duration) -> bool {
         let (last, gone) = self.relay.lock().unwrap().clone();
         let mut all = self.relays();
         if gone.is_some() && all.len() > 1 {
@@ -403,6 +420,7 @@ impl Engine {
             all.retain(|r| Some(r) != last.as_ref());
         }
         let found = nearest::find(all, patience).await;
+        let answered = found.is_some();
         let mut r = self.relay.lock().unwrap();
         r.1 = None;
         // No answer at all means no internet, which says nothing about the relay.
@@ -412,23 +430,90 @@ impl Engine {
                 *n = found;
             }
         }
+        answered
     }
 
     fn has_relay(net: &Net) -> bool {
         net.ep.home_relay_status().get().iter().any(|r| r.is_connected())
     }
 
-    /// A relay that stays away is replaced by the next one.
-    async fn tend_relay(&self, net: &Net) {
+    /// A relay that stays away is replaced by the next one; when the relay comes back, reconnect at once.
+    async fn tend_relay(self: &Arc<Self>, net: &Net) {
+        if Self::has_relay(net) {
+            self.relay.lock().unwrap().1 = None;
+            self.relay_lost_cycles.store(0, SeqCst);
+            if !self.relay_up.swap(true, SeqCst) {
+                // Just recovered from an outage: republish our note and retry all friends/rooms immediately.
+                self.noted.lock().unwrap().1 = None;
+                self.looked.lock().unwrap().retain(|_, (f, _)| f.is_some());
+                self.hurry();
+            }
+            return;
+        }
+        self.relay_up.store(false, SeqCst);
         let gone = {
             let mut r = self.relay.lock().unwrap();
-            r.1 = if Self::has_relay(net) { None } else { Some(r.1.unwrap_or(Instant::now())) };
+            r.1 = Some(r.1.unwrap_or(Instant::now()));
             r.1.map_or(false, |t| t.elapsed() > RELAY_GONE) && !self.relays().is_empty()
         };
         if gone {
-            self.look_for_relay(Duration::from_secs(2)).await;
+            let internet_ok = self.look_for_relay(Duration::from_secs(2)).await;
             net.ep.network_change().await;
+            if internet_ok {
+                let cycles = self.relay_lost_cycles.fetch_add(1, SeqCst) + 1;
+                // Internet is back, yet the existing socket did not recover across two cycles:
+                // cleanly rebind ONLY when no active session/tunnel is running and respecting a 90s cooldown.
+                let no_active_sessions = self.loads.lock().unwrap().is_empty();
+                let cooldown_ok = self
+                    .last_rebind
+                    .lock()
+                    .unwrap()
+                    .map_or(true, |t| t.elapsed() >= Duration::from_secs(90));
+                if cycles >= 2 && no_active_sessions && cooldown_ok {
+                    self.relay_lost_cycles.store(0, SeqCst);
+                    *self.last_rebind.lock().unwrap() = Some(Instant::now());
+                    self.open_net().await.ok();
+                }
+            } else {
+                self.relay_lost_cycles.store(0, SeqCst);
+            }
         }
+    }
+
+    /// Refreshes sockets, relay choice, lookup cache, note publication, and reconnect timers
+    /// after an OS network transition, sleep/wake, or Android Doze exit.
+    async fn on_network_changed(self: &Arc<Self>) {
+        if self.network_busy.swap(true, SeqCst) {
+            self.hurry();
+            return;
+        }
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, SeqCst);
+            }
+        }
+        let _guard = Reset(&self.network_busy);
+
+        self.looked.lock().unwrap().retain(|_, (f, _)| f.is_some());
+        self.noted.lock().unwrap().1 = None;
+        if let Some(n) = self.net() {
+            n.ep.network_change().await;
+            let internet_ok = self.look_for_relay(Duration::from_millis(900)).await;
+            if internet_ok && !Self::has_relay(&n) {
+                sleep(Duration::from_millis(350)).await;
+                if !Self::has_relay(&n) {
+                    n.ep.network_change().await;
+                }
+            }
+        }
+        // Running sessions need a new direct way from here.
+        self.punched.lock().unwrap().clear();
+        let loaded: Vec<Connection> = self.loads.lock().unwrap().values().map(|l| l.0.clone()).collect();
+        for c in loaded {
+            tokio::spawn(self.clone().punch(c));
+        }
+        self.hurry();
     }
 
     async fn close_net(&self) {
@@ -1159,12 +1244,28 @@ impl Engine {
 
     /// Runs every few seconds and after every change.
     async fn tend(self: &Arc<Self>) {
-        let Some(net) = self.net() else {
+        let wall_jump = {
+            let now = std::time::SystemTime::now();
+            let mut last = self.last_wall.lock().unwrap();
+            let delta = now.duration_since(*last).unwrap_or(Duration::ZERO);
+            *last = now;
+            delta >= SLEEP_GAP
+        };
+        if self.net().is_none() {
             self.open_net().await.ok();
+            return;
+        }
+        if wall_jump {
+            self.on_network_changed().await;
+        }
+        let Some(net) = self.net() else {
             return;
         };
         self.save();
         self.tend_relay(&net).await;
+        let Some(net) = self.net() else {
+            return;
+        };
         self.tend_note(&net);
         self.slots.lock().unwrap().retain(|_, s| Arc::strong_count(s) > 1 || s.live().is_some());
         self.tidy();
@@ -1687,6 +1788,260 @@ impl Engine {
         json!({ "ok": ok })
     }
 
+    /// Actively pings one target once, evicting zombie sockets and re-dialing if needed.
+    /// Returns `(ok, elapsed_ms, is_direct)`.
+    async fn ping_once(self: &Arc<Self>, id: &str, node: &str, dial_limit: Duration) -> (bool, Option<u32>, bool) {
+        let id_clean = id.trim();
+        let canon = canonical(id_clean);
+        let node_clean = node.trim();
+        let my_canon = canonical(&self.settings().id);
+        if (!canon.is_empty() && canon == my_canon) || (!node_clean.is_empty() && node_clean == self.node()) {
+            return (true, Some(0), true);
+        }
+        // Prevent the background `op: "online"` poller from launching a duplicate dial mid-ping.
+        if !id_clean.is_empty() {
+            let mut asked = self.asked_for.lock().unwrap();
+            if asked.len() > 500 {
+                asked.clear();
+            }
+            asked.insert(id_clean.to_owned(), Instant::now());
+        }
+        let explicit_node: Option<EndpointId> = node_clean.parse().ok();
+        let book_node: Option<EndpointId> = if canon.is_empty() {
+            None
+        } else {
+            self.book.lock().unwrap().device(&canon).and_then(|d| d.node.parse().ok())
+        };
+        let expected = explicit_node.or(book_node);
+        let payload = if id_clean.is_empty() {
+            json!({})
+        } else {
+            json!({ "to": id_clean })
+        };
+
+        let existing = expected
+            .and_then(|n| self.live(n))
+            .or_else(|| (!canon.is_empty()).then(|| self.live_device(&canon)).flatten());
+        if let Some(c) = existing {
+            let started = Instant::now();
+            match timeout(Duration::from_millis(2500), self.ask(&c, "hi", payload.clone())).await {
+                Ok(Ok((_, _, reply))) if reply["ok"] == true => {
+                    let ms = started.elapsed().as_millis() as u32;
+                    let (direct, _) = wire::way(&c);
+                    if !canon.is_empty() {
+                        self.dialed.lock().unwrap().insert(canon.clone(), c.remote_id());
+                    }
+                    return (true, Some(ms), direct);
+                }
+                Ok(Ok((_, _, reply))) if reply["e"] == "moved" => {
+                    if !canon.is_empty() {
+                        self.looked.lock().unwrap().remove(&canon);
+                    }
+                }
+                _ => {
+                    // Zombie or broken connection: evict so the next dial starts fresh,
+                    // without tearing down an active remote session or LAN tunnel.
+                    if self.loads.lock().unwrap().contains_key(&c.stable_id()) {
+                        self.slot(c.remote_id())
+                            .conns
+                            .lock()
+                            .unwrap()
+                            .retain(|o| o.stable_id() != c.stable_id());
+                    } else {
+                        c.close(2u32.into(), b"no answer");
+                    }
+                    self.changed();
+                }
+            }
+        }
+
+        if !canon.is_empty() {
+            let mut looked = self.looked.lock().unwrap();
+            if looked.get(&canon).map_or(false, |(f, _)| f.is_none()) {
+                looked.remove(&canon);
+            }
+        }
+        let deadline = Instant::now() + dial_limit;
+        let hints = expected.map(|n| self.peer_hints(&n)).unwrap_or_default();
+        let conn = if !id_clean.is_empty() {
+            match timeout(dial_limit, self.link(id_clean, &hints)).await {
+                Ok(Ok(c)) => Some(c),
+                _ => {
+                    // Only fall back to explicit_node when it differs from what book already tried,
+                    // and never exceed the shared single-attempt deadline.
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    match explicit_node.filter(|n| Some(*n) != book_node && !remaining.is_zero()) {
+                        Some(n) => timeout(remaining, self.reach(n, &hints)).await.ok().and_then(Result::ok),
+                        None => None,
+                    }
+                }
+            }
+        } else if let Some(n) = expected {
+            timeout(dial_limit, self.reach(n, &hints)).await.ok().and_then(Result::ok)
+        } else {
+            None
+        };
+        let Some(c) = conn else {
+            return (false, None, false);
+        };
+        let started = Instant::now();
+        match timeout(Duration::from_millis(2500), self.ask(&c, "hi", payload)).await {
+            Ok(Ok((_, _, reply))) if reply["ok"] == true => {
+                let ms = started.elapsed().as_millis() as u32;
+                let (direct, _) = wire::way(&c);
+                if !canon.is_empty() {
+                    self.dialed.lock().unwrap().insert(canon, c.remote_id());
+                }
+                self.changed();
+                (true, Some(ms), direct)
+            }
+            _ => {
+                if !self.loads.lock().unwrap().contains_key(&c.stable_id()) {
+                    c.close(2u32.into(), b"no answer");
+                }
+                self.changed();
+                (false, None, false)
+            }
+        }
+    }
+
+    async fn ping(self: &Arc<Self>, v: &Value) -> Value {
+        let id = v["id"].as_str().unwrap_or_default().trim().to_owned();
+        let node = v["node"].as_str().unwrap_or_default().trim().to_owned();
+        if id.is_empty() && node.is_empty() {
+            return json!({ "error": "Failed" });
+        }
+        let count = v["count"].as_u64().unwrap_or(5).clamp(1, 10) as usize;
+        let interval_ms = v["interval_ms"].as_u64().unwrap_or(200).clamp(0, 1000);
+        let dial_limit = Duration::from_millis(v["timeout_ms"].as_u64().unwrap_or(3500).clamp(600, 9000));
+
+        let mut attempts = Vec::with_capacity(count);
+        let mut rtts = Vec::new();
+        let mut direct = false;
+        for i in 0..count {
+            let (ok, ms, is_direct) = self.ping_once(&id, &node, dial_limit).await;
+            if ok {
+                if let Some(m) = ms {
+                    rtts.push(m);
+                }
+                direct = is_direct;
+            }
+            attempts.push(json!({ "ok": ok, "ms": ms, "direct": is_direct }));
+            if i + 1 < count && interval_ms > 0 {
+                sleep(Duration::from_millis(interval_ms)).await;
+            }
+        }
+        let received = rtts.len();
+        let avg_ms = if received > 0 {
+            Some((rtts.iter().map(|&m| m as u64).sum::<u64>() as f64 / received as f64).round() as u32)
+        } else {
+            None
+        };
+        let min_ms = rtts.iter().copied().min();
+        let max_ms = rtts.iter().copied().max();
+        json!({
+            "ok": true,
+            "online": received > 0,
+            "direct": direct,
+            "received": received,
+            "total": count,
+            "avg_ms": avg_ms,
+            "min_ms": min_ms,
+            "max_ms": max_ms,
+            "attempts": attempts,
+        })
+    }
+
+    /// Manually verifies online/offline state of multiple devices by sending up to [count] pings
+    /// with bounded concurrency, without contending against `tend()` or `op: "online"` dials.
+    async fn probe(self: &Arc<Self>, v: &Value) -> Value {
+        let count = v["count"].as_u64().unwrap_or(5).clamp(1, 5) as usize;
+        let mut targets: Vec<(String, String)> = Vec::new();
+        if let Some(arr) = v["targets"].as_array() {
+            for item in arr {
+                let id = item["id"].as_str().unwrap_or_default().trim().to_owned();
+                let node = item["node"].as_str().unwrap_or_default().trim().to_owned();
+                if !id.is_empty() || !node.is_empty() {
+                    targets.push((id, node));
+                }
+            }
+        }
+        if let Some(ids) = v["ids"].as_array() {
+            for item in ids {
+                if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !targets.iter().any(|(eid, _)| canonical(eid) == canonical(id)) {
+                        targets.push((id.to_owned(), String::new()));
+                    }
+                }
+            }
+        }
+        self.looked.lock().unwrap().retain(|_, (f, _)| f.is_some());
+        // Defer background `tend()` dials for probed targets so they don't hold `slot.dial` locks.
+        {
+            let mut touch = self.touch.lock().unwrap();
+            let defer_until = Instant::now() + Duration::from_secs(12);
+            for (id, _) in &targets {
+                let c = canonical(id);
+                if !c.is_empty() {
+                    let t = touch.entry(c).or_default();
+                    if t.next.map_or(true, |n| n < defer_until) {
+                        t.next = Some(defer_until);
+                    }
+                }
+            }
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(8));
+        let mut set = tokio::task::JoinSet::new();
+        for (id, node) in targets.into_iter().take(32) {
+            let me = self.clone();
+            let sem = sem.clone();
+            set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (id, node, false);
+                };
+                let mut ok_count = 0usize;
+                for i in 0..count {
+                    let dial_limit = Duration::from_millis(if i == 0 { 1600 } else { 900 });
+                    let (ok, _, _) = me.ping_once(&id, &node, dial_limit).await;
+                    if ok {
+                        ok_count += 1;
+                    }
+                    if i + 1 < count {
+                        sleep(Duration::from_millis(80)).await;
+                    }
+                }
+                let is_on = ok_count > 0;
+                let canon = canonical(&id);
+                if !canon.is_empty() {
+                    let mut touch = me.touch.lock().unwrap();
+                    let t = touch.entry(canon).or_default();
+                    if is_on {
+                        t.fails = 0;
+                        t.next = Some(Instant::now() + Duration::from_secs(2));
+                    } else {
+                        t.fails = t.fails.max(1);
+                        t.next = Some(Instant::now() + Duration::from_secs(15));
+                    }
+                }
+                (id, node, is_on)
+            });
+        }
+        let mut online = Vec::new();
+        let mut offline = Vec::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok((id, node, is_on)) = res {
+                let key = if !id.is_empty() { id } else { node };
+                if is_on {
+                    online.push(key);
+                } else {
+                    offline.push(key);
+                }
+            }
+        }
+        self.changed();
+        json!({ "ok": true, "online": online, "offline": offline })
+    }
+
     /// What the app asks for.
     pub async fn call(self: &Arc<Self>, v: Value) -> Value {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
@@ -1695,22 +2050,14 @@ impl Engine {
             "status" => self.status(),
             "entry" => json!({ "ok": true, "port": self.entry.0, "k": self.entry.1 }),
             "online" => self.online(list("ids")),
+            "ping" => self.ping(&v).await,
+            "probe" => self.probe(&v).await,
             "hurry" => {
                 self.hurry();
                 json!({ "ok": true })
             }
             "network" => {
-                if let Some(n) = self.net() {
-                    n.ep.network_change().await;
-                    self.look_for_relay(Duration::from_millis(700)).await;
-                }
-                // Running sessions need a new direct way from here.
-                self.punched.lock().unwrap().clear();
-                let loaded: Vec<Connection> = self.loads.lock().unwrap().values().map(|l| l.0.clone()).collect();
-                for c in loaded {
-                    tokio::spawn(self.clone().punch(c));
-                }
-                self.hurry();
+                self.on_network_changed().await;
                 json!({ "ok": true })
             }
             // Found on the home network. That says where the device is, and nothing else happens.

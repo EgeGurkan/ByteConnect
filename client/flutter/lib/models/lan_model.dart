@@ -14,7 +14,9 @@ class LanMember {
   final int id;
   final String name;
   final String device;
+  final String node;
   final String ip;
+  final int joined;
   final bool me;
 
   /// Answers the room. The network itself knows better while it runs.
@@ -26,7 +28,9 @@ class LanMember {
       : id = j['id'] ?? 0,
         name = j['name'] ?? '',
         device = j['device'] ?? '',
+        node = j['node'] ?? '',
         ip = j['ip'] ?? '',
+        joined = j['joined'] is num ? (j['joined'] as num).toInt() : 0,
         me = j['me'] == true,
         seen = j['online'] == true,
         direct = j['direct'] == true;
@@ -277,10 +281,40 @@ List<int> _roomSortKey(String text) {
   return out;
 }
 
+class LanMemberOrder {
+  final LanRoomSort mode;
+  final bool asc;
+  final List<int> order;
+
+  const LanMemberOrder({
+    this.mode = LanRoomSort.joined,
+    this.asc = true,
+    this.order = const [],
+  });
+
+  factory LanMemberOrder.fromJson(Map<String, dynamic> j) => LanMemberOrder(
+        mode: LanRoomSort.fromName(j['mode']?.toString()),
+        asc: j['asc'] is bool ? j['asc'] as bool : true,
+        order: j['order'] is List
+            ? (j['order'] as List)
+                .whereType<num>()
+                .map((e) => e.toInt())
+                .toList()
+            : const [],
+      );
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode.name,
+        'asc': asc,
+        'order': order,
+      };
+}
+
 class LanModel {
   static const invitation = 'byteconnect-oda:';
   static const _optionChatRead = 'room-chats-seen';
   static const _optionRoomOrder = 'lan-room-order';
+  static const _optionMemberOrder = 'lan-member-order';
   static const _option = 'enable-lan-bridge';
 
   /// On Android the user has to allow the virtual network once, so it starts switched off.
@@ -292,6 +326,9 @@ class LanModel {
   final sortMode = LanRoomSort.joined.obs;
   final sortAscending = true.obs;
   final customOrder = <String>[].obs;
+
+  /// Per-room member ordering preference (self is always pinned on top).
+  final memberOrders = <String, LanMemberOrder>{}.obs;
   bool _orderLoaded = false;
 
   /// The network as a whole. Each room has its own switch besides.
@@ -389,14 +426,33 @@ class LanModel {
     _orderLoaded = true;
     try {
       final raw = bind.mainGetLocalOption(key: _optionRoomOrder);
-      if (raw.isEmpty) return;
-      final data = jsonDecode(raw);
-      if (data is! Map) return;
-      sortMode.value = LanRoomSort.fromName(data['mode']?.toString());
-      if (data['asc'] is bool) sortAscending.value = data['asc'] as bool;
-      if (data['order'] is List) {
-        customOrder.assignAll(
-            (data['order'] as List).map((e) => e.toString()).where((e) => e.isNotEmpty));
+      if (raw.isNotEmpty) {
+        final data = jsonDecode(raw);
+        if (data is Map) {
+          sortMode.value = LanRoomSort.fromName(data['mode']?.toString());
+          if (data['asc'] is bool) sortAscending.value = data['asc'] as bool;
+          if (data['order'] is List) {
+            customOrder.assignAll((data['order'] as List)
+                .map((e) => e.toString())
+                .where((e) => e.isNotEmpty));
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      final rawMembers = bind.mainGetLocalOption(key: _optionMemberOrder);
+      if (rawMembers.isNotEmpty) {
+        final data = jsonDecode(rawMembers);
+        if (data is Map) {
+          final loaded = <String, LanMemberOrder>{};
+          data.forEach((key, value) {
+            if (value is Map) {
+              loaded[key.toString()] =
+                  LanMemberOrder.fromJson(Map<String, dynamic>.from(value));
+            }
+          });
+          memberOrders.assignAll(loaded);
+        }
       }
     } catch (_) {}
   }
@@ -411,6 +467,131 @@ class LanModel {
             'order': customOrder.toList(),
           }));
     } catch (_) {}
+  }
+
+  void _saveMemberOrders() {
+    try {
+      final encoded = {
+        for (final entry in memberOrders.entries)
+          entry.key: entry.value.toJson(),
+      };
+      bind.mainSetLocalOption(
+          key: _optionMemberOrder, value: jsonEncode(encoded));
+    } catch (_) {}
+  }
+
+  LanMemberOrder memberOrderOf(String rid) {
+    ensureOrderLoaded();
+    return memberOrders[rid] ?? const LanMemberOrder();
+  }
+
+  /// Returns members of [room] with this device (`m.me`) ALWAYS pinned on top,
+  /// and all other members ordered by the room's sort mode.
+  List<LanMember> orderedMembers(LanRoom room) {
+    ensureOrderLoaded();
+    final self = <LanMember>[];
+    final others = <LanMember>[];
+    for (final m in room.members) {
+      if (m.me) {
+        self.add(m);
+      } else {
+        others.add(m);
+      }
+    }
+    if (others.length <= 1) {
+      return [...self, ...others];
+    }
+    final pref = memberOrders[room.rid] ?? const LanMemberOrder();
+    final indexById = <int, int>{
+      for (var i = 0; i < others.length; i++) others[i].id: i,
+    };
+
+    int byJoinTime(LanMember a, LanMember b) {
+      if (a.joined > 0 && b.joined > 0 && a.joined != b.joined) {
+        return a.joined.compareTo(b.joined);
+      }
+      return (indexById[a.id] ?? 0).compareTo(indexById[b.id] ?? 0);
+    }
+
+    switch (pref.mode) {
+      case LanRoomSort.joined:
+        others.sort((a, b) => pref.asc ? byJoinTime(a, b) : byJoinTime(b, a));
+        break;
+      case LanRoomSort.alphabetical:
+        others.sort((a, b) {
+          final cmp = compareRoomNames(a.name, b.name);
+          final res = cmp != 0 ? cmp : a.id.compareTo(b.id);
+          return pref.asc ? res : -res;
+        });
+        break;
+      case LanRoomSort.custom:
+        final rank = <int, int>{
+          for (var i = 0; i < pref.order.length; i++) pref.order[i]: i,
+        };
+        others.sort((a, b) {
+          final ra = rank[a.id];
+          final rb = rank[b.id];
+          if (ra != null && rb != null) return ra.compareTo(rb);
+          if (ra != null) return -1;
+          if (rb != null) return 1;
+          return byJoinTime(a, b);
+        });
+        break;
+    }
+    return [...self, ...others];
+  }
+
+  /// Switches a room's member sort mode, or toggles ascending/descending when re-selecting.
+  void selectMemberSort(String rid, LanRoomSort mode, [LanRoom? room]) {
+    ensureOrderLoaded();
+    final current = memberOrders[rid] ?? const LanMemberOrder();
+    LanMemberOrder next;
+    if (mode == LanRoomSort.custom) {
+      var order = current.order;
+      if (order.isEmpty) {
+        final targetRoom = room ?? status.value.room(rid);
+        if (targetRoom != null) {
+          order = orderedMembers(targetRoom)
+              .where((m) => !m.me)
+              .map((m) => m.id)
+              .toList();
+        }
+      }
+      next = LanMemberOrder(
+          mode: LanRoomSort.custom, asc: current.asc, order: order);
+    } else if (current.mode == mode) {
+      next = LanMemberOrder(
+          mode: mode, asc: !current.asc, order: current.order);
+    } else {
+      next = LanMemberOrder(mode: mode, asc: true, order: current.order);
+    }
+    memberOrders[rid] = next;
+    _saveMemberOrders();
+  }
+
+  /// Applies a manual drag-and-drop reorder over non-self members of a room and switches to custom mode.
+  void reorderMembers(
+      String rid, int oldIndex, int newIndex, List<LanMember> others) {
+    ensureOrderLoaded();
+    final list = List<LanMember>.of(others.where((m) => !m.me));
+    if (list.length <= 1) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex < 0 ||
+        oldIndex >= list.length ||
+        newIndex < 0 ||
+        newIndex >= list.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final moved = list.removeAt(oldIndex);
+    list.insert(newIndex, moved);
+    final current = memberOrders[rid] ?? const LanMemberOrder();
+    memberOrders[rid] = LanMemberOrder(
+      mode: LanRoomSort.custom,
+      asc: current.asc,
+      order: list.map((m) => m.id).toList(),
+    );
+    _saveMemberOrders();
   }
 
   /// Returns [rooms] sorted according to the active sort mode and direction.

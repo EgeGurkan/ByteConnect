@@ -21,5 +21,6 @@ class MainApplication : Application() {
         // would replace what the user had chosen. It is the folder that Flutter names later.
         FFI.setAppDir(getDir("flutter", MODE_PRIVATE).path)
         FFI.onAppStart(applicationContext)
+        NetworkMonitor.register(applicationContext)
     }
 }

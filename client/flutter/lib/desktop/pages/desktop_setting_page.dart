@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/check_update_button.dart';
+import 'package:flutter_hbb/common/widgets/legal_notice.dart';
 import 'package:flutter_hbb/common/widgets/device_name.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/common.dart';
@@ -565,6 +566,14 @@ class _GeneralState extends State<_General> {
             Text('${translate('Version')} $version'),
             const SizedBox(width: 16),
             const Expanded(child: CheckUpdateButton()),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              onPressed: () => showLegalNoticeDialog(context),
+              icon: const Icon(Icons.gavel_rounded, size: 15),
+              label: Text(translate('Updates') == 'Güncellemeler'
+                  ? 'Lisans ve Açık Kaynak'
+                  : 'License & Open Source'),
+            ),
           ]),
         ),
       ]);

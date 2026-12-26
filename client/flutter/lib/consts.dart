@@ -497,6 +497,9 @@ class AndroidChannel {
   static final kStartAction = "start_action";
   static final kGetStartOnBootOpt = "get_start_on_boot_opt";
   static final kSetStartOnBootOpt = "set_start_on_boot_opt";
+  static final kGetBackgroundServiceOpt = "get_background_service_opt";
+  static final kSetBackgroundServiceOpt = "set_background_service_opt";
+  static final kIsBatteryOptimizationIgnored = "is_battery_optimization_ignored";
   static final kSyncAppDirConfigPath = "sync_app_dir";
   static final kPickImportFiles = "pick_import_files";
   static final kImportFile = "import_file";

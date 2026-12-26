@@ -3219,7 +3219,16 @@ pub mod server_side {
                 crate::read_custom_client(&custom_client_config);
             }
         }
-        std::thread::spawn(move || start_server(true));
+        static SERVER_STARTED: std::sync::Once = std::sync::Once::new();
+        SERVER_STARTED.call_once(|| {
+            std::thread::spawn(move || start_server(true));
+        });
+    }
+
+    /// Called by Android's ConnectivityManager / Doze monitor whenever connectivity returns.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_onNetworkChanged(_env: JNIEnv, _class: JClass) {
+        crate::link::notify_network_change();
     }
 
     /// For `LanVpnService`, which Android may start again without the rest of the app.

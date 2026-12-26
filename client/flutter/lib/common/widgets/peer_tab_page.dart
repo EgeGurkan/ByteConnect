@@ -30,6 +30,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import '../../models/platform_model.dart';
+import '../../utils/ping.dart';
 
 class PeerTabPage extends StatefulWidget {
   const PeerTabPage({Key? key}) : super(key: key);
@@ -53,9 +54,12 @@ class _PeerTabPageState extends State<PeerTabPage>
     _TabEntry(RecentPeersView(
       menuPadding: _menuPadding(),
     )),
-    _TabEntry(FavoritePeersView(
-      menuPadding: _menuPadding(),
-    )),
+    _TabEntry(
+        FavoritePeersView(
+          menuPadding: _menuPadding(),
+        ), ({dynamic hint}) {
+      if (hint == null) _refreshFavorites();
+    }),
     _TabEntry(
         DiscoveredPeersView(
           menuPadding: _menuPadding(),
@@ -75,9 +79,14 @@ class _PeerTabPageState extends State<PeerTabPage>
       MyGroup(
         menuPadding: _menuPadding(),
       ),
-      ({dynamic hint}) => gFFI.groupModel.pull(),
+      ({dynamic hint}) =>
+          hint == null ? _refreshGroup() : gFFI.groupModel.pull(),
     ),
-    _TabEntry(const LanBridgeView(), ({dynamic hint}) => lanModel.refresh()),
+    _TabEntry(
+      const LanBridgeView(),
+      ({dynamic hint}) =>
+          hint == null ? _refreshBridge() : lanModel.refresh(),
+    ),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -660,10 +669,16 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   List<Widget> _landscapeRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
-    if (model.currentTab == PeerTabIndex.bridge.index) return [];
+    if (model.currentTab == PeerTabIndex.bridge.index) {
+      return [
+        _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
+      ];
+    }
     return [
       const PeerSearchBar().marginOnly(right: 2),
       if (_canAdd(model)) _createAddDevice(model),
+      _createRefresh(index: PeerTabIndex.fav, loading: _favRefreshing),
+      _createRefresh(index: PeerTabIndex.group, loading: _groupRefreshing),
       _createRefresh(
           index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
       _createRefresh(index: PeerTabIndex.lan, loading: _searching),
@@ -689,7 +704,11 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   List<Widget> _portraitRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
-    if (model.currentTab == PeerTabIndex.bridge.index) return [];
+    if (model.currentTab == PeerTabIndex.bridge.index) {
+      return [
+        _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
+      ];
+    }
     final screenWidth = MediaQuery.of(context).size.width;
     final leftIconSize = Theme.of(context).iconTheme.size ?? 24;
     final leftActionsSize =
@@ -736,6 +755,10 @@ class _PeerTabPageState extends State<PeerTabPage>
     List<Widget> actions = [
       const PeerSearchBar(),
       if (_canAdd(model)) _createAddDevice(model),
+      if (model.currentTab == PeerTabIndex.fav.index)
+        _createRefresh(index: PeerTabIndex.fav, loading: _favRefreshing),
+      if (model.currentTab == PeerTabIndex.group.index)
+        _createRefresh(index: PeerTabIndex.group, loading: _groupRefreshing),
       if (model.currentTab == PeerTabIndex.ab.index)
         _createRefresh(
             index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
@@ -1036,6 +1059,9 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
 }
 
 final _searching = false.obs;
+final _favRefreshing = false.obs;
+final _groupRefreshing = false.obs;
+final _bridgeRefreshing = false.obs;
 
 /// Looks for the devices on this network now. The answers show up as they come, most of them at once.
 Future<void> _searchNearby() async {
@@ -1046,6 +1072,54 @@ Future<void> _searchNearby() async {
     await Future.delayed(const Duration(milliseconds: 1500));
   } finally {
     _searching.value = false;
+  }
+}
+
+/// Manually checks online/offline status of favorite devices using 5 pings each.
+Future<void> _refreshFavorites() async {
+  if (_favRefreshing.value) return;
+  _favRefreshing.value = true;
+  try {
+    final ids = gFFI.favoritePeersModel.peers.map((p) => p.id).toList();
+    await probeDevices5x(ids: ids);
+  } finally {
+    _favRefreshing.value = false;
+  }
+}
+
+/// Manually checks online/offline status of My Devices using 5 pings each.
+Future<void> _refreshGroup() async {
+  if (_groupRefreshing.value) return;
+  _groupRefreshing.value = true;
+  try {
+    final ids = gFFI.groupModel.peers.map((p) => p.id).toList();
+    await probeDevices5x(ids: ids);
+  } finally {
+    _groupRefreshing.value = false;
+  }
+}
+
+/// Manually checks online/offline status of all LAN Bridge room members using 5 pings each.
+Future<void> _refreshBridge() async {
+  if (_bridgeRefreshing.value) return;
+  _bridgeRefreshing.value = true;
+  try {
+    final targets = <Map<String, String>>[];
+    final seen = <String>{};
+    for (final room in lanModel.status.value.rooms) {
+      for (final m in room.members) {
+        if (m.me) continue;
+        final key = m.node.isNotEmpty ? m.node : m.device.toLowerCase();
+        if (key.isEmpty || !seen.add(key)) continue;
+        targets.add({
+          if (m.device.isNotEmpty) 'id': m.device,
+          if (m.node.isNotEmpty) 'node': m.node,
+        });
+      }
+    }
+    await probeDevices5x(targets: targets);
+  } finally {
+    _bridgeRefreshing.value = false;
   }
 }
 

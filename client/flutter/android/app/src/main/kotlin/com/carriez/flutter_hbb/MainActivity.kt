@@ -297,6 +297,7 @@ class MainActivity : FlutterActivity() {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)
         }
+        startBackgroundServiceIfEnabled(this)
     }
 
     override fun onDestroy() {
@@ -508,6 +509,31 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.success(false)
                     }
+                }
+                GET_BACKGROUND_SERVICE_OPT -> {
+                    result.success(isBackgroundServiceEnabled(this))
+                }
+                SET_BACKGROUND_SERVICE_OPT -> {
+                    val enabled = call.arguments as? Boolean
+                    if (enabled != null) {
+                        val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
+                        prefs.edit().putBoolean(KEY_BACKGROUND_SERVICE_OPT, enabled).apply()
+                        if (enabled) {
+                            startBackgroundServiceIfEnabled(this, force = true)
+                        } else if (MainService.isRunning) {
+                            runCatching {
+                                startService(Intent(this, MainService::class.java).apply {
+                                    action = ACT_STOP_BACKGROUND_SERVICE
+                                })
+                            }
+                        }
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                IS_BATTERY_OPTIMIZATION_IGNORED -> {
+                    result.success(isBatteryOptimizationIgnored(this))
                 }
                 SYNC_APP_DIR_CONFIG_PATH -> {
                     if (call.arguments is String) {

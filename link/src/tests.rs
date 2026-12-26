@@ -1264,3 +1264,90 @@ async fn cellular_phone_wakes_sleeping_pc_via_same_lan_tablet_or_room_member() {
     tablet.stop().await;
     office.stop().await;
 }
+
+#[tokio::test]
+async fn ping_and_probe_verify_live_and_offline_peers_and_room_members_expose_joined() {
+    let a = dev(settings("ping-a")).await;
+    let b = dev(settings("ping-b")).await;
+    meet(&a, &b).await;
+
+    // 5-ping against a live peer succeeds with 5 attempts and valid average latency.
+    let res = a
+        .call(json!({ "op": "ping", "id": "ping-b", "count": 5, "interval_ms": 10 }))
+        .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["online"], true, "{res}");
+    assert_eq!(res["received"], 5, "{res}");
+    assert_eq!(res["total"], 5, "{res}");
+    assert_eq!(res["attempts"].as_array().unwrap().len(), 5);
+    assert!(res["avg_ms"].is_u64(), "expected avg_ms: {res}");
+
+    // Create a room and join B, then verify room_state exposes `joined` and `node` for every member.
+    let created = a
+        .call(json!({ "op": "room", "do": "create", "room": "TestOda", "password": "secret-password" }))
+        .await;
+    assert_eq!(created["ok"], true, "{created}");
+    let joined = b
+        .call(json!({ "op": "room", "do": "join", "room": "TestOda", "password": "secret-password" }))
+        .await;
+    assert_eq!(joined["ok"], true, "{joined}");
+    let state = a.call(json!({ "op": "room", "do": "status" })).await;
+    let members = state["rooms"][0]["members"].as_array().unwrap();
+    assert!(members.len() >= 2, "{state}");
+    for m in members {
+        assert!(m["joined"].as_u64().unwrap_or(0) > 0, "member missing joined: {m}");
+        assert!(!m["node"].as_str().unwrap_or_default().is_empty(), "member missing node: {m}");
+    }
+
+    // Batch 5-ping probe returns live device online and unknown device offline.
+    let probe = a
+        .call(json!({ "op": "probe", "ids": ["ping-b", "nonexistent-peer"], "count": 2 }))
+        .await;
+    assert_eq!(probe["ok"], true, "{probe}");
+    let online: Vec<&str> = probe["online"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    let offline: Vec<&str> = probe["offline"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert!(online.contains(&"ping-b"), "{probe}");
+    assert!(offline.contains(&"nonexistent-peer"), "{probe}");
+
+    // Stop B -> ping now reports offline with 0 received.
+    b.stop().await;
+    let off = a
+        .call(json!({ "op": "ping", "id": "ping-b", "count": 2, "interval_ms": 0, "timeout_ms": 600 }))
+        .await;
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(off["online"], false, "{off}");
+    assert_eq!(off["received"], 0, "{off}");
+    assert!(off["avg_ms"].is_null(), "{off}");
+
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn probe_5x_and_burst_network_changes_finish_fast_without_contention() {
+    let a = dev(settings("stress-a")).await;
+    let b = dev(settings("stress-b")).await;
+    meet(&a, &b).await;
+
+    // Concurrent burst of network events + online poll + 5x probe must not deadlock, drop B, or exceed IPC budget.
+    let started = Instant::now();
+    let (n1, n2, on, pr) = tokio::join!(
+        a.call(json!({ "op": "network" })),
+        a.call(json!({ "op": "network" })),
+        a.call(json!({ "op": "online", "ids": ["stress-b", "ghost-1", "ghost-2"] })),
+        a.call(json!({ "op": "probe", "ids": ["stress-b", "ghost-1", "ghost-2"], "count": 5 })),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(n1["ok"], true, "{n1}");
+    assert_eq!(n2["ok"], true, "{n2}");
+    assert_eq!(on["ok"], true, "{on}");
+    assert_eq!(pr["ok"], true, "{pr}");
+    assert!(elapsed < Duration::from_secs(12), "5x probe took too long: {elapsed:?}");
+
+    let online: Vec<&str> = pr["online"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    let offline: Vec<&str> = pr["offline"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert!(online.contains(&"stress-b"), "live peer dropped under contention: {pr}");
+    assert!(offline.contains(&"ghost-1") && offline.contains(&"ghost-2"), "{pr}");
+
+    a.stop().await;
+    b.stop().await;
+}

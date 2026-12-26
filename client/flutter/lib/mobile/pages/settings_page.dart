@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter_hbb/common/widgets/check_update_button.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/common/widgets/legal_notice.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:get/get.dart';
@@ -74,9 +75,8 @@ KeepScreenOn optionToKeepScreenOn(String value) {
 }
 
 class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
-  final _hasIgnoreBattery =
-      false; //androidVersion >= 26; // remove because not work on every device
   var _ignoreBatteryOpt = false;
+  var _enableBackgroundService = false;
   var _enableStartOnBoot = false;
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
@@ -169,9 +169,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       var update = false;
 
-      if (_hasIgnoreBattery) {
+      if (isAndroid) {
         if (await checkAndUpdateIgnoreBatteryStatus()) {
           update = true;
+        }
+        final enableBg = (await gFFI.invokeMethodWithResult<bool>(
+                AndroidChannel.kGetBackgroundServiceOpt)) ??
+            false;
+        if (enableBg != _enableBackgroundService) {
+          update = true;
+          _enableBackgroundService = enableBg;
         }
       }
 
@@ -268,8 +275,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 
   Future<bool> checkAndUpdateIgnoreBatteryStatus() async {
-    final res = await AndroidPermissionManager.check(
-        kRequestIgnoreBatteryOptimizations);
+    if (!isAndroid) return false;
+    final res = (await gFFI.invokeMethodWithResult<bool>(
+            AndroidChannel.kIsBatteryOptimizationIgnored)) ??
+        await AndroidPermissionManager.check(
+            kRequestIgnoreBatteryOptimizations);
     if (_ignoreBatteryOpt != res) {
       _ignoreBatteryOpt = res;
       return true;
@@ -576,42 +586,59 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               },
       )
     ];
-    if (_hasIgnoreBattery) {
+    if (isAndroid) {
       enhancementsTiles.insert(
           0,
           SettingsTile.switchTile(
               activeSwitchColor: MyTheme.button,
-              initialValue: _ignoreBatteryOpt,
+              initialValue: _enableBackgroundService,
               title: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(translate('Keep RustDesk background service')),
-                    Text('* ${translate('Ignore Battery Optimizations')}',
+                    Text(translate('Background service')),
+                    Text('* ${translate('background-service-tip')}',
                         style: Theme.of(context).textTheme.bodySmall),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: GestureDetector(
+                        onTap: _ignoreBatteryOpt
+                            ? null
+                            : () async {
+                                await AndroidPermissionManager.request(
+                                    kRequestIgnoreBatteryOptimizations);
+                                if (await checkAndUpdateIgnoreBatteryStatus() &&
+                                    mounted) {
+                                  setState(() {});
+                                }
+                              },
+                        child: Text(
+                          translate(_ignoreBatteryOpt
+                              ? 'background-service-battery-unrestricted'
+                              : 'background-service-battery-restricted'),
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(
+                                color: _ignoreBatteryOpt
+                                    ? Glass.online
+                                    : Glass.busy,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ),
                   ]),
               onToggle: (v) async {
-                if (v) {
+                if (v && !_ignoreBatteryOpt) {
                   await AndroidPermissionManager.request(
                       kRequestIgnoreBatteryOptimizations);
-                } else {
-                  final res = await gFFI.dialogManager.show<bool>(
-                      (setState, close, context) => CustomAlertDialog(
-                            title: Text(translate("Open System Setting")),
-                            content: Text(translate(
-                                "android_open_battery_optimizations_tip")),
-                            actions: [
-                              dialogButton("Cancel",
-                                  onPressed: () => close(), isOutline: true),
-                              dialogButton(
-                                "Open System Setting",
-                                onPressed: () => close(true),
-                              ),
-                            ],
-                          ));
-                  if (res == true) {
-                    AndroidPermissionManager.startAction(
-                        kActionApplicationDetailsSettings);
-                  }
+                  await checkAndUpdateIgnoreBatteryStatus();
+                }
+                final ok = (await gFFI.invokeMethodWithResult<bool>(
+                        AndroidChannel.kSetBackgroundServiceOpt, v)) ??
+                    false;
+                if (ok && mounted) {
+                  setState(() => _enableBackgroundService = v);
                 }
               }));
     }
@@ -1078,6 +1105,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               title: Text('${translate('Version')} $version'),
               description: const CheckUpdateButton(),
             ),
+            SettingsTile(
+              leading: const Icon(Icons.gavel_rounded),
+              title: Text(translate('Updates') == 'Güncellemeler'
+                  ? 'Lisans ve Açık Kaynak'
+                  : 'License & Open Source'),
+              description: Text('AGPL-3.0 · RustDesk, iroh, EasyTier, Flutter'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onPressed: (ctx) => showLegalNoticeDialog(ctx),
+            ),
           ]),
         if (!bind.isDisableAccount())
           SettingsSection(
@@ -1115,7 +1151,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
   Future<bool> canStartOnBoot() async {
     // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
-    if (_hasIgnoreBattery && !_ignoreBatteryOpt) {
+    if (isAndroid && !_ignoreBatteryOpt) {
       return false;
     }
     if (!await AndroidPermissionManager.check(kSystemAlertWindow)) {

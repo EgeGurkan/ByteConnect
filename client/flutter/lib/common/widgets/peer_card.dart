@@ -19,6 +19,7 @@ import '../../desktop/widgets/popup_menu.dart';
 import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
 import '../../models/message_model.dart';
+import '../../utils/ping.dart';
 import '../../utils/wake.dart';
 import 'add_device.dart';
 import 'device_messages.dart';
@@ -633,6 +634,7 @@ abstract class BasePeerCard extends StatelessWidget {
       if (!nearby || linkModel.isListed(id)) _renameAction(id),
       if (hasPassword) _unrememberPasswordAction(id),
       if (canWake(peer) || nearby && _isComputer) _wolAction(id),
+      _pingAction(peer),
       if (gFFI.userModel.userName.isNotEmpty) _addToAb(peer),
       if (messageModel.canMessage(id)) _messageAction(id),
       if (canInviteToRoom) _inviteToRoomAction(id),
@@ -879,6 +881,27 @@ abstract class BasePeerCard extends StatelessWidget {
         style: style,
       ),
       proc: () => wakeDevice(id),
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
+  @protected
+  MenuEntryBase<String> _pingAction(Peer target) {
+    final ownName = messageModel.nameOf(target.id);
+    final label = ownName != target.id
+        ? ownName
+        : (target.alias.isNotEmpty
+            ? target.alias
+            : (target.hostname.isNotEmpty && target.hostname != 'unknown'
+                ? target.hostname
+                : formatID(target.id)));
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        translate('Send ping'),
+        style: style,
+      ),
+      proc: () => pingDevice(id: target.id, name: label),
       padding: menuPadding,
       dismissOnClicked: true,
     );
@@ -1240,6 +1263,7 @@ class AddressBookPeerCard extends BasePeerCard {
     if (canWake(peer)) {
       menuItems.add(_wolAction(peer.id));
     }
+    menuItems.add(_pingAction(peer));
     menuItems.add(_listAction());
     menuItems.add(_existIn());
     if (gFFI.abModel.current.canWrite()) {

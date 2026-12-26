@@ -17,6 +17,7 @@ Byte Connect is a modified version of [RustDesk](https://github.com/rustdesk/rus
 | Virtual display driver (`usbmmidd_v2`) | © Amyuni Technologies Inc., [amyuni.com](https://www.amyuni.com) | Its own license (`licenses/Amyuni-usbmmidd.txt`) | Not modified. Only in the released `ByteConnect.exe`, not in this repository |
 | FFmpeg | [ffmpeg.org](https://ffmpeg.org) | `licenses/ffmpeg.txt` | Patches in `client/res/vcpkg/ffmpeg` |
 | libvpx, libaom, libyuv, Opus, libjpeg-turbo | Their projects | `licenses/libvpx.txt`, `aom.txt`, `libyuv.txt`, `opus.txt`, `libjpeg-turbo.txt` | Patches, where there are any, in `client/res/vcpkg` |
+| User interface framework | [Flutter](https://flutter.dev), © The Flutter Authors | BSD-3-Clause (`licenses/Flutter-BSD3.txt`) | Not modified |
 
 This software uses code of FFmpeg, whose source code is available at [ffmpeg.org](https://ffmpeg.org/download.html).
 
@@ -26,6 +27,8 @@ All other Rust and Flutter libraries, with their exact versions, are listed in `
 
 Name, icon and interface; connections without a server; proof of the password without sending it; Wake on LAN; sessions that survive a locked phone or a restart; staying reachable; fixed access; messages; LAN rooms; updates from the releases of this project.
 
-## Source code
+## Source code & warranty
 
-The source code of every released version is in this repository, at the tag of the release.
+The complete corresponding source code of every released version is publicly available in this repository ([github.com/EgeGurkan/ByteConnect](https://github.com/EgeGurkan/ByteConnect)), at the tag of each release, under the GNU Affero General Public License v3.0.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License v3.0 (`LICENSE`) for more details.

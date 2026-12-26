@@ -265,9 +265,13 @@ class MainService : Service() {
     private val wakeLock: PowerManager.WakeLock by lazy { powerManager.newWakeLock(PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "rustdesk:wakelock")}
 
     companion object {
+        @Volatile
+        private var _isRunning = false
         private var _isReady = false // media permission ready status
         private var _isStart = false // screen capture start status
         private var _isAudioStart = false // audio capture start status
+        val isRunning: Boolean
+            get() = _isRunning
         val isReady: Boolean
             get() = _isReady
         val isStart: Boolean
@@ -309,10 +313,12 @@ class MainService : Service() {
     // notification
     private lateinit var notificationManager: NotificationManager
     private lateinit var notificationChannel: String
+    private lateinit var serviceNotificationChannel: String
     private lateinit var notificationBuilder: NotificationCompat.Builder
 
     override fun onCreate() {
         super.onCreate()
+        _isRunning = true
         Log.d(logTag,"MainService onCreate, sdk int:${Build.VERSION.SDK_INT} reuseVirtualDisplay:$reuseVirtualDisplay")
         FFI.init(this)
         HandlerThread("Service", Process.THREAD_PRIORITY_BACKGROUND).apply {
@@ -325,7 +331,12 @@ class MainService : Service() {
 
         // keep the config dir same with flutter
         val prefs = applicationContext.getSharedPreferences(KEY_SHARED_PREFERENCES, FlutterActivity.MODE_PRIVATE)
-        val configPath = prefs.getString(KEY_APP_DIR_CONFIG_PATH, "") ?: ""
+        val savedConfigPath = prefs.getString(KEY_APP_DIR_CONFIG_PATH, "") ?: ""
+        val configPath = if (savedConfigPath.isNotEmpty()) {
+            savedConfigPath
+        } else {
+            applicationContext.getDir("flutter", MODE_PRIVATE).path
+        }
         val homePath = applicationContext.getExternalFilesDir(null)?.absolutePath
             ?: applicationContext.filesDir.absolutePath
         FFI.startServer(configPath, homePath, "")
@@ -341,6 +352,7 @@ class MainService : Service() {
     }
 
     override fun onDestroy() {
+        _isRunning = false
         unregisterReceiver(unlockReceiver)
         sessionLocks.hold(false)
         checkMediaPermission()
@@ -430,22 +442,48 @@ class MainService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACT_INIT_MEDIA_PROJECTION_AND_SERVICE) {
-            if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
+        val bgEnabled = isBackgroundServiceEnabled(this)
+        when (intent?.action) {
+            ACT_START_BACKGROUND_SERVICE -> {
                 FFI.startService()
+                createForegroundNotification()
+                return START_STICKY
             }
-            Log.d(logTag, "service starting: ${startId}:${Thread.currentThread()}")
-            val mediaProjectionManager =
-                getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            ACT_STOP_BACKGROUND_SERVICE -> {
+                if (!isReady) {
+                    stopForeground(true)
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+            ACT_INIT_MEDIA_PROJECTION_AND_SERVICE -> {
+                if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
+                    FFI.startService()
+                }
+                Log.d(logTag, "service starting: ${startId}:${Thread.currentThread()}")
+                val mediaProjectionManager =
+                    getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
-            intent.getParcelableExtra<Intent>(EXT_MEDIA_PROJECTION_RES_INTENT)?.let {
-                replaceMediaProjection(mediaProjectionManager, it)
-            } ?: let {
-                Log.d(logTag, "getParcelableExtra intent null, invoke requestMediaProjection")
-                requestMediaProjection()
+                intent.getParcelableExtra<Intent>(EXT_MEDIA_PROJECTION_RES_INTENT)?.let {
+                    replaceMediaProjection(mediaProjectionManager, it)
+                } ?: let {
+                    Log.d(logTag, "getParcelableExtra intent null, invoke requestMediaProjection")
+                    requestMediaProjection()
+                }
+                return if (bgEnabled) START_STICKY else START_NOT_STICKY
+            }
+            null -> {
+                // System restarted the sticky service after killing the process under memory pressure.
+                if (bgEnabled) {
+                    FFI.startService()
+                    createForegroundNotification()
+                    return START_STICKY
+                }
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
-        return START_NOT_STICKY // don't use sticky (auto restart), the new service (from auto restart) will lose control
+        return if (bgEnabled) START_STICKY else START_NOT_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -789,9 +827,13 @@ class MainService : Service() {
         mediaProjectionForegroundService = false
         microphoneForegroundService = false
         checkMediaPermission()
-        stopForeground(true)
         stopService(Intent(this, FloatingWindowService::class.java))
-        stopSelf()
+        if (isBackgroundServiceEnabled(this)) {
+            createForegroundNotification()
+        } else {
+            stopForeground(true)
+            stopSelf()
+        }
     }
 
     fun checkMediaPermission(): Boolean {
@@ -925,7 +967,7 @@ class MainService : Service() {
 
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channelId = "ByteConnect"
             val channelName = "Byte Connect"
             val channel = NotificationChannel(
@@ -937,9 +979,25 @@ class MainService : Service() {
             channel.lightColor = Color.BLUE
             channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             notificationManager.createNotificationChannel(channel)
-            channelId
+            notificationChannel = channelId
+
+            val svcChannelId = "ByteConnectBackground"
+            val svcChannel = NotificationChannel(
+                svcChannelId,
+                translate("Background service"),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Byte Connect"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
+            svcChannel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            notificationManager.createNotificationChannel(svcChannel)
+            serviceNotificationChannel = svcChannelId
         } else {
-            ""
+            notificationChannel = ""
+            serviceNotificationChannel = ""
         }
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
     }
@@ -957,14 +1015,18 @@ class MainService : Service() {
         } else {
             PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT)
         }
-        val notification = notificationBuilder
+        val statusText = if (isReady) {
+            translate(DEFAULT_NOTIFY_TEXT)
+        } else {
+            translate("background-service-running")
+        }
+        val notification = NotificationCompat.Builder(this, serviceNotificationChannel)
             .setOngoing(true)
             .setSmallIcon(R.mipmap.ic_stat_logo)
-            .setDefaults(Notification.DEFAULT_ALL)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentTitle(DEFAULT_NOTIFY_TITLE)
-            .setContentText(translate(DEFAULT_NOTIFY_TEXT))
+            .setContentText(statusText)
             .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
             .setColor(ContextCompat.getColor(this, R.color.primary))

@@ -18,6 +18,12 @@ Copy-Item "$Tools\target-link-rel\release\bytelink.dll" $stage -Force
 $u = "$Tools\dl\usbmmidd\usbmmidd_v2"
 Copy-Item "$u\License.txt", "$u\usbmmidd.cat", "$u\usbmmIdd.inf", "$u\idd_instructions.txt" "$stage\usbmmidd_v2" -Force
 Copy-Item "$u\x64\usbmmIdd.dll" "$stage\usbmmidd_v2\x64" -Force
+# Open-source license and third-party notices bundled with the Windows distribution.
+Copy-Item "$d\LICENSE" "$stage\LICENSE.txt" -Force
+Copy-Item "$d\NOTICE.md" "$stage\NOTICE.md" -Force
+if (Test-Path "$d\licenses") { Copy-Item "$d\licenses" "$stage\licenses" -Recurse -Force }
+Copy-Item "$d\LICENSE" "$d\dist\LICENSE.txt" -Force
+Copy-Item "$d\NOTICE.md" "$d\dist\NOTICE.md" -Force
 Copy-Item "$c\flutter\build\windows\x64\runner\ByteConnect.dir\Release\Runner.res" "$c\libs\portable\Runner.res" -Force
 Get-ChildItem $stage | Select-Object Name, Length | Format-Table -AutoSize
 # A packer that is left from before would hide a failed build.

@@ -1216,8 +1216,8 @@ impl Engine {
                 .into_iter()
                 .map(|(k, x)| {
                     let live = x.place.node.parse().ok().and_then(|n| self.live(n));
-                    json!({ "id": number(k), "name": x.name.v, "device": x.place.device, "ip": r.ip(k), "home": x.place.home,
-                        "online": *k == mine || live.is_some(), "direct": live.map_or(false, |c| wire::way(&c).0), "me": *k == mine })
+                    json!({ "id": number(k), "name": x.name.v, "device": x.place.device, "node": x.place.node, "ip": r.ip(k), "home": x.place.home,
+                        "joined": x.joined, "online": *k == mine || live.is_some(), "direct": live.map_or(false, |c| wire::way(&c).0), "me": *k == mine })
                 })
                 .collect();
             let requests: Vec<Value> =
