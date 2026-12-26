@@ -1781,7 +1781,12 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 
       final g = Glass.of(context);
       return InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(concentricRadius(
+          outerRadius: 18,
+          padding: 8,
+          outerBorder: 1,
+          ownRadius: 10,
+        )),
         onTap: locked ? null : onTap,
         child: SizedBox(
           height: 48,
@@ -2237,7 +2242,12 @@ class _AccountState extends State<_Account> {
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: Glass.of(context).control,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(concentricRadius(
+                outerRadius: 18,
+                padding: 16,
+                outerBorder: 1,
+                ownRadius: 14,
+              )),
             ),
             child: Builder(builder: (context) {
               final avatarWidget = _buildUserAvatar();

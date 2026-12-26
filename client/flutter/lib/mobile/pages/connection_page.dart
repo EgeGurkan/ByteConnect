@@ -306,7 +306,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     style: ElevatedButton.styleFrom(
                         padding: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14))),
+                            borderRadius: BorderRadius.circular(
+                              concentricRadius(
+                                outerRadius: kGlassRadius,
+                                padding: 12,
+                                outerBorder: 1,
+                                ownRadius: 14,
+                              ),
+                            ))),
                     onPressed: onConnect,
                     child: Icon(Icons.arrow_forward_rounded,
                         size: 24, semanticLabel: translate('Connect')),

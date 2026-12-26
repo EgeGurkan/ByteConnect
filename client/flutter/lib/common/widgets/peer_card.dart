@@ -56,8 +56,18 @@ class _PeerCard extends StatefulWidget {
 class _PeerCardState extends State<_PeerCard>
     with AutomaticKeepAliveClientMixin {
   var _menuPos = RelativeRect.fill;
-  final double _cardRadius = 16;
-  final double _tileRadius = 14;
+  final double _cardRadius = concentricRadius(
+    outerRadius: kGlassRadius,
+    padding: 16,
+    outerBorder: 1,
+    ownRadius: kGlassRadius,
+  );
+  final double _tileRadius = concentricRadius(
+    outerRadius: kGlassRadius,
+    padding: 16,
+    outerBorder: 1,
+    ownRadius: 14,
+  );
   final double _borderWidth = 1.5;
 
   @override
@@ -195,8 +205,19 @@ class _PeerCardState extends State<_PeerCard>
         );
       });
 
-  Widget _platformIcon(Peer peer, double size) {
+  Widget _platformIcon(
+    Peer peer,
+    double size, {
+    required double containerRadius,
+    required double containerPadding,
+  }) {
     final tint = glassDeviceTint(peer.id);
+    final iconRadius = concentricRadius(
+      outerRadius: containerRadius,
+      padding: containerPadding,
+      outerBorder: 1,
+      ownRadius: size * 0.25,
+    );
     return Container(
       width: size,
       height: size,
@@ -207,7 +228,7 @@ class _PeerCardState extends State<_PeerCard>
           end: Alignment.bottomRight,
           colors: [Color.lerp(tint, Colors.white, 0.18)!, tint],
         ),
-        borderRadius: BorderRadius.circular(size * 0.29),
+        borderRadius: BorderRadius.circular(iconRadius),
       ),
       child: Stack(alignment: Alignment.center, children: [
         getPlatformImage(peer.platform, size: size * 0.58),
@@ -268,7 +289,12 @@ class _PeerCardState extends State<_PeerCard>
   makeChild(bool isPortrait, Peer peer) {
     final row = Row(
       children: [
-        _platformIcon(peer, isPortrait ? 42 : 36),
+        _platformIcon(
+          peer,
+          isPortrait ? 42 : 36,
+          containerRadius: isPortrait ? 16 : _tileRadius,
+          containerPadding: isPortrait ? 10 : 10,
+        ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -352,7 +378,12 @@ class _PeerCardState extends State<_PeerCard>
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _platformIcon(peer, 44),
+                _platformIcon(
+                  peer,
+                  44,
+                  containerRadius: _cardRadius,
+                  containerPadding: 14,
+                ),
                 const Spacer(),
                 _unread(peer),
                 checkBoxOrActionMoreLandscape(peer, isTile: false),

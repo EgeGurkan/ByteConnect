@@ -81,7 +81,12 @@ class _AddressBookState extends State<AddressBook> {
             offstage: hideAbTagsPanel.value,
             child: Container(
               decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(concentricRadius(
+                    outerRadius: kGlassRadius,
+                    padding: 16,
+                    outerBorder: 1,
+                    ownRadius: 14,
+                  )),
                   border: Border.all(color: Glass.of(context).hairline)),
               child: Container(
                 height: double.infinity,

@@ -213,7 +213,12 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                   padding: EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: Glass.of(context).control,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(concentricRadius(
+                      outerRadius: kGlassRadius,
+                      padding: 28,
+                      outerBorder: 1,
+                      ownRadius: 14,
+                    )),
                   ),
                   child: Row(
                     children: [

@@ -1,3 +1,6 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/common/widgets/revealable_password.dart';
 import 'package:flutter_hbb/models/lan_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -100,5 +103,63 @@ void main() {
     final i = s.invitations.single;
     expect([i.rid, i.room, i.by, s.waiting.single.invited],
         ['y', 'Film', 'Ali', false]);
+  });
+
+  test('room sorting supports join time, alphabetical, and drag-and-drop custom order', () {
+    final model = LanModel();
+    final rooms = [
+      LanRoom({'rid': 'r1', 'name': 'Çalışma', 'ip': '10.201.1.1/24', 'joined': 300}, const {}),
+      LanRoom({'rid': 'r2', 'name': 'Alpha', 'ip': '10.201.2.1/24', 'joined': 100}, const {}),
+      LanRoom({'rid': 'r3', 'name': 'Beta', 'ip': '10.201.3.1/24', 'joined': 200}, const {}),
+      LanRoom({'rid': 'r4', 'name': 'alpha', 'ip': '10.201.4.1/24', 'joined': 400}, const {}),
+    ];
+
+    // Join time ascending (default) and descending toggle.
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r2', 'r3', 'r1', 'r4']);
+    model.selectSort(LanRoomSort.joined, rooms);
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r4', 'r1', 'r3', 'r2']);
+
+    // Alphabetical ascending (Turkish-aware, deterministic case-sensitive tie-break) and descending.
+    model.selectSort(LanRoomSort.alphabetical, rooms);
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r2', 'r4', 'r3', 'r1']);
+    model.selectSort(LanRoomSort.alphabetical, rooms);
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r1', 'r3', 'r4', 'r2']);
+
+    // Dragging switches to custom order and persists across temporary sort switches.
+    model.reorderRooms(3, 0, rooms); // move r2 from bottom to top of current [r1, r3, r4, r2]
+    expect(model.sortMode.value, LanRoomSort.custom);
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r2', 'r1', 'r3', 'r4']);
+
+    model.selectSort(LanRoomSort.joined, rooms);
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r2', 'r3', 'r1', 'r4']);
+    model.selectSort(LanRoomSort.custom, rooms);
+    expect(model.orderedRooms(rooms).map((r) => r.rid), ['r2', 'r1', 'r3', 'r4']);
+
+    // Newly joined room appends after saved custom rooms.
+    final withNew = [
+      ...rooms,
+      LanRoom({'rid': 'r5', 'name': 'Yeni', 'ip': '10.201.5.1/24', 'joined': 500}, const {}),
+    ];
+    expect(model.orderedRooms(withNew).map((r) => r.rid), ['r2', 'r1', 'r3', 'r4', 'r5']);
+  });
+
+  test('concentricRadius follows the 3-step concentric corner rule', () {
+    expect(concentricRadius(outerRadius: 12, padding: 4, outerBorder: 0), 8);
+    expect(concentricRadius(outerRadius: 12, padding: 5, outerBorder: 0), 7);
+    expect(concentricRadius(outerRadius: 12, padding: 4, outerBorder: 1), 7);
+    expect(concentricRadius(outerRadius: 12, padding: 11, outerBorder: 1), 6);
+    expect(concentricRadius(outerRadius: 12, padding: 14, outerBorder: 1), 6);
+    expect(concentricRadius(outerRadius: 12, padding: 18, outerBorder: 1), closeTo(8.67, 0.05));
+    expect(concentricRadius(outerRadius: 12, padding: 23, outerBorder: 1), 12);
+    expect(concentricRadius(outerRadius: 20, padding: 16, outerBorder: 1), 10);
+  });
+
+  test('RevealablePasswordText masks exact password length and ignores placeholders', () {
+    expect(RevealablePasswordText.shouldMask(''), false);
+    expect(RevealablePasswordText.shouldMask('-'), false);
+    expect(RevealablePasswordText.shouldMask('Generating ...'), false);
+    expect(RevealablePasswordText.shouldMask('ab34xy'), true);
+    expect(RevealablePasswordText.maskOf('ab34xy'), '******');
+    expect(RevealablePasswordText.maskOf('1234567890'), '**********');
   });
 }

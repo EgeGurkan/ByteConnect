@@ -122,6 +122,123 @@ class _JoinOrCreate extends StatelessWidget {
 /// Rooms of which only the first line shows.
 final _folded = <String>{}.obs;
 
+double _lanCardRadius() => isDesktop
+    ? concentricRadius(
+        outerRadius: kGlassRadius,
+        padding: 16,
+        outerBorder: 1,
+        ownRadius: kGlassRadius,
+      )
+    : kGlassRadius;
+
+class _RoomSortBar extends StatelessWidget {
+  final List<LanRoom> rooms;
+  const _RoomSortBar(this.rooms);
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final innerRadius = concentricRadius(
+      outerRadius: kGlassControlRadius,
+      padding: 3,
+      outerBorder: 0,
+      ownRadius: kGlassControlRadius,
+    );
+    return Obx(() {
+      final mode = lanModel.sortMode.value;
+      final asc = lanModel.sortAscending.value;
+
+      Widget pill(LanRoomSort target, String label, {IconData? icon}) {
+        final active = mode == target;
+        final showArrow = active && target != LanRoomSort.custom;
+        return Semantics(
+          button: true,
+          selected: active,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(innerRadius),
+            onTap: () => lanModel.selectSort(target, rooms),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: active
+                    ? (dark ? const Color(0x3DFFFFFF) : Colors.white)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(innerRadius),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 14, color: active ? g.text : g.textDim),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  translate(label),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.1,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    color: active ? g.text : g.textDim,
+                  ),
+                ),
+                if (showArrow) ...[
+                  const SizedBox(width: 4),
+                  Icon(
+                    asc
+                        ? Icons.arrow_upward_rounded
+                        : Icons.arrow_downward_rounded,
+                    size: 13,
+                    color: g.accent,
+                  ),
+                ],
+              ]),
+            ),
+          ),
+        );
+      }
+
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.sort_rounded, size: 16, color: g.textDim),
+              const SizedBox(width: 6),
+              Text(
+                translate('Sort by'),
+                style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: g.textDim),
+              ),
+            ]),
+            Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: g.control,
+                borderRadius: BorderRadius.circular(kGlassControlRadius),
+              ),
+              child: Wrap(
+                spacing: 2,
+                runSpacing: 2,
+                children: [
+                  pill(LanRoomSort.joined, 'Join time'),
+                  pill(LanRoomSort.alphabetical, 'Alphabetical'),
+                  pill(LanRoomSort.custom, 'Custom order',
+                      icon: Icons.drag_indicator_rounded),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+}
+
 class _Rooms extends StatelessWidget {
   final LanStatus s;
   const _Rooms(this.s);
@@ -129,53 +246,103 @@ class _Rooms extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final g = Glass.of(context);
-    return ListView(
-      padding: EdgeInsets.only(right: isDesktop ? 12 : 0, bottom: 12),
-      children: [
-        const _JoinOrCreate(),
-        if (s.invitations.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.only(top: 14, left: 4),
-            child: Text(
-                '${translate('My invitations')} (${s.invitations.length})',
-                style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: g.textDim)),
+    return Obx(() {
+      final rooms = lanModel.orderedRooms(s.rooms);
+      final canReorder = rooms.length > 1;
+      return CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.only(right: isDesktop ? 12 : 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const _JoinOrCreate(),
+                  if (rooms.isNotEmpty) _RoomSortBar(rooms),
+                  if (s.invitations.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14, left: 4),
+                      child: Text(
+                          '${translate('My invitations')} (${s.invitations.length})',
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: g.textDim)),
+                    ),
+                    for (final i in s.invitations)
+                      _notice(
+                          g,
+                          i.room,
+                          i.by.isEmpty
+                              ? translate('invites-you-tip')
+                              : '${i.by} ${translate('invites-you-tip')}',
+                          'Accept',
+                          () => _accept(i.rid),
+                          other: 'Reject',
+                          onOther: () =>
+                              _do(lanModel.call('refuse', {'rid': i.rid}))),
+                  ],
+                  for (final MapEntry(key: rid, value: name)
+                      in s.removed.entries)
+                    _notice(g, name, 'removed-from-room-tip', 'OK',
+                        () => _do(lanModel.call('seen-removed', {'rid': rid}))),
+                  for (final w in s.waiting)
+                    _notice(
+                        g,
+                        w.invited
+                            ? w.room
+                            : '${translate('join-waiting')}: ${w.room.isEmpty ? w.target : w.room}',
+                        w.invited
+                            ? 'invitation-waiting-tip'
+                            : 'join-waiting-tip',
+                        'Withdraw request',
+                        () => _do(lanModel.call(
+                            'cancel', {'rid': w.rid, 'target': w.target}))),
+                  if (s.state == 'permission' && s.rooms.any(lanModel.isOn))
+                    _notice(g, null, 'lan-permission-windows', 'Allow',
+                        lanModel.allow),
+                ],
+              ),
+            ),
           ),
-          for (final i in s.invitations)
-            _notice(
-                g,
-                i.room,
-                i.by.isEmpty
-                    ? translate('invites-you-tip')
-                    : '${i.by} ${translate('invites-you-tip')}',
-                'Accept',
-                () => _accept(i.rid),
-                other: 'Reject',
-                onOther: () => _do(lanModel.call('refuse', {'rid': i.rid}))),
+          SliverPadding(
+            padding: EdgeInsets.only(right: isDesktop ? 12 : 0, bottom: 12),
+            sliver: SliverReorderableList(
+              itemCount: rooms.length,
+              onReorder: (oldIndex, newIndex) =>
+                  lanModel.reorderRooms(oldIndex, newIndex, rooms),
+              proxyDecorator: (child, index, animation) => AnimatedBuilder(
+                animation: animation,
+                builder: (context, child) {
+                  final t = Curves.easeInOut.transform(animation.value);
+                  return Transform.scale(
+                    scale: 1.0 + 0.012 * t,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: child,
+                    ),
+                  );
+                },
+                child: child,
+              ),
+              itemBuilder: (context, index) {
+                final r = rooms[index];
+                return Padding(
+                  key: ValueKey(r.rid),
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _Room(
+                    r,
+                    s,
+                    index: index,
+                    canReorder: canReorder,
+                  ),
+                );
+              },
+            ),
+          ),
         ],
-        for (final MapEntry(key: rid, value: name) in s.removed.entries)
-          _notice(g, name, 'removed-from-room-tip', 'OK',
-              () => _do(lanModel.call('seen-removed', {'rid': rid}))),
-        for (final w in s.waiting)
-          _notice(
-              g,
-              w.invited
-                  ? w.room
-                  : '${translate('join-waiting')}: ${w.room.isEmpty ? w.target : w.room}',
-              w.invited ? 'invitation-waiting-tip' : 'join-waiting-tip',
-              'Withdraw request',
-              () => _do(
-                  lanModel.call('cancel', {'rid': w.rid, 'target': w.target}))),
-        if (s.state == 'permission' && s.rooms.any(lanModel.isOn))
-          _notice(g, null, 'lan-permission-windows', 'Allow', lanModel.allow),
-        for (final r in s.rooms)
-          Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: _Room(r, s, key: ValueKey(r.rid))),
-      ],
-    );
+      );
+    });
   }
 }
 
@@ -196,6 +363,7 @@ Widget _notice(Glass g, String? title, String text, String button,
     Padding(
       padding: const EdgeInsets.only(top: 12),
       child: GlassPanel(
+        radius: _lanCardRadius(),
         tint: Glass.busy,
         child: Row(children: [
           Expanded(
@@ -227,7 +395,9 @@ Widget _notice(Glass g, String? title, String text, String button,
 class _Room extends StatelessWidget {
   final LanRoom r;
   final LanStatus s;
-  const _Room(this.r, this.s, {super.key});
+  final int index;
+  final bool canReorder;
+  const _Room(this.r, this.s, {this.index = 0, this.canReorder = false});
 
   Future<String?> _call(String op, [Map<String, dynamic> more = const {}]) =>
       lanModel.call(op, {'rid': r.rid, ...more});
@@ -243,6 +413,7 @@ class _Room extends StatelessWidget {
                   fontSize: 13, fontWeight: FontWeight.w600, color: g.textDim)),
         );
     return GlassPanel(
+      radius: _lanCardRadius(),
       padding: const EdgeInsets.only(bottom: 6),
       child: Obx(() {
         final folded = _folded.contains(r.rid);
@@ -308,16 +479,69 @@ class _Room extends StatelessWidget {
     }
   }
 
+  Widget _dragHandle(Glass g) => ReorderableDragStartListener(
+        index: index,
+        child: Tooltip(
+          message: translate('Drag to reorder'),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.grab,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(0, 6, 6, 6),
+              child: Icon(Icons.drag_indicator_rounded,
+                  size: 19, color: g.textDim.withOpacity(0.75)),
+            ),
+          ),
+        ),
+      );
+
   Widget _header(BuildContext context, Glass g, bool many, bool folded) {
     final (color, text) = _state(g);
     final unread = lanModel.unread[r.rid] ?? 0;
     toggleFold() => folded ? _folded.remove(r.rid) : _folded.add(r.rid);
+    final headerTitle = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Flexible(
+              child: Text(r.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: g.text))),
+          const SizedBox(width: 4),
+          GlassIconButton(
+              icon: Icons.edit_rounded,
+              iconSize: 16,
+              tooltip: translate('Rename'),
+              onPressed: () => _nameDialog('Room name', r.name,
+                  (n) => _call('rename-room', {'room': n}))),
+          // What waits inside, while it does not show.
+          if (folded && (unread > 0 || r.requests.isNotEmpty))
+            Padding(padding: const EdgeInsets.only(left: 6), child: _dot()),
+        ]),
+        const SizedBox(height: 4),
+        Row(children: [
+          Container(
+              width: 8,
+              height: 8,
+              decoration:
+                  BoxDecoration(color: color, shape: BoxShape.circle)),
+          const SizedBox(width: 7),
+          Flexible(
+              child: Text(translate(text),
+                  style: TextStyle(fontSize: 13, color: g.textDim))),
+        ]),
+      ],
+    );
     return InkWell(
       hoverColor: Colors.transparent,
       onTap: toggleFold,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 14, 10),
         child: Row(children: [
+          if (canReorder) _dragHandle(g),
           if (isMobile)
             Padding(padding: const EdgeInsets.only(right: 10), child: _menu(g))
           else
@@ -330,42 +554,12 @@ class _Room extends StatelessWidget {
                     size: 22,
                     color: g.textDim)),
           Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Flexible(
-                    child: Text(r.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: g.text))),
-                const SizedBox(width: 4),
-                GlassIconButton(
-                    icon: Icons.edit_rounded,
-                    iconSize: 16,
-                    tooltip: translate('Rename'),
-                    onPressed: () => _nameDialog('Room name', r.name,
-                        (n) => _call('rename-room', {'room': n}))),
-                // What waits inside, while it does not show.
-                if (folded && (unread > 0 || r.requests.isNotEmpty))
-                  Padding(
-                      padding: const EdgeInsets.only(left: 6), child: _dot()),
-              ]),
-              const SizedBox(height: 4),
-              Row(children: [
-                Container(
-                    width: 8,
-                    height: 8,
-                    decoration:
-                        BoxDecoration(color: color, shape: BoxShape.circle)),
-                const SizedBox(width: 7),
-                Flexible(
-                    child: Text(translate(text),
-                        style: TextStyle(fontSize: 13, color: g.textDim))),
-              ]),
-            ]),
+            child: isMobile && canReorder
+                ? ReorderableDelayedDragStartListener(
+                    index: index,
+                    child: headerTitle,
+                  )
+                : headerTitle,
           ),
           if (isMobile)
             Padding(
@@ -467,6 +661,12 @@ class _Room extends StatelessWidget {
   /// On a phone the buttons would take three lines. There they are behind this one.
   Widget _menu(Glass g) {
     final entries = _entries();
+    final radius = concentricRadius(
+      outerRadius: _lanCardRadius(),
+      padding: 14,
+      outerBorder: 1,
+      ownRadius: kGlassControlRadius,
+    );
     return _popup(
         g,
         entries,
@@ -476,7 +676,7 @@ class _Room extends StatelessWidget {
               height: 38,
               decoration: BoxDecoration(
                   color: g.control,
-                  borderRadius: BorderRadius.circular(kGlassControlRadius)),
+                  borderRadius: BorderRadius.circular(radius)),
               child: Icon(Icons.menu_rounded, size: 20, color: g.text)),
           if ((lanModel.unread[r.rid] ?? 0) > 0 || r.requests.isNotEmpty)
             Positioned(right: -1, top: -1, child: _dot()),
@@ -513,28 +713,35 @@ class _Room extends StatelessWidget {
       );
 
   Widget _action(Glass g, IconData icon, String text, VoidCallback onPressed,
-          {bool strong = false}) =>
-      Material(
-        color: strong ? g.accent.withOpacity(0.16) : g.control,
-        borderRadius: BorderRadius.circular(kGlassControlRadius),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          hoverColor: g.control,
-          onTap: onPressed,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 17, color: strong ? g.accent : g.text),
-              const SizedBox(width: 7),
-              Text(text,
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
-                      color: strong ? g.accent : g.text)),
-            ]),
-          ),
+          {bool strong = false}) {
+    final radius = concentricRadius(
+      outerRadius: _lanCardRadius(),
+      padding: 16,
+      outerBorder: 1,
+      ownRadius: kGlassControlRadius,
+    );
+    return Material(
+      color: strong ? g.accent.withOpacity(0.16) : g.control,
+      borderRadius: BorderRadius.circular(radius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        hoverColor: g.control,
+        onTap: onPressed,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 17, color: strong ? g.accent : g.text),
+            const SizedBox(width: 7),
+            Text(text,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
+                    color: strong ? g.accent : g.text)),
+          ]),
         ),
-      );
+      ),
+    );
+  }
 
   Widget _request(Glass g, LanRequest q) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
@@ -957,7 +1164,7 @@ void showMyInvitationsDialog() {
 }
 
 void inviteDeviceToRoomDialog(String deviceId, String displayName) {
-  final rooms = lanModel.status.value.rooms;
+  final rooms = lanModel.orderedRooms(lanModel.status.value.rooms);
   if (rooms.isEmpty) return;
   String canonicalId(String id) =>
       id.replaceAll(RegExp(r'\s+'), '').toLowerCase();

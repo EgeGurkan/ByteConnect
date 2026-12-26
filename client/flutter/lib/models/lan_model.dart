@@ -103,6 +103,9 @@ class LanRoom {
   /// Whether passwordless join requests by exact room name are accepted.
   bool get discoverable => _json['discoverable'] != false;
 
+  /// Epoch milliseconds when this device joined (or created) the room.
+  int get joined => _json['joined'] is num ? (_json['joined'] as num).toInt() : 0;
+
   /// The number of the last chat message.
   int get lastChat => _json['chat'] ?? 0;
 
@@ -186,15 +189,110 @@ class RoomMessage {
         at = DateTime.fromMillisecondsSinceEpoch((j['at'] ?? 0) * 1000);
 }
 
+enum LanRoomSort {
+  joined,
+  alphabetical,
+  custom;
+
+  static LanRoomSort fromName(String? value) {
+    switch (value) {
+      case 'alphabetical':
+        return LanRoomSort.alphabetical;
+      case 'custom':
+        return LanRoomSort.custom;
+      default:
+        return LanRoomSort.joined;
+    }
+  }
+}
+
+/// Case-insensitive, Turkish-aware alphabetical comparison with deterministic exact-case tie-break
+/// so case-sensitive room names (e.g. `Alpha` and `alpha`) keep a stable order.
+int compareRoomNames(String a, String b) {
+  final keyA = _roomSortKey(a);
+  final keyB = _roomSortKey(b);
+  final len = keyA.length < keyB.length ? keyA.length : keyB.length;
+  for (var i = 0; i < len; i++) {
+    final diff = keyA[i] - keyB[i];
+    if (diff != 0) return diff;
+  }
+  if (keyA.length != keyB.length) return keyA.length - keyB.length;
+  return a.compareTo(b);
+}
+
+const _turkishAlphabetOrder = <String, int>{
+  'a': 10,
+  'â': 11,
+  'b': 20,
+  'c': 30,
+  'ç': 35,
+  'd': 40,
+  'e': 50,
+  'f': 60,
+  'g': 70,
+  'ğ': 75,
+  'h': 80,
+  'ı': 85,
+  'i': 90,
+  'î': 91,
+  'j': 100,
+  'k': 110,
+  'l': 120,
+  'm': 130,
+  'n': 140,
+  'o': 150,
+  'ö': 155,
+  'p': 160,
+  'q': 165,
+  'r': 170,
+  's': 180,
+  'ş': 185,
+  't': 190,
+  'u': 200,
+  'û': 201,
+  'ü': 205,
+  'v': 210,
+  'w': 215,
+  'x': 220,
+  'y': 230,
+  'z': 240,
+};
+
+List<int> _roomSortKey(String text) {
+  final out = <int>[];
+  for (final rune in text.trim().runes) {
+    final ch = switch (rune) {
+      0x0130 => 'i', // İ
+      0x0049 => 'i', // I (treat ASCII I with i for English/mixed room names)
+      0x0131 => 'ı', // ı
+      _ => String.fromCharCode(rune).toLowerCase(),
+    };
+    final rank = _turkishAlphabetOrder[ch];
+    if (rank != null) {
+      out.add(1000 + rank);
+    } else {
+      out.add(rune);
+    }
+  }
+  return out;
+}
+
 class LanModel {
   static const invitation = 'byteconnect-oda:';
   static const _optionChatRead = 'room-chats-seen';
+  static const _optionRoomOrder = 'lan-room-order';
   static const _option = 'enable-lan-bridge';
 
   /// On Android the user has to allow the virtual network once, so it starts switched off.
   static const _androidOption = 'lan-bridge-on';
 
   final status = LanStatus({}).obs;
+
+  /// Room ordering preference (join time, alphabetical, or drag-and-drop custom order).
+  final sortMode = LanRoomSort.joined.obs;
+  final sortAscending = true.obs;
+  final customOrder = <String>[].obs;
+  bool _orderLoaded = false;
 
   /// The network as a whole. Each room has its own switch besides.
   final on = false.obs;
@@ -285,6 +383,123 @@ class LanModel {
 
   Future<void> _setAndroid(bool v) =>
       bind.mainSetLocalOption(key: _androidOption, value: v ? 'Y' : 'N');
+
+  void ensureOrderLoaded() {
+    if (_orderLoaded) return;
+    _orderLoaded = true;
+    try {
+      final raw = bind.mainGetLocalOption(key: _optionRoomOrder);
+      if (raw.isEmpty) return;
+      final data = jsonDecode(raw);
+      if (data is! Map) return;
+      sortMode.value = LanRoomSort.fromName(data['mode']?.toString());
+      if (data['asc'] is bool) sortAscending.value = data['asc'] as bool;
+      if (data['order'] is List) {
+        customOrder.assignAll(
+            (data['order'] as List).map((e) => e.toString()).where((e) => e.isNotEmpty));
+      }
+    } catch (_) {}
+  }
+
+  void _saveOrder() {
+    try {
+      bind.mainSetLocalOption(
+          key: _optionRoomOrder,
+          value: jsonEncode({
+            'mode': sortMode.value.name,
+            'asc': sortAscending.value,
+            'order': customOrder.toList(),
+          }));
+    } catch (_) {}
+  }
+
+  /// Returns [rooms] sorted according to the active sort mode and direction.
+  List<LanRoom> orderedRooms(List<LanRoom> rooms) {
+    ensureOrderLoaded();
+    final mode = sortMode.value;
+    final asc = sortAscending.value;
+    final savedOrder = customOrder.toList();
+    if (rooms.length <= 1) return List<LanRoom>.of(rooms);
+
+    final indexByRid = <String, int>{
+      for (var i = 0; i < rooms.length; i++) rooms[i].rid: i,
+    };
+
+    int byJoinTime(LanRoom a, LanRoom b) {
+      if (a.joined > 0 && b.joined > 0 && a.joined != b.joined) {
+        return a.joined.compareTo(b.joined);
+      }
+      return (indexByRid[a.rid] ?? 0).compareTo(indexByRid[b.rid] ?? 0);
+    }
+
+    final sorted = List<LanRoom>.of(rooms);
+    switch (mode) {
+      case LanRoomSort.joined:
+        sorted.sort((a, b) => asc ? byJoinTime(a, b) : byJoinTime(b, a));
+        break;
+      case LanRoomSort.alphabetical:
+        sorted.sort((a, b) {
+          final cmp = compareRoomNames(a.name, b.name);
+          final res = cmp != 0 ? cmp : a.rid.compareTo(b.rid);
+          return asc ? res : -res;
+        });
+        break;
+      case LanRoomSort.custom:
+        final rank = <String, int>{
+          for (var i = 0; i < savedOrder.length; i++) savedOrder[i]: i,
+        };
+        sorted.sort((a, b) {
+          final ra = rank[a.rid];
+          final rb = rank[b.rid];
+          if (ra != null && rb != null) return ra.compareTo(rb);
+          if (ra != null) return -1;
+          if (rb != null) return 1;
+          return byJoinTime(a, b);
+        });
+        break;
+    }
+    return sorted;
+  }
+
+  /// Switches the room sort mode, or toggles ascending/descending when re-selecting the active mode.
+  void selectSort(LanRoomSort mode, [List<LanRoom>? rooms]) {
+    ensureOrderLoaded();
+    if (mode == LanRoomSort.custom) {
+      if (customOrder.isEmpty) {
+        final current = orderedRooms(rooms ?? status.value.rooms);
+        if (current.isNotEmpty) {
+          customOrder.assignAll(current.map((r) => r.rid));
+        }
+      }
+      sortMode.value = LanRoomSort.custom;
+    } else if (sortMode.value == mode) {
+      sortAscending.value = !sortAscending.value;
+    } else {
+      sortMode.value = mode;
+      sortAscending.value = true;
+    }
+    _saveOrder();
+  }
+
+  /// Applies a drag-and-drop reorder over the currently displayed room list and switches to custom mode.
+  void reorderRooms(int oldIndex, int newIndex, [List<LanRoom>? rooms]) {
+    ensureOrderLoaded();
+    final list = orderedRooms(rooms ?? status.value.rooms);
+    if (list.length <= 1) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex < 0 ||
+        oldIndex >= list.length ||
+        newIndex < 0 ||
+        newIndex >= list.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final moved = list.removeAt(oldIndex);
+    list.insert(newIndex, moved);
+    customOrder.assignAll(list.map((r) => r.rid));
+    sortMode.value = LanRoomSort.custom;
+    _saveOrder();
+  }
 
   /// The last message that the user has seen, by room.
   Map<String, dynamic> get _chatRead {

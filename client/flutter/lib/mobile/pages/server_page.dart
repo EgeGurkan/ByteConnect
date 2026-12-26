@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/fixed_access.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/common/widgets/revealable_password.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -339,9 +340,12 @@ class ServerInfo extends StatelessWidget {
                 )
               ]),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(
-                  model.serverPasswd.value.text,
-                  style: textStyleValue,
+                Expanded(
+                  child: RevealablePasswordText(
+                    controller: model.serverPasswd,
+                    style: textStyleValue,
+                    enableTapReveal: true,
+                  ),
                 ),
                 Row(children: [
                   IconButton(
@@ -512,7 +516,12 @@ class PermissionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final toggle = enabled ? onPressed : null;
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(concentricRadius(
+        outerRadius: kGlassRadius,
+        padding: 14,
+        outerBorder: 1,
+        ownRadius: 12,
+      )),
       onTap: toggle,
       child: SizedBox(
         height: 48,

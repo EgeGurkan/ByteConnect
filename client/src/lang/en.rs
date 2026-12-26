@@ -722,5 +722,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Bu ID şu an tanıdığınızdan başka bir cihazda. O cihaz sizinse önce parolasıyla bir kez bağlanın", "This ID is now on another device than the one you know. If that device is yours, connect to it once with its password first"),
         ("request-other-device", "This name or ID belonged to another device before."),
         ("request-other-device-tip", "Somebody may be pretending to be a person you know. Ask them in another way first, for example by phone. If they installed the app again, this is normal."),
+        ("Join time", "Join Time"),
+        ("Alphabetical", "Alphabetical"),
+        ("Custom order", "Custom Order"),
+        ("Drag to reorder", "Drag to reorder"),
+        ("Tap to reveal", "Tap to reveal"),
+        ("Hover to reveal", "Hover to reveal"),
     ].iter().cloned().collect();
 }

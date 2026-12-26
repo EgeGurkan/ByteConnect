@@ -1186,7 +1186,8 @@ impl Engine {
                 r.open_asks().map(|(k, a)| json!({ "id": number(k), "name": a.name, "device": a.place.device, "at": a.asked / 1000,
                     "other": r.looks_like_another(k, a) || is_known_as_another(&known, k, a) })).collect();
             json!({ "rid": r.rid, "name": r.name.v, "ip": format!("{}/24", r.ip(&mine)), "members": members, "requests": requests,
-                "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off, "discoverable": r.discoverable.v })
+                "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off, "discoverable": r.discoverable.v,
+                "joined": r.members.get(&mine).map_or(0, |me| me.joined) })
         });
         let invited: Vec<Value> = {
             let b = self.book.lock().unwrap();

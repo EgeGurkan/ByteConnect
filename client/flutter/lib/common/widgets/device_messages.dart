@@ -218,8 +218,13 @@ class DeviceChats extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: ListTile(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(concentricRadius(
+            outerRadius: kGlassRadius,
+            padding: 0,
+            outerBorder: 1,
+            ownRadius: kGlassRadius,
+          ))),
           onTap: () => showDeviceMessages(id),
           leading: Icon(Icons.chat_bubble_outline_rounded, color: g.accent),
           title: Text(messageModel.nameOf(id),

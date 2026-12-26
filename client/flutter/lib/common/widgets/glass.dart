@@ -6,8 +6,43 @@
 import 'package:flutter/material.dart';
 
 const double kGlassRadius = 20;
-const double kGlassControlRadius = 11;
+const double kGlassControlRadius = 10;
 const double kGlassGap = 12;
+
+/// Computes an optically concentric inner corner radius from the outer container's
+/// corner radius, the distance between outer and inner edges (`padding + outerBorder`),
+/// and the inner element's own standalone radius (`ownRadius`, defaulting to `outerRadius`).
+///
+/// 1. Exact concentricity while close (`distance <= outerRadius / 2`): `outerRadius - distance`.
+/// 2. Floor at half the outer radius (`outerRadius / 2 < distance <= outerRadius * 1.25`) so
+///    inner elements never collapse to sharp 0px corners.
+/// 3. Smoothly eases back to `ownRadius` as edges separate further, reaching `ownRadius` at
+///    `distance >= outerRadius * 2`.
+double concentricRadius({
+  required double outerRadius,
+  required double padding,
+  double outerBorder = 1.0,
+  double? ownRadius,
+}) {
+  final targetOwn = ownRadius ?? outerRadius;
+  if (outerRadius <= 0) return targetOwn;
+  final distance = padding + outerBorder;
+  final floor = outerRadius * 0.5;
+  if (distance <= floor) {
+    return (outerRadius - distance).clamp(0.0, targetOwn);
+  }
+  final easeStart = outerRadius * 1.25;
+  final easeEnd = outerRadius * 2.0;
+  if (distance <= easeStart) {
+    return floor.clamp(0.0, targetOwn);
+  }
+  if (distance >= easeEnd) {
+    return targetOwn;
+  }
+  final t = (distance - easeStart) / (easeEnd - easeStart);
+  final eased = floor + (targetOwn - floor) * t;
+  return eased.clamp(0.0, targetOwn);
+}
 
 class Glass {
   final Color base;
@@ -197,7 +232,7 @@ class GlassIconButton extends StatelessWidget {
         onTap: onPressed,
         child: Material(
           color: filled ? g.control : Colors.transparent,
-          borderRadius: BorderRadius.circular(size * 0.32),
+          borderRadius: BorderRadius.circular(size * 0.25),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             hoverColor: g.control,
@@ -287,6 +322,12 @@ class GlassSegmented<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final g = Glass.of(context);
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final innerRadius = concentricRadius(
+      outerRadius: kGlassControlRadius,
+      padding: 3,
+      outerBorder: 0,
+      ownRadius: kGlassControlRadius,
+    );
     return Container(
       height: height,
       padding: const EdgeInsets.all(3),
@@ -302,7 +343,7 @@ class GlassSegmented<T> extends StatelessWidget {
             button: true,
             selected: active,
             child: InkWell(
-              borderRadius: BorderRadius.circular(kGlassControlRadius - 3),
+              borderRadius: BorderRadius.circular(innerRadius),
               onTap: onChanged == null || active
                   ? null
                   : () => onChanged!(e.key),
@@ -314,7 +355,7 @@ class GlassSegmented<T> extends StatelessWidget {
                   color: active
                       ? (dark ? const Color(0x3DFFFFFF) : Colors.white)
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(kGlassControlRadius - 3),
+                  borderRadius: BorderRadius.circular(innerRadius),
                 ),
                 child: Text(e.value,
                     style: TextStyle(

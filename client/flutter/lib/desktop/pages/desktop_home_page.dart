@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/common/widgets/device_name.dart';
 import 'package:flutter_hbb/common/widgets/fixed_access.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/common/widgets/revealable_password.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 
@@ -126,43 +127,64 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     required TextEditingController controller,
     required double fontSize,
     required List<Widget> actions,
+    bool maskUntilHover = false,
   }) {
     final g = Glass.of(context);
+    final boxRadius = concentricRadius(
+      outerRadius: kGlassRadius,
+      padding: 18,
+      outerBorder: 1,
+      ownRadius: 14,
+    );
+    final valueStyle = TextStyle(
+      fontSize: fontSize,
+      height: 1.2,
+      fontWeight: FontWeight.w600,
+      color: g.text,
+    );
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 9, 6, 9),
       decoration: BoxDecoration(
         color: g.control,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(boxRadius),
       ),
       child: Row(children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(translate(label),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: g.textDim)),
-              const SizedBox(height: 2),
-              TextField(
-                controller: controller,
-                readOnly: true,
-                maxLines: 1,
-                style: TextStyle(
-                    fontSize: fontSize,
-                    height: 1.2,
-                    fontWeight: FontWeight.w600,
-                    color: g.text),
-                decoration: const InputDecoration(
-                  filled: false,
-                  isCollapsed: true,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
+          child: maskUntilHover
+              ? RevealablePasswordText(
+                  controller: controller,
+                  style: valueStyle,
+                  header: Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(translate(label),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: g.textDim)),
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(translate(label),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: g.textDim)),
+                    const SizedBox(height: 2),
+                    TextField(
+                      controller: controller,
+                      readOnly: true,
+                      maxLines: 1,
+                      style: valueStyle,
+                      decoration: const InputDecoration(
+                        filled: false,
+                        isCollapsed: true,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                      ),
+                    ).workaroundFreezeLinuxMint(),
+                  ],
                 ),
-              ).workaroundFreezeLinuxMint(),
-            ],
-          ),
         ),
         ...actions,
       ]),
@@ -206,6 +228,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           label: 'One-time Password',
           controller: model.serverPasswd,
           fontSize: 17,
+          maskUntilHover: true,
           actions: [
             GlassIconButton(
                 icon: Icons.refresh_rounded,
@@ -476,10 +499,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     }
 
     final g = Glass.of(context);
+    final innerRadius = concentricRadius(
+      outerRadius: kGlassRadius,
+      padding: 18,
+      outerBorder: 1,
+      ownRadius: 16,
+    );
     return Padding(
       padding: EdgeInsets.only(top: marginTop > 12 ? 14 : marginTop),
       child: GlassPanel(
-        radius: 16,
+        radius: innerRadius,
         tint: g.accent,
         padding: const EdgeInsets.all(14),
         child: Column(
