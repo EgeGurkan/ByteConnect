@@ -1243,6 +1243,9 @@ pub fn do_check_software_update_with_force(force: bool) -> hbb_common::ResultTyp
 }
 
 fn latest_release_url() -> ResultType<String> {
+    if let Ok(url) = latest_release_url_from_updates_branch() {
+        return Ok(url);
+    }
     match latest_release_url_from_redirect() {
         Ok(url) => Ok(url),
         Err(first_err) => latest_release_url_from_atom().map_err(|atom_err| {
@@ -1251,6 +1254,40 @@ fn latest_release_url() -> ResultType<String> {
             )
         }),
     }
+}
+
+fn latest_release_url_from_updates_branch() -> ResultType<String> {
+    use std::io::Read;
+    const MAX_JSON_BYTES: u64 = 4096;
+    let url = format!(
+        "https://raw.githubusercontent.com/{UPDATE_REPO_OWNER}/{UPDATE_REPO_NAME}/updates/latest.json"
+    );
+    let client = crate::hbbs_http::create_http_client_with_url_strict(&url)?;
+    let response = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(15))
+        .send()?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("updates/latest.json failed with HTTP status: {status}");
+    }
+    let mut bytes = Vec::new();
+    response.take(MAX_JSON_BYTES).read_to_end(&mut bytes)?;
+    let body = String::from_utf8_lossy(&bytes);
+    parse_latest_release_from_json(&body)
+        .ok_or_else(|| anyhow!("No valid release tag found in latest.json"))
+}
+
+fn parse_latest_release_from_json(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let tag = v["tag"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| v["version"].as_str().map(|ver| format!("v{}", ver.trim_start_matches('v'))))?;
+    let url = format!("{}/tag/{tag}", update_releases_url());
+    release_id_from_update_url(&url).ok()?;
+    Some(url)
 }
 
 fn latest_release_url_from_redirect() -> ResultType<String> {
@@ -3812,5 +3849,14 @@ mod tests {
             parse_latest_release_from_atom("<entry><link href=\"https://github.com/other/repo/releases/tag/v9.9.9\"/></entry>"),
             None
         );
+        assert_eq!(
+            parse_latest_release_from_json(r#"{"version":"1.6.1","tag":"v1.6.1"}"#).as_deref(),
+            Some("https://github.com/EgeGurkan/ByteConnect/releases/tag/v1.6.1")
+        );
+        assert_eq!(
+            parse_latest_release_from_json(r#"{"version":"1.6.1"}"#).as_deref(),
+            Some("https://github.com/EgeGurkan/ByteConnect/releases/tag/v1.6.1")
+        );
+        assert_eq!(parse_latest_release_from_json(r#"{"tag":"../evil"}"#), None);
     }
 }

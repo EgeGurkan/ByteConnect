@@ -1055,7 +1055,10 @@ class _Safety extends StatefulWidget {
 class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
-  bool locked = bind.mainIsInstalled();
+  // Security settings are directly editable unless the user explicitly set an Unlock PIN.
+  bool locked = bind.mainIsInstalled() &&
+      bind.mainGetUnlockPin().isNotEmpty &&
+      !isUnlockPinDisabled();
   final scrollController = ScrollController();
 
   @override

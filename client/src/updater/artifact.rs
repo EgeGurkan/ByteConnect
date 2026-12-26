@@ -107,6 +107,12 @@ pub fn verified_update_artifact_for_download_url(
         .ok_or_else(|| hbb_common::anyhow::anyhow!("update artifact was not verified"))
 }
 
+pub(super) fn update_metadata_base_url(release_id: &str) -> String {
+    format!(
+        "https://raw.githubusercontent.com/{UPDATE_REPO_OWNER}/{UPDATE_REPO_NAME}/updates/{release_id}/"
+    )
+}
+
 pub(super) fn verified_update_artifact_from_release_page_url(
     update_url: &str,
     query: &UpdateArtifactQuery<'_>,
@@ -115,10 +121,8 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     let display_version = display_version_from_release_id(&release_id)?;
     let expected_artifact_url_prefix =
         format!("{}/download/{release_id}/", update_releases_url());
-    let metadata_url = format!("{expected_artifact_url_prefix}byteconnect-update.json");
-    let signature_url = format!("{metadata_url}.sig");
-    let metadata_bytes = fetch_update_sidecar_bytes(&metadata_url)?;
-    let signature_bytes = fetch_update_sidecar_bytes(&signature_url)?;
+    let (metadata_bytes, signature_bytes) =
+        fetch_update_metadata_and_signature(&release_id, &expected_artifact_url_prefix)?;
     let requirements = UpdateMetadataRequirements {
         expected_version: display_version.as_str(),
         expected_release_id: release_id.as_str(),
@@ -126,6 +130,29 @@ pub(super) fn verified_update_artifact_from_release_page_url(
         artifact: *query,
     };
     crate::update_metadata::verify_update_metadata(&metadata_bytes, &signature_bytes, requirements)
+}
+
+fn fetch_update_metadata_and_signature(
+    release_id: &str,
+    release_prefix: &str,
+) -> ResultType<(Vec<u8>, Vec<u8>)> {
+    let raw_prefix = update_metadata_base_url(release_id);
+    let try_prefix = |prefix: &str| -> ResultType<(Vec<u8>, Vec<u8>)> {
+        let metadata_url = format!("{prefix}byteconnect-update.json");
+        let signature_url = format!("{metadata_url}.sig");
+        Ok((
+            fetch_update_sidecar_bytes(&metadata_url)?,
+            fetch_update_sidecar_bytes(&signature_url)?,
+        ))
+    };
+    match try_prefix(&raw_prefix) {
+        Ok(pair) => Ok(pair),
+        Err(raw_err) => try_prefix(release_prefix).map_err(|rel_err| {
+            hbb_common::anyhow::anyhow!(
+                "Failed to fetch update metadata (updates branch: {raw_err}; release: {rel_err})"
+            )
+        }),
+    }
 }
 
 fn fetch_update_sidecar_bytes(url: &str) -> ResultType<Vec<u8>> {
@@ -228,6 +255,14 @@ fn is_plain_update_filename(filename: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_metadata_base_url_points_to_updates_branch() {
+        assert_eq!(
+            update_metadata_base_url("v1.6.1"),
+            "https://raw.githubusercontent.com/EgeGurkan/ByteConnect/updates/v1.6.1/"
+        );
+    }
 
     #[test]
     fn update_download_file_accepts_expected_github_asset_urls() {
