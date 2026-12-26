@@ -332,6 +332,9 @@ class _Room extends StatelessWidget {
           // move them cleanly into the left-of-title menu button just like on mobile.
           final compactRoom = isMobile ||
               !_roomActionsFitOneLine(context, entries, constraints.maxWidth);
+          // On small screens (phones), tuck Ping and Chat into the member ⋮ menu so
+          // the latency status line is never squeezed; tablets and PC keep them inline.
+          final compactMember = isMobile && constraints.maxWidth < 540;
           final memberOrder = lanModel.memberOrderOf(r.rid);
           final ordered = lanModel.orderedMembers(r);
           final selfMembers = ordered.where((m) => m.me).toList();
@@ -365,7 +368,8 @@ class _Room extends StatelessWidget {
               ],
               title('Members', ordered.length),
               ..._rows(g, [
-                for (final m in selfMembers) _member(context, g, m),
+                for (final m in selfMembers)
+                  _member(context, g, m, compactMember: compactMember),
               ]),
               if (selfMembers.isNotEmpty && otherMembers.isNotEmpty)
                 Divider(
@@ -404,6 +408,7 @@ class _Room extends StatelessWidget {
                       m,
                       reorderIndex: idx,
                       showDragHandle: showManualHandles,
+                      compactMember: compactMember,
                     );
                     return Column(
                       key: ValueKey('lan-member-${r.rid}-${m.id}'),
@@ -423,7 +428,8 @@ class _Room extends StatelessWidget {
                 )
               else
                 ..._rows(g, [
-                  for (final m in otherMembers) _member(context, g, m),
+                  for (final m in otherMembers)
+                    _member(context, g, m, compactMember: compactMember),
                 ]),
             ]
           ]);
@@ -906,6 +912,7 @@ class _Room extends StatelessWidget {
     LanMember m, {
     int? reorderIndex,
     bool showDragHandle = false,
+    bool compactMember = false,
   }) {
     final node = r.nodes[m.ip];
     final known = linkModel.status.device(m.device);
@@ -934,11 +941,12 @@ class _Room extends StatelessWidget {
     kick() => _confirm('${translate('Remove from room')}: ${m.name}',
         'kick-tip', () => _do(_call('kick', {'member': m.id})));
     final talk = [
-      if (other)
+      if (other && !compactMember)
         button(Icons.network_ping_rounded, 'Send ping', ping),
       if (hasDeviceId) ...[
-        button(
-            Icons.chat_bubble_outline_rounded, 'Send message', () => _write(m)),
+        if (!compactMember)
+          button(Icons.chat_bubble_outline_rounded, 'Send message',
+              () => _write(m)),
         button(Icons.desktop_windows_outlined, 'Connect',
             () => connect(context, m.device)),
         button(Icons.drive_file_move_outlined, 'Transfer file',
@@ -1020,11 +1028,17 @@ class _Room extends StatelessWidget {
                 child: _popup(
                     g,
                     [
-                      if (other)
+                      if (compactMember && other)
                         (
                           Icons.network_ping_rounded,
                           translate('Send ping'),
                           ping
+                        ),
+                      if (compactMember && hasDeviceId)
+                        (
+                          Icons.chat_bubble_outline_rounded,
+                          translate('Send message'),
+                          () => _write(m)
                         ),
                       if (canAdd)
                         (

@@ -25,7 +25,6 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
-import 'package:pull_down_button/pull_down_button.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
@@ -94,6 +93,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   RelativeRect? mobileTabContextMenuPos;
 
   final isOptVisiableFixed = isOptionFixed(kOptionPeerTabVisible);
+  final _phoneSearchOpen = false.obs;
 
   _PeerTabPageState() {
     _loadLocalOptions();
@@ -129,6 +129,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
     }
 
+    final isPhoneBar = isMobile && MediaQuery.of(context).size.width < 600;
     return Column(
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -136,8 +137,8 @@ class _PeerTabPageState extends State<PeerTabPage>
         Obx(() => SizedBox(
               height: 36,
               child: Container(
-                padding: stateGlobal.isPortrait.isTrue
-                    ? EdgeInsets.symmetric(horizontal: 2)
+                padding: isPhoneBar
+                    ? const EdgeInsets.symmetric(horizontal: 2)
                     : null,
                 child: selectionWrap(Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
@@ -145,14 +146,14 @@ class _PeerTabPageState extends State<PeerTabPage>
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
-                      ..._portraitRightActions(context)
+                    if (isPhoneBar)
+                      ..._phoneRightActions(context)
                     else
                       ..._landscapeRightActions(context)
                   ],
                 )),
               ),
-            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
+            ).paddingOnly(right: isPhoneBar ? 0 : 12)),
         _createPeersView(),
       ],
     );
@@ -691,7 +692,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         offstage: !_canSelect(model),
         child: _createMultiSelection(),
       ),
-      _createPeerViewTypeSwitch(context),
+      if (stateGlobal.isPortrait.isFalse) _createPeerViewTypeSwitch(context),
       PeerSortDropdown(isRecent: model.currentTab == PeerTabIndex.recent.index),
       Offstage(
         offstage: !_showWebConsole(model),
@@ -704,111 +705,262 @@ class _PeerTabPageState extends State<PeerTabPage>
     ];
   }
 
-  List<Widget> _portraitRightActions(BuildContext context) {
+  /// Compact phone toolbar: puts all tab actions and sorting neatly inside one dropdown button,
+  /// while tablets (>= 600dp) and PC keep all toolbar icons visible inline.
+  List<Widget> _phoneRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
-    if (model.currentTab == PeerTabIndex.bridge.index) {
-      return [
-        _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
-        const LanRoomSortDropdown(),
-      ];
-    }
-    final screenWidth = MediaQuery.of(context).size.width;
-    final leftIconSize = Theme.of(context).iconTheme.size ?? 24;
-    final leftActionsSize =
-        (leftIconSize + (4 + 4) * 2) * model.visibleEnabledOrderedIndexs.length;
-    final availableWidth = screenWidth - 10 * 2 - leftActionsSize - 2 * 2;
-    final searchWidth = 120;
-    final otherActionWidth = 18 + 16;
-
-    dropDown(List<Widget> menus) {
-      final padding = 6.0;
-      final textColor = Theme.of(context).textTheme.titleLarge?.color;
-      return PullDownButton(
-        buttonBuilder:
-            (BuildContext context, Future<void> Function() showMenu) {
-          return _hoverAction(
-            context: context,
-            toolTip: translate('More'),
-            child: SvgPicture.asset(
-              "assets/chevron_up_chevron_down.svg",
-              width: 18,
-              height: 18,
-              colorFilter: svgColor(textColor),
-            ),
-            onTap: showMenu,
-          );
-        },
-        routeTheme: PullDownMenuRouteTheme(
-            width: menus.length * (otherActionWidth + padding * 2) * 1.0),
-        itemBuilder: (context) => [
-          PullDownMenuEntryImpl(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: menus
-                  .map((e) =>
-                      Material(child: e.paddingSymmetric(horizontal: padding)))
-                  .toList(),
-            ),
-          )
-        ],
-      );
-    }
-
-    // Always show search, refresh
-    List<Widget> actions = [
-      const PeerSearchBar(),
-      if (_canAdd(model)) _createAddDevice(model),
-      if (model.currentTab == PeerTabIndex.recent.index)
-        _createRefresh(index: PeerTabIndex.recent, loading: _recentRefreshing),
-      if (model.currentTab == PeerTabIndex.fav.index)
-        _createRefresh(index: PeerTabIndex.fav, loading: _favRefreshing),
-      if (model.currentTab == PeerTabIndex.group.index)
-        _createRefresh(index: PeerTabIndex.group, loading: _groupRefreshing),
-      if (model.currentTab == PeerTabIndex.ab.index)
-        _createRefresh(
-            index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
-      if (model.currentTab == PeerTabIndex.lan.index)
-        _createRefresh(index: PeerTabIndex.lan, loading: _searching),
+    final isBridge = model.currentTab == PeerTabIndex.bridge.index;
+    final showSearch =
+        !isBridge && (_phoneSearchOpen.value || peerSearchText.value.isNotEmpty);
+    return [
+      if (showSearch)
+        PeerSearchBar(
+          initiallyOpen: true,
+          onClose: () => _phoneSearchOpen.value = false,
+        ).marginOnly(right: 2),
+      _phoneActionsDropdown(context, model),
     ];
-    final List<Widget> dynamicActions = [
-      if (_canSelect(model)) _createMultiSelection(),
-      PeerSortDropdown(isRecent: model.currentTab == PeerTabIndex.recent.index),
-      if (_showWebConsole(model)) _openWebConsole(),
-      if (model.currentTab == PeerTabIndex.ab.index) _toggleTags()
-    ];
-    final rightWidth = availableWidth -
-        searchWidth -
-        (actions.length - 1) * otherActionWidth;
-    final availablePositions = rightWidth ~/ otherActionWidth;
+  }
 
-    if (availablePositions < dynamicActions.length &&
-        dynamicActions.length > 1) {
-      if (availablePositions < 2) {
-        actions.addAll([
-          dropDown(dynamicActions),
-        ]);
-      } else {
-        actions.addAll([
-          ...dynamicActions.sublist(0, availablePositions - 1),
-          dropDown(dynamicActions.sublist(availablePositions - 1)),
-        ]);
+  bool _isCurrentTabRefreshing(int tab) {
+    if (tab == PeerTabIndex.recent.index) return _recentRefreshing.value;
+    if (tab == PeerTabIndex.fav.index) return _favRefreshing.value;
+    if (tab == PeerTabIndex.group.index) return _groupRefreshing.value;
+    if (tab == PeerTabIndex.lan.index) return _searching.value;
+    if (tab == PeerTabIndex.bridge.index) return _bridgeRefreshing.value;
+    if (tab == PeerTabIndex.ab.index) {
+      return gFFI.abModel.currentAbLoading.value;
+    }
+    return false;
+  }
+
+  Widget _phoneActionsDropdown(BuildContext context, PeerTabModel model) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    var menuPos = const RelativeRect.fromLTRB(0, 0, 0, 0);
+
+    List<PopupMenuEntry> buildItems() {
+      final g = Glass.of(context);
+      final isBridge = model.currentTab == PeerTabIndex.bridge.index;
+      final isRecent = model.currentTab == PeerTabIndex.recent.index;
+      final items = <PopupMenuEntry>[];
+
+      PopupMenuItem actionItem(
+        IconData icon,
+        String label,
+        VoidCallback? onTap, {
+        bool enabled = true,
+      }) {
+        final color = enabled ? g.text : g.textDim.withOpacity(0.45);
+        return PopupMenuItem(
+          height: 40,
+          enabled: enabled,
+          onTap: enabled ? onTap : null,
+          child: Row(children: [
+            Icon(icon, size: 18, color: enabled ? g.textDim : color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 14, color: color),
+              ),
+            ),
+          ]),
+        );
       }
-    } else {
-      actions.addAll(dynamicActions);
+
+      if (isBridge) {
+        items.add(actionItem(
+          Icons.refresh_rounded,
+          translate('Refresh'),
+          () => entries[model.currentTab].load?.call(),
+        ));
+        items.add(const PopupMenuDivider(height: 10));
+        items.add(_menuTitle(context, 'Sort by'));
+        final mode = lanModel.sortMode.value;
+        final asc = lanModel.sortAscending.value;
+        final rooms = lanModel.status.value.rooms;
+
+        PopupMenuItem roomSortItem(
+            LanRoomSort target, String label, IconData icon) {
+          final chosen = mode == target;
+          final color = chosen ? g.accent : g.text;
+          return PopupMenuItem(
+            height: 38,
+            onTap: () => lanModel.selectSort(target, rooms),
+            child: Row(children: [
+              Icon(icon, size: 17, color: color),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  translate(label),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: chosen ? FontWeight.w600 : FontWeight.w400,
+                    color: color,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (chosen && target != LanRoomSort.custom)
+                Icon(
+                  asc
+                      ? Icons.arrow_upward_rounded
+                      : Icons.arrow_downward_rounded,
+                  size: 16,
+                  color: g.accent,
+                )
+              else
+                Icon(
+                  Icons.check_rounded,
+                  size: 18,
+                  color: chosen ? g.accent : Colors.transparent,
+                ),
+            ]),
+          );
+        }
+
+        items.add(roomSortItem(
+            LanRoomSort.joined, 'Join time', Icons.schedule_rounded));
+        items.add(roomSortItem(LanRoomSort.alphabetical, 'Alphabetical',
+            Icons.sort_by_alpha_rounded));
+        items.add(roomSortItem(LanRoomSort.custom, 'Custom order',
+            Icons.drag_indicator_rounded));
+        return items;
+      }
+
+      items.add(actionItem(
+        Icons.search_rounded,
+        translate('Search'),
+        () => _phoneSearchOpen.value = true,
+      ));
+      if (_canAdd(model)) {
+        items.add(actionItem(
+          Icons.add_rounded,
+          translate(_isFav(model) ? 'Add to Favorites' : 'Add device'),
+          _isFav(model) ? showAddFavorites : showAddDevice,
+        ));
+      }
+      items.add(actionItem(
+        Icons.refresh_rounded,
+        translate('Refresh'),
+        () {
+          if (model.currentTab < entries.length) {
+            entries[model.currentTab].load?.call();
+          }
+        },
+      ));
+      if (_canSelect(model)) {
+        final hasPeers = model.currentTabCachedPeers.isNotEmpty;
+        items.add(actionItem(
+          Icons.check_box_outlined,
+          translate('Select'),
+          () => model.setMultiSelectionMode(true),
+          enabled: hasPeers,
+        ));
+      }
+      if (_showWebConsole(model)) {
+        items.add(actionItem(
+          Icons.open_in_new,
+          translate('ab_web_console_tip'),
+          () async {
+            final url = await bind.mainGetApiServer();
+            if (await canLaunchUrlString(url)) {
+              launchUrlString(url);
+            }
+          },
+        ));
+      }
+      if (model.currentTab == PeerTabIndex.ab.index) {
+        items.add(actionItem(
+          Icons.tag_rounded,
+          translate('Toggle Tags'),
+          () async {
+            await bind.mainSetLocalOption(
+                key: kOptionHideAbTagsPanel,
+                value: hideAbTagsPanel.value ? defaultOptionNo : "Y");
+            hideAbTagsPanel.value = !hideAbTagsPanel.value;
+          },
+        ));
+      }
+
+      items.add(const PopupMenuDivider(height: 10));
+      items.add(_menuTitle(context, 'Sort by'));
+      final values =
+          isRecent ? PeerSortType.recentValues : PeerSortType.values;
+      final active = isRecent ? recentPeerSort : peerSort;
+      final optionKey =
+          isRecent ? kOptionRecentPeerSorting : kOptionPeerSorting;
+      for (final e in values) {
+        items.add(_menuChoice(context, e, active.value == e, onTap: () async {
+          active.value = e;
+          await bind.setLocalFlutterOption(k: optionKey, v: e);
+        }));
+      }
+      return items;
     }
-    return actions;
+
+    return Obx(() {
+      final spinning = _isCurrentTabRefreshing(model.currentTab);
+      return _hoverAction(
+        context: context,
+        toolTip: translate('More'),
+        onTapDown: (details) {
+          final x = details.globalPosition.dx;
+          final y = details.globalPosition.dy;
+          menuPos = RelativeRect.fromLTRB(x, y, x, y);
+        },
+        onTap: () => showMenu(
+          context: context,
+          position: menuPos,
+          items: buildItems(),
+          elevation: 0,
+        ),
+        child: spinning
+            ? SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Glass.of(context).accent,
+                ),
+              )
+            : SvgPicture.asset(
+                "assets/chevron_up_chevron_down.svg",
+                width: 18,
+                height: 18,
+                colorFilter: svgColor(textColor),
+              ),
+      );
+    });
   }
 }
 
 class PeerSearchBar extends StatefulWidget {
-  const PeerSearchBar({Key? key}) : super(key: key);
+  final bool initiallyOpen;
+  final VoidCallback? onClose;
+  const PeerSearchBar({Key? key, this.initiallyOpen = false, this.onClose})
+      : super(key: key);
 
   @override
   State<StatefulWidget> createState() => _PeerSearchBarState();
 }
 
 class _PeerSearchBarState extends State<PeerSearchBar> {
-  var drawer = false;
+  late bool drawer;
+
+  @override
+  void initState() {
+    super.initState();
+    drawer = widget.initiallyOpen;
+  }
+
+  @override
+  void didUpdateWidget(covariant PeerSearchBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initiallyOpen && !drawer) {
+      drawer = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -839,7 +991,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
           extentOffset: peerSearchTextController.value.text.length);
     });
     return Obx(() => Container(
-          width: stateGlobal.isPortrait.isTrue ? 120 : 170,
+          width: stateGlobal.isPortrait.isTrue ? 112 : 170,
           decoration: BoxDecoration(
             color: Glass.of(context).control,
             borderRadius: BorderRadius.circular(kGlassControlRadius),
@@ -896,6 +1048,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                           peerSearchText.value = "";
                           drawer = false;
                         });
+                        widget.onClose?.call();
                       },
                       icon: Tooltip(
                           message: translate('Close'),
@@ -1036,36 +1189,38 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
     final active = widget.isRecent ? recentPeerSort : peerSort;
     final optionKey =
         widget.isRecent ? kOptionRecentPeerSorting : kOptionPeerSorting;
-    final List<PopupMenuEntry> items = [
-      _menuTitle(context, 'Sort by'),
-      for (final e in values)
-        _menuChoice(context, e, active.value == e, onTap: () async {
-          active.value = e;
-          setState(() {});
-          await bind.setLocalFlutterOption(k: optionKey, v: e);
-        }),
-    ];
+    return Obx(() {
+      final List<PopupMenuEntry> items = [
+        _menuTitle(context, 'Sort by'),
+        for (final e in values)
+          _menuChoice(context, e, active.value == e, onTap: () async {
+            active.value = e;
+            setState(() {});
+            await bind.setLocalFlutterOption(k: optionKey, v: e);
+          }),
+      ];
 
-    var menuPos = RelativeRect.fromLTRB(0, 0, 0, 0);
-    return _hoverAction(
-      context: context,
-      toolTip: translate('Sort by'),
-      child: Icon(
-        Icons.sort_rounded,
-        size: 18,
-      ),
-      onTapDown: (details) {
-        final x = details.globalPosition.dx;
-        final y = details.globalPosition.dy;
-        menuPos = RelativeRect.fromLTRB(x, y, x, y);
-      },
-      onTap: () => showMenu(
+      var menuPos = RelativeRect.fromLTRB(0, 0, 0, 0);
+      return _hoverAction(
         context: context,
-        position: menuPos,
-        items: items,
-        elevation: 0,
-      ),
-    );
+        toolTip: translate('Sort by'),
+        child: Icon(
+          Icons.sort_rounded,
+          size: 18,
+        ),
+        onTapDown: (details) {
+          final x = details.globalPosition.dx;
+          final y = details.globalPosition.dy;
+          menuPos = RelativeRect.fromLTRB(x, y, x, y);
+        },
+        onTap: () => showMenu(
+          context: context,
+          position: menuPos,
+          items: items,
+          elevation: 0,
+        ),
+      );
+    });
   }
 }
 
@@ -1318,15 +1473,4 @@ Widget _hoverAction(
               child: Container(padding: padding, child: child))),
     ),
   );
-}
-
-class PullDownMenuEntryImpl extends StatelessWidget
-    implements PullDownMenuEntry {
-  final Widget child;
-  const PullDownMenuEntryImpl({super.key, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return child;
-  }
 }
