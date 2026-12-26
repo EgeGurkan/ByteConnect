@@ -5127,6 +5127,8 @@ pub trait Interface: Send + Sync + Clone + 'static + Sized {
         peer: &mut Stream,
     );
     async fn handle_test_delay(&self, t: TestDelay, peer: &mut Stream);
+    /// For a caller that sends the answer itself.
+    fn on_test_delay(&self, _t: &TestDelay) {}
 
     fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>>;
 

@@ -8,6 +8,7 @@ use sodiumoxide::crypto::{
     secretbox::{self, Key, Nonce},
 };
 use std::{
+    collections::VecDeque,
     io::{self, Error, ErrorKind},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ops::{Deref, DerefMut},
@@ -214,6 +215,67 @@ impl FramedStream {
             super::timeout(self.3, self.0.send(bytes)).await??;
         } else {
             self.0.send(bytes).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends, and meanwhile puts what arrives into `inbox`. Two ends that only send while their
+    /// buffers are full wait for each other for good; one end that keeps reading is enough to
+    /// prevent that. `max_inbox` bytes is where the reading stops. The end of the stream arrives
+    /// in `inbox` as an error.
+    pub async fn send_while_reading(
+        &mut self,
+        msg: &impl Message,
+        inbox: &mut VecDeque<Result<BytesMut, Error>>,
+        max_inbox: usize,
+    ) -> ResultType<()> {
+        let mut raw = msg.write_to_bytes()?;
+        if let Some(key) = self.2.as_mut() {
+            raw = key.enc(&raw);
+        }
+        let limit = self.3;
+        let mut item = Some(Bytes::from(raw));
+        let mut held: usize = inbox.iter().flatten().map(|b| b.len()).sum();
+        let mut reading = true;
+        let sending = futures::future::poll_fn(|cx| {
+            if item.is_some() {
+                match self.0.poll_ready_unpin(cx) {
+                    Poll::Ready(Ok(())) => {
+                        if let Some(bytes) = item.take() {
+                            if let Err(e) = self.0.start_send_unpin(bytes) {
+                                return Poll::Ready(Err(e));
+                            }
+                        }
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => {}
+                }
+            }
+            if item.is_none() {
+                if let Poll::Ready(res) = self.0.poll_flush_unpin(cx) {
+                    return Poll::Ready(res);
+                }
+            }
+            while reading && held < max_inbox {
+                let res = match self.0.poll_next_unpin(cx) {
+                    Poll::Ready(Some(Ok(mut bytes))) => match self.2.as_mut() {
+                        Some(key) => key.dec(&mut bytes).map(|_| bytes),
+                        None => Ok(bytes),
+                    },
+                    Poll::Ready(Some(Err(e))) => Err(e),
+                    Poll::Ready(None) => Err(ErrorKind::UnexpectedEof.into()),
+                    Poll::Pending => break,
+                };
+                reading = res.is_ok();
+                held += res.as_ref().map_or(0, |b| b.len());
+                inbox.push_back(res);
+            }
+            Poll::Pending
+        });
+        if limit > 0 {
+            super::timeout(limit, sending).await??;
+        } else {
+            sending.await?;
         }
         Ok(())
     }

@@ -1939,13 +1939,17 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         }
     }
 
+    fn on_test_delay(&self, t: &TestDelay) {
+        self.update_quality_status(QualityStatus {
+            delay: Some(t.last_delay as _),
+            target_bitrate: Some(t.target_bitrate as _),
+            ..Default::default()
+        });
+    }
+
     async fn handle_test_delay(&self, t: TestDelay, peer: &mut Stream) {
         if !t.from_client {
-            self.update_quality_status(QualityStatus {
-                delay: Some(t.last_delay as _),
-                target_bitrate: Some(t.target_bitrate as _),
-                ..Default::default()
-            });
+            self.on_test_delay(&t);
             handle_test_delay(t, peer).await;
         }
     }

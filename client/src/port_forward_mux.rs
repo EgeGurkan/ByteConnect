@@ -416,13 +416,14 @@ mod tunnel {
     use super::*;
     use crate::client::Interface;
     use hbb_common::{
+        bytes::BytesMut,
         config::READ_TIMEOUT,
         protobuf::Message as _,
         tokio::net::TcpStream,
         Stream,
     };
     use std::{
-        collections::HashMap,
+        collections::{HashMap, VecDeque},
         sync::atomic::{AtomicI32, Ordering},
         time::Duration,
     };
@@ -434,6 +435,9 @@ mod tunnel {
     /// Distinct reasons remembered at once, so the dialog count stays bounded
     /// however the peer varies the text it sends.
     const MAX_REPORTED_OPEN_ERRORS: usize = 8;
+
+    /// What every channel together may have in flight towards us.
+    const MAX_INBOX: usize = MAX_CHANNELS * CHANNEL_WINDOW as usize;
 
     // Internal state only; `Claim` is the API listeners see.
     enum TunnelState {
@@ -695,6 +699,9 @@ mod tunnel {
     /// Random order is safe only because nothing order-sensitive is split
     /// across the queues: `open`, `data` and `close` share the data queue and
     /// the control queue carries `window_update` alone.
+    ///
+    /// The peer does not read while it sends. So this end must: with both of them only sending into
+    /// full buffers, the tunnel would stand still for good.
     async fn tunnel_loop(
         mut stream: Stream,
         // Drives a KCP stream's UDP I/O; dropping it kills the stream.
@@ -706,47 +713,62 @@ mod tunnel {
         state: watch::Sender<TunnelState>,
         mut lifetime: watch::Receiver<()>,
     ) {
+        enum Event {
+            Send(Message),
+            Read(Option<Result<BytesMut, std::io::Error>>),
+            WindowClosed,
+        }
+        // What arrived during a send. Emptied before anything else is sent or read, so it stays in
+        // order and small; the channel windows bound what an honest peer can put here.
+        let mut inbox = VecDeque::new();
         let err = loop {
-            tokio::select! {
-                Some(msg) = control_rx.recv() => {
-                    if let Err(e) = stream.send(&msg).await {
-                        break format!("send failed: {}", e);
-                    }
+            let event = if let Some(res) = inbox.pop_front() {
+                Event::Read(Some(res))
+            } else {
+                tokio::select! {
+                    Some(msg) = control_rx.recv() => Event::Send(msg),
+                    res = stream.next_timeout(READ_TIMEOUT) => Event::Read(res),
+                    Some(msg) = data_rx.recv() => Event::Send(msg),
+                    _ = lifetime.changed() => Event::WindowClosed,
                 }
-                res = stream.next_timeout(READ_TIMEOUT) => match res {
-                    Some(Ok(bytes)) => {
-                        let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue };
-                        match msg.union {
-                            Some(message::Union::PortForwardChannel(ch)) => {
-                                if let Some(err) = handle.on_frame(ch) {
-                                    interface.on_error(&err);
-                                }
+            };
+            let out = match event {
+                Event::Send(msg) => msg,
+                Event::Read(Some(Ok(bytes))) => {
+                    let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue };
+                    match msg.union {
+                        Some(message::Union::PortForwardChannel(ch)) => {
+                            if let Some(err) = handle.on_frame(ch) {
+                                interface.on_error(&err);
                             }
-                            Some(message::Union::TestDelay(t)) => {
-                                interface.handle_test_delay(t, &mut stream).await;
-                            }
-                            Some(message::Union::Misc(misc)) => {
-                                if let Some(misc::Union::CloseReason(r)) = misc.union {
-                                    break format!("closed by peer: {}", r);
-                                }
-                            }
-                            _ => {}
+                            continue;
                         }
-                    }
-                    Some(Err(e)) => break format!("read failed: {}", e),
-                    None => break "timeout or reset by the peer".to_owned(),
-                },
-                Some(msg) = data_rx.recv() => {
-                    if let Err(e) = stream.send(&msg).await {
-                        break format!("send failed: {}", e);
+                        Some(message::Union::TestDelay(t)) if !t.from_client => {
+                            interface.on_test_delay(&t);
+                            let mut reply = Message::new();
+                            reply.set_test_delay(t);
+                            reply
+                        }
+                        Some(message::Union::Misc(misc)) => {
+                            if let Some(misc::Union::CloseReason(r)) = misc.union {
+                                break format!("closed by peer: {}", r);
+                            }
+                            continue;
+                        }
+                        _ => continue,
                     }
                 }
-                _ = lifetime.changed() => {
+                Event::Read(Some(Err(e))) => break format!("read failed: {}", e),
+                Event::Read(None) => break "timeout or reset by the peer".to_owned(),
+                Event::WindowClosed => {
                     if kcp.is_some() {
                         send_kcp_close_reason(&mut stream).await;
                     }
-                    break "window closed".to_owned()
+                    break "window closed".to_owned();
                 }
+            };
+            if let Err(e) = stream.send_while_reading(&out, &mut inbox, MAX_INBOX).await {
+                break format!("send failed: {}", e);
             }
         };
         log::info!("port forward tunnel ended: {}", err);
@@ -1374,6 +1396,48 @@ mod tests {
                 }
                 bulk_reader.await.unwrap();
                 let _bulk_wr = bulk_writer.await.unwrap();
+            });
+        }
+
+        /// Both ends of a slow link have a lot to send at once. The peer reads nothing while it
+        /// sends, so an end that did the same would leave each waiting for the other for good.
+        #[test]
+        fn full_buffers_in_both_directions_do_not_lock_the_tunnel() {
+            rt().block_on(async {
+                let addr = "127.0.0.1:1".parse().unwrap();
+                let (ours, theirs) = tokio::io::duplex(16 * 1024);
+                let port = echo_target().await;
+                fake_controlled(
+                    Stream::Tcp(FramedStream::from(theirs, addr)),
+                    format!("127.0.0.1:{}", port),
+                );
+                let t = Tunnel::new();
+                t.claim();
+                let h = t.set_muxed(Stream::Tcp(FramedStream::from(ours, addr)), None, NoUi::default());
+                let mut jobs = Vec::new();
+                for i in 0..4u8 {
+                    let (app, sock) = local_pair().await;
+                    h.open("127.0.0.1", port as i32, sock, vec![]).unwrap();
+                    jobs.push(tokio::spawn(async move {
+                        let (mut rd, mut wr) = app.into_split();
+                        let sent = vec![i; 2 << 20];
+                        let expected = sent.clone();
+                        let writer = tokio::spawn(async move {
+                            wr.write_all(&sent).await.unwrap();
+                            wr
+                        });
+                        let mut back = vec![0u8; expected.len()];
+                        rd.read_exact(&mut back).await.unwrap();
+                        assert!(back == expected);
+                        writer.await.unwrap()
+                    }));
+                }
+                for job in jobs {
+                    tokio::time::timeout(std::time::Duration::from_secs(20), job)
+                        .await
+                        .expect("the tunnel is locked")
+                        .unwrap();
+                }
             });
         }
 

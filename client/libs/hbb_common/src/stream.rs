@@ -265,6 +265,21 @@ impl Stream {
         }
     }
 
+    /// See `tcp::FramedStream::send_while_reading`. The other transports just send.
+    #[inline]
+    pub async fn send_while_reading(
+        &mut self,
+        msg: &impl protobuf::Message,
+        inbox: &mut std::collections::VecDeque<Result<bytes::BytesMut, std::io::Error>>,
+        max_inbox: usize,
+    ) -> ResultType<()> {
+        match self {
+            Self::Tcp(tcp) => tcp.send_while_reading(msg, inbox, max_inbox).await,
+            #[allow(unreachable_patterns)]
+            _ => self.send(msg).await,
+        }
+    }
+
     /// receive message
     #[inline]
     pub async fn next(&mut self) -> Option<Result<bytes::BytesMut, std::io::Error>> {
