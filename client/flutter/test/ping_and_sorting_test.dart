@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/floating_notice.dart';
+import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/models/lan_model.dart';
 import 'package:flutter_hbb/utils/ping.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -108,7 +109,7 @@ void main() {
     expect(res.total, 5);
     expect(res.avgMs, 16); // (12+18+20+14)/4 = 16
     expect(res.direct, true);
-    expect(floatingNotices.pingSession.value?.avgMs, 16);
+    expect(floatingNotices.latestPingSession?.avgMs, 16);
 
     final offlineRes = await pingDevice(
       id: 'pc-off',
@@ -302,7 +303,79 @@ void main() {
     );
     expect(calls, 2);
     expect(res.running, false);
-    expect(floatingNotices.pingSession.value, null);
+    expect(floatingNotices.pingSessions, isEmpty);
+  });
+
+  test('pingDevice stacks concurrent pings for different devices independently',
+      () async {
+    floatingNotices.clear();
+    final f1 = pingDevice(
+      id: 'pc-alpha',
+      name: 'Alpha PC',
+      count: 3,
+      interval: const Duration(milliseconds: 10),
+      syncStatus: false,
+      ask: (_) async => {
+        'ok': true,
+        'online': true,
+        'attempts': [
+          {'ok': true, 'ms': 11, 'direct': true}
+        ],
+      },
+    );
+    final f2 = pingDevice(
+      id: 'pc-beta',
+      name: 'Beta Tablet',
+      count: 3,
+      interval: const Duration(milliseconds: 10),
+      syncStatus: false,
+      ask: (_) async => {
+        'ok': true,
+        'online': true,
+        'attempts': [
+          {'ok': true, 'ms': 24, 'direct': false}
+        ],
+      },
+    );
+
+    final results = await Future.wait([f1, f2]);
+    expect(results[0].avgMs, 11);
+    expect(results[1].avgMs, 24);
+    expect(floatingNotices.pingSessions.length, 2);
+    expect(
+      floatingNotices.pingSessions.map((s) => s.deviceId).toSet(),
+      {'pc-alpha', 'pc-beta'},
+    );
+
+    // Re-pinging an already shown device updates/replaces its card rather than duplicating it.
+    await pingDevice(
+      id: 'pc-alpha',
+      name: 'Alpha PC',
+      count: 2,
+      interval: Duration.zero,
+      syncStatus: false,
+      ask: (_) async => {
+        'ok': true,
+        'online': true,
+        'attempts': [
+          {'ok': true, 'ms': 9, 'direct': true}
+        ],
+      },
+    );
+    expect(floatingNotices.pingSessions.length, 2);
+    expect(
+      floatingNotices.pingSessions
+          .firstWhere((s) => s.deviceId == 'pc-alpha')
+          .avgMs,
+      9,
+    );
+    floatingNotices.clear();
+  });
+
+  test('PeerSortType.recentValues includes Default plus standard sort options',
+      () {
+    expect(PeerSortType.recentValues.first, PeerSortType.recent);
+    expect(PeerSortType.recentValues, containsAll(PeerSortType.values));
   });
 
   testWidgets('FloatingPingCard renders cleanly at narrow 236px sidebar width',

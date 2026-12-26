@@ -1,6 +1,7 @@
 // The LAN bridge: rooms whose devices see each other as if they were on one local network. A device
 // can be in several of them at once.
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -123,6 +124,22 @@ class _JoinOrCreate extends StatelessWidget {
 /// Rooms of which only the first line shows.
 final _folded = <String>{}.obs;
 
+/// Starts a drag-and-drop reorder only after holding for [delay] (1 second on the room menu button),
+/// so normal taps/clicks open the menu immediately while a 1-second hold reorders on both PC and mobile.
+class _HoldReorderDragStartListener extends ReorderableDelayedDragStartListener {
+  final Duration delay;
+  const _HoldReorderDragStartListener({
+    required super.child,
+    required super.index,
+    super.enabled = true,
+    this.delay = const Duration(milliseconds: 1000),
+  });
+
+  @override
+  MultiDragGestureRecognizer createRecognizer() =>
+      DelayedMultiDragGestureRecognizer(delay: delay, debugOwner: this);
+}
+
 double _lanCardRadius() => isDesktop
     ? concentricRadius(
         outerRadius: kGlassRadius,
@@ -131,130 +148,6 @@ double _lanCardRadius() => isDesktop
         ownRadius: kGlassRadius,
       )
     : kGlassRadius;
-
-class _RoomSortBar extends StatelessWidget {
-  final List<LanRoom> rooms;
-  const _RoomSortBar(this.rooms);
-
-  @override
-  Widget build(BuildContext context) {
-    final g = Glass.of(context);
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final innerRadius = concentricRadius(
-      outerRadius: kGlassControlRadius,
-      padding: 3,
-      outerBorder: 0,
-      ownRadius: kGlassControlRadius,
-    );
-    return Obx(() {
-      final mode = lanModel.sortMode.value;
-      final asc = lanModel.sortAscending.value;
-
-      Widget pill(LanRoomSort target, String label, {IconData? icon}) {
-        final active = mode == target;
-        final showArrow = active && target != LanRoomSort.custom;
-        return Semantics(
-          button: true,
-          selected: active,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(innerRadius),
-            onTap: () => lanModel.selectSort(target, rooms),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              padding: EdgeInsets.symmetric(
-                horizontal: isMobile ? 7.5 : 10,
-                vertical: 5.5,
-              ),
-              decoration: BoxDecoration(
-                color: active
-                    ? (dark ? const Color(0x3DFFFFFF) : Colors.white)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(innerRadius),
-              ),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                if (icon != null) ...[
-                  Icon(icon,
-                      size: isMobile ? 12.5 : 14,
-                      color: active ? g.text : g.textDim),
-                  SizedBox(width: isMobile ? 3 : 4),
-                ],
-                Text(
-                  translate(label),
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: isMobile ? 11.5 : 12.5,
-                    height: 1.1,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    color: active ? g.text : g.textDim,
-                  ),
-                ),
-                if (showArrow) ...[
-                  SizedBox(width: isMobile ? 2.5 : 3.5),
-                  Icon(
-                    asc
-                        ? Icons.arrow_upward_rounded
-                        : Icons.arrow_downward_rounded,
-                    size: isMobile ? 12 : 13,
-                    color: g.accent,
-                  ),
-                ],
-              ]),
-            ),
-          ),
-        );
-      }
-
-      return Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(Icons.sort_rounded,
-                  size: isMobile ? 14.5 : 16, color: g.textDim),
-              SizedBox(width: isMobile ? 4 : 5),
-              Text(
-                translate('Sort by'),
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                    fontSize: isMobile ? 11.5 : 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: g.textDim),
-              ),
-            ]),
-            SizedBox(width: isMobile ? 6 : 8),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Container(
-                  padding: const EdgeInsets.all(2.5),
-                  decoration: BoxDecoration(
-                    color: g.control,
-                    borderRadius: BorderRadius.circular(kGlassControlRadius),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      pill(LanRoomSort.joined, 'Join time'),
-                      const SizedBox(width: 2),
-                      pill(LanRoomSort.alphabetical, 'Alphabetical'),
-                      const SizedBox(width: 2),
-                      pill(LanRoomSort.custom, 'Custom order',
-                          icon: Icons.drag_indicator_rounded),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    });
-  }
-}
 
 class _Rooms extends StatelessWidget {
   final LanStatus s;
@@ -275,7 +168,6 @@ class _Rooms extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const _JoinOrCreate(),
-                  if (rooms.isNotEmpty) _RoomSortBar(rooms),
                   if (s.invitations.isNotEmpty) ...[
                     Padding(
                       padding: const EdgeInsets.only(top: 14, left: 4),
@@ -432,103 +324,110 @@ class _Room extends StatelessWidget {
     return GlassPanel(
       radius: _lanCardRadius(),
       padding: const EdgeInsets.only(bottom: 6),
-      child: Obx(() {
-        final folded = _folded.contains(r.rid);
-        final memberOrder = lanModel.memberOrderOf(r.rid);
-        final ordered = lanModel.orderedMembers(r);
-        final selfMembers = ordered.where((m) => m.me).toList();
-        final otherMembers = ordered.where((m) => !m.me).toList();
-        final showManualHandles =
-            memberOrder.mode == LanRoomSort.custom && otherMembers.length > 1;
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          _header(context, g, s.rooms.length > 1, folded),
-          if (!folded) ...[
-            if (!isMobile) _actions(g),
-            if (!lanModel.isOn(r) &&
-                (s.rooms.length <= 1 || lanModel.vpnInPlace.value))
-              Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                  child: Text(
-                      lanModel.vpnInPlace.value
-                          ? '${translate('lan-vpn-took-over')} ${translate('lan-off-tip')}'
-                          : translate(
-                              isAndroid ? 'lan-off-android' : 'lan-off-tip'),
-                      style: TextStyle(
-                          fontSize: 13,
-                          height: 1.4,
-                          fontWeight: lanModel.vpnInPlace.value
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color:
-                              lanModel.vpnInPlace.value ? g.text : g.textDim))),
-            if (requests.isNotEmpty) ...[
-              title('Requests', requests.length),
-              ..._rows(g, [for (final q in requests) _request(g, q)]),
-            ],
-            title('Members', ordered.length),
-            ..._rows(g, [
-              for (final m in selfMembers) _member(context, g, m),
-            ]),
-            if (selfMembers.isNotEmpty && otherMembers.isNotEmpty)
-              Divider(
-                  height: 1,
-                  thickness: 1,
-                  indent: 16,
-                  endIndent: 16,
-                  color: g.hairline),
-            if (otherMembers.length > 1)
-              ReorderableListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                buildDefaultDragHandles: false,
-                onReorder: (oldIndex, newIndex) => lanModel.reorderMembers(
-                    r.rid, oldIndex, newIndex, otherMembers),
-                proxyDecorator: (child, _, animation) => AnimatedBuilder(
-                  animation: animation,
-                  builder: (context, child) {
-                    final t = Curves.easeInOut.transform(animation.value);
-                    return Transform.scale(
-                      scale: 1.0 + 0.01 * t,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: child,
-                      ),
+      child: LayoutBuilder(builder: (context, constraints) {
+        return Obx(() {
+          final folded = _folded.contains(r.rid);
+          final entries = _entries();
+          // When the window is narrowed so all room actions cannot stay on one line,
+          // move them cleanly into the left-of-title menu button just like on mobile.
+          final compactRoom = isMobile ||
+              !_roomActionsFitOneLine(context, entries, constraints.maxWidth);
+          final memberOrder = lanModel.memberOrderOf(r.rid);
+          final ordered = lanModel.orderedMembers(r);
+          final selfMembers = ordered.where((m) => m.me).toList();
+          final otherMembers = ordered.where((m) => !m.me).toList();
+          final showManualHandles =
+              memberOrder.mode == LanRoomSort.custom && otherMembers.length > 1;
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _header(context, g, s.rooms.length > 1, folded, compactRoom),
+            if (!folded) ...[
+              if (!compactRoom) _actions(g, entries),
+              if (!lanModel.isOn(r) &&
+                  (s.rooms.length <= 1 || lanModel.vpnInPlace.value))
+                Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                    child: Text(
+                        lanModel.vpnInPlace.value
+                            ? '${translate('lan-vpn-took-over')} ${translate('lan-off-tip')}'
+                            : translate(
+                                isAndroid ? 'lan-off-android' : 'lan-off-tip'),
+                        style: TextStyle(
+                            fontSize: 13,
+                            height: 1.4,
+                            fontWeight: lanModel.vpnInPlace.value
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color:
+                                lanModel.vpnInPlace.value ? g.text : g.textDim))),
+              if (requests.isNotEmpty) ...[
+                title('Requests', requests.length),
+                ..._rows(g, [for (final q in requests) _request(g, q)]),
+              ],
+              title('Members', ordered.length),
+              ..._rows(g, [
+                for (final m in selfMembers) _member(context, g, m),
+              ]),
+              if (selfMembers.isNotEmpty && otherMembers.isNotEmpty)
+                Divider(
+                    height: 1,
+                    thickness: 1,
+                    indent: 16,
+                    endIndent: 16,
+                    color: g.hairline),
+              if (otherMembers.length > 1)
+                ReorderableListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  buildDefaultDragHandles: false,
+                  onReorder: (oldIndex, newIndex) => lanModel.reorderMembers(
+                      r.rid, oldIndex, newIndex, otherMembers),
+                  proxyDecorator: (child, _, animation) => AnimatedBuilder(
+                    animation: animation,
+                    builder: (context, child) {
+                      final t = Curves.easeInOut.transform(animation.value);
+                      return Transform.scale(
+                        scale: 1.0 + 0.01 * t,
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: child,
+                  ),
+                  itemCount: otherMembers.length,
+                  itemBuilder: (context, idx) {
+                    final m = otherMembers[idx];
+                    final row = _member(
+                      context,
+                      g,
+                      m,
+                      reorderIndex: idx,
+                      showDragHandle: showManualHandles,
+                    );
+                    return Column(
+                      key: ValueKey('lan-member-${r.rid}-${m.id}'),
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (idx > 0)
+                          Divider(
+                              height: 1,
+                              thickness: 1,
+                              indent: 16,
+                              endIndent: 16,
+                              color: g.hairline),
+                        row,
+                      ],
                     );
                   },
-                  child: child,
-                ),
-                itemCount: otherMembers.length,
-                itemBuilder: (context, idx) {
-                  final m = otherMembers[idx];
-                  final row = _member(
-                    context,
-                    g,
-                    m,
-                    reorderIndex: idx,
-                    showDragHandle: showManualHandles,
-                  );
-                  return Column(
-                    key: ValueKey('lan-member-${r.rid}-${m.id}'),
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (idx > 0)
-                        Divider(
-                            height: 1,
-                            thickness: 1,
-                            indent: 16,
-                            endIndent: 16,
-                            color: g.hairline),
-                      row,
-                    ],
-                  );
-                },
-              )
-            else
-              ..._rows(g, [
-                for (final m in otherMembers) _member(context, g, m),
-              ]),
-          ]
-        ]);
+                )
+              else
+                ..._rows(g, [
+                  for (final m in otherMembers) _member(context, g, m),
+                ]),
+            ]
+          ]);
+        });
       }),
     );
   }
@@ -562,22 +461,8 @@ class _Room extends StatelessWidget {
     }
   }
 
-  Widget _dragHandle(Glass g) => ReorderableDragStartListener(
-        index: index,
-        child: Tooltip(
-          message: translate('Drag to reorder'),
-          child: MouseRegion(
-            cursor: SystemMouseCursors.grab,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(0, 6, 6, 6),
-              child: Icon(Icons.drag_indicator_rounded,
-                  size: 19, color: g.textDim.withOpacity(0.75)),
-            ),
-          ),
-        ),
-      );
-
-  Widget _header(BuildContext context, Glass g, bool many, bool folded) {
+  Widget _header(BuildContext context, Glass g, bool many, bool folded,
+      bool compactRoom) {
     final (color, text) = _state(g);
     final unread = lanModel.unread[r.rid] ?? 0;
     toggleFold() => folded ? _folded.remove(r.rid) : _folded.add(r.rid);
@@ -618,27 +503,24 @@ class _Room extends StatelessWidget {
         ]),
       ],
     );
+    final menuBtn = _roomMenuButton(g, compactRoom: compactRoom);
     return InkWell(
       hoverColor: Colors.transparent,
       onTap: toggleFold,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 14, 10),
         child: Row(children: [
-          if (canReorder) _dragHandle(g),
-          if (isMobile)
-            Padding(padding: const EdgeInsets.only(right: 10), child: _menu(g))
-          else
-            Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: _desktopSortButton(g)),
-          Expanded(
-            child: isMobile && canReorder
-                ? ReorderableDelayedDragStartListener(
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: canReorder
+                ? _HoldReorderDragStartListener(
                     index: index,
-                    child: headerTitle,
+                    delay: const Duration(milliseconds: 1000),
+                    child: menuBtn,
                   )
-                : headerTitle,
+                : menuBtn,
           ),
+          Expanded(child: headerTitle),
           Padding(
               padding: const EdgeInsets.only(right: 6),
               child: GlassIconButton(
@@ -732,32 +614,98 @@ class _Room extends StatelessWidget {
     ];
   }
 
-  Widget _actions(Glass g) => Padding(
+  bool _roomActionsFitOneLine(
+    BuildContext context,
+    List<(IconData, String, VoidCallback)> entries,
+    double maxWidth,
+  ) {
+    if (!maxWidth.isFinite) return true;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    double total = 32.0 + (entries.isEmpty ? 0 : (entries.length - 1) * 8.0);
+    for (var i = 0; i < entries.length; i++) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: entries[i].$2,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: i == 0 ? FontWeight.w600 : FontWeight.w400,
+          ),
+        ),
+        maxLines: 1,
+        textDirection: direction,
+        textScaler: textScaler,
+      )..layout();
+      total += 50.0 + painter.width;
+    }
+    return total <= maxWidth;
+  }
+
+  Widget _actions(Glass g, List<(IconData, String, VoidCallback)> entries) =>
+      Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Wrap(spacing: 8, runSpacing: 8, children: [
-          for (final (i, (icon, text, onPressed)) in _entries().indexed)
+          for (final (i, (icon, text, onPressed)) in entries.indexed)
             _action(g, icon, text, onPressed,
                 strong: i == 0 || (i == 1 && r.requests.isNotEmpty)),
         ]),
       );
 
-  /// Desktop button to the left of the room title: opens the themed dropdown list for Sorting.
-  Widget _desktopSortButton(Glass g) {
+  /// Unified left-of-title room menu button with strictly clipped concentric rounded corners.
+  /// - Wide desktop: shows member Sorting dropdown (`Katılma Zamanı`, `Alfabetik`, `Manuel`).
+  /// - Narrowed desktop: shows all collapsed room actions + member Sorting dropdown cleanly inside.
+  /// - Mobile: shows all room actions including `Sıralama` (which opens the themed sorting popup).
+  Widget _roomMenuButton(Glass g, {required bool compactRoom}) {
     final radius = concentricRadius(
       outerRadius: _lanCardRadius(),
       padding: 14,
       outerBorder: 1,
       ownRadius: kGlassControlRadius,
     );
-    final pref = lanModel.memberOrderOf(r.rid);
+    final size = isMobile ? 38.0 : 34.0;
+    final iconSize = isMobile ? 20.0 : 18.0;
+    final showBadge = compactRoom &&
+        ((lanModel.unread[r.rid] ?? 0) > 0 || r.requests.isNotEmpty);
 
-    PopupMenuItem<LanRoomSort> choice(
+    Widget clippedMenu(Widget popup) => Stack(
+          clipBehavior: Clip.none,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(radius),
+              child: Material(
+                color: g.control,
+                borderRadius: BorderRadius.circular(radius),
+                clipBehavior: Clip.antiAlias,
+                child: popup,
+              ),
+            ),
+            if (showBadge) Positioned(right: -1, top: -1, child: _dot()),
+          ],
+        );
+
+    final iconBox = SizedBox(
+      width: size,
+      height: size,
+      child: Center(
+        child: Icon(Icons.menu_rounded, size: iconSize, color: g.text),
+      ),
+    );
+
+    if (isMobile) {
+      final entries = _entries();
+      return clippedMenu(_popup(g, entries, iconBox));
+    }
+
+    final pref = lanModel.memberOrderOf(r.rid);
+    final entries = compactRoom ? _entries() : const <(IconData, String, VoidCallback)>[];
+
+    PopupMenuItem<Object> sortChoice(
         LanRoomSort mode, String label, IconData icon) {
       final active = pref.mode == mode;
       final color = active ? g.accent : g.text;
-      return PopupMenuItem<LanRoomSort>(
+      return PopupMenuItem<Object>(
         value: mode,
-        height: 38,
+        height: 36,
         child: Row(children: [
           Icon(icon, size: 17, color: color),
           const SizedBox(width: 10),
@@ -791,68 +739,66 @@ class _Room extends StatelessWidget {
       );
     }
 
-    return PopupMenuButton<LanRoomSort>(
-      tooltip: translate('Sorting'),
-      padding: EdgeInsets.zero,
-      position: PopupMenuPosition.under,
-      onSelected: (mode) => lanModel.selectMemberSort(r.rid, mode, r),
-      itemBuilder: (_) => [
-        PopupMenuItem<LanRoomSort>(
-          enabled: false,
-          height: 30,
-          child: Row(children: [
-            Icon(Icons.sort_rounded, size: 15, color: g.textDim),
-            const SizedBox(width: 7),
-            Text(
-              translate('Sorting'),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: g.textDim,
+    return clippedMenu(
+      PopupMenuButton<Object>(
+        tooltip: compactRoom ? translate('More') : translate('Sorting'),
+        padding: EdgeInsets.zero,
+        position: PopupMenuPosition.under,
+        onSelected: (val) {
+          if (val is LanRoomSort) {
+            lanModel.selectMemberSort(r.rid, val, r);
+          } else if (val is int && val >= 0 && val < entries.length) {
+            entries[val].$3();
+          }
+        },
+        itemBuilder: (_) => [
+          if (compactRoom) ...[
+            for (final (i, (icon, text, _)) in entries.indexed)
+              PopupMenuItem<Object>(
+                value: i,
+                height: 38,
+                child: Row(children: [
+                  Icon(icon,
+                      size: 18,
+                      color: i == entries.length - 1 ? Glass.error : g.textDim),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      text,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: i == entries.length - 1 ? Glass.error : g.text,
+                      ),
+                    ),
+                  ),
+                ]),
               ),
-            ),
-          ]),
-        ),
-        choice(LanRoomSort.joined, 'Join time', Icons.schedule_rounded),
-        choice(
-            LanRoomSort.alphabetical, 'Alphabetical', Icons.sort_by_alpha_rounded),
-        choice(LanRoomSort.custom, 'Manual', Icons.drag_indicator_rounded),
-      ],
-      child: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: g.control,
-          borderRadius: BorderRadius.circular(radius),
-        ),
-        child: Icon(Icons.menu_rounded, size: 18, color: g.text),
+            const PopupMenuDivider(height: 10),
+          ],
+          PopupMenuItem<Object>(
+            enabled: false,
+            height: 28,
+            child: Row(children: [
+              Icon(Icons.sort_rounded, size: 15, color: g.textDim),
+              const SizedBox(width: 7),
+              Text(
+                translate('Sorting'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: g.textDim,
+                ),
+              ),
+            ]),
+          ),
+          sortChoice(LanRoomSort.joined, 'Join time', Icons.schedule_rounded),
+          sortChoice(LanRoomSort.alphabetical, 'Alphabetical',
+              Icons.sort_by_alpha_rounded),
+          sortChoice(LanRoomSort.custom, 'Manual', Icons.drag_indicator_rounded),
+        ],
+        child: iconBox,
       ),
     );
-  }
-
-  /// On a phone the buttons would take three lines. There they are behind this one.
-  Widget _menu(Glass g) {
-    final entries = _entries();
-    final radius = concentricRadius(
-      outerRadius: _lanCardRadius(),
-      padding: 14,
-      outerBorder: 1,
-      ownRadius: kGlassControlRadius,
-    );
-    return _popup(
-        g,
-        entries,
-        Stack(clipBehavior: Clip.none, children: [
-          Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                  color: g.control,
-                  borderRadius: BorderRadius.circular(radius)),
-              child: Icon(Icons.menu_rounded, size: 20, color: g.text)),
-          if ((lanModel.unread[r.rid] ?? 0) > 0 || r.requests.isNotEmpty)
-            Positioned(right: -1, top: -1, child: _dot()),
-        ]));
   }
 
   /// [entries] in a menu that opens under [button]. The last one is the one to be careful with.
@@ -1040,6 +986,7 @@ class _Room extends StatelessWidget {
     final mobileInfo = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [_twoLines(g, m.name, how), address]);
+    final desktopInfo = _twoLines(g, m.name, how);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
       child: Row(children: [
@@ -1056,8 +1003,9 @@ class _Room extends StatelessWidget {
         if (isMobile) ...[
           Expanded(
               child: reorderIndex != null
-                  ? ReorderableDelayedDragStartListener(
+                  ? _HoldReorderDragStartListener(
                       index: reorderIndex,
+                      delay: const Duration(milliseconds: 500),
                       child: mobileInfo,
                     )
                   : mobileInfo),
@@ -1065,31 +1013,51 @@ class _Room extends StatelessWidget {
           if (m.me)
             button(Icons.edit_rounded, 'Rename', rename)
           else
-            _popup(
-                g,
-                [
-                  if (other)
-                    (Icons.network_ping_rounded, translate('Send ping'), ping),
-                  if (canAdd)
-                    (
-                      Icons.add_to_queue_rounded,
-                      translate('Add to devices'),
-                      () => addToDevices(m.device)
-                    ),
-                  (Icons.edit_rounded, translate('Rename'), rename),
-                  (
-                    Icons.person_remove_rounded,
-                    translate('Remove from room'),
-                    kick
-                  ),
-                ],
-                SizedBox(
-                    width: 28,
-                    height: 32,
-                    child: Icon(Icons.more_vert_rounded,
-                        size: 19, color: g.textDim))),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Material(
+                type: MaterialType.transparency,
+                child: _popup(
+                    g,
+                    [
+                      if (other)
+                        (
+                          Icons.network_ping_rounded,
+                          translate('Send ping'),
+                          ping
+                        ),
+                      if (canAdd)
+                        (
+                          Icons.add_to_queue_rounded,
+                          translate('Add to devices'),
+                          () => addToDevices(m.device)
+                        ),
+                      (Icons.edit_rounded, translate('Rename'), rename),
+                      (
+                        Icons.person_remove_rounded,
+                        translate('Remove from room'),
+                        kick
+                      ),
+                    ],
+                    SizedBox(
+                        width: 28,
+                        height: 32,
+                        child: Icon(Icons.more_vert_rounded,
+                            size: 19, color: g.textDim))),
+              ),
+            ),
         ] else ...[
-          Expanded(child: _twoLines(g, m.name, how)),
+          Expanded(
+              child: reorderIndex != null
+                  ? _HoldReorderDragStartListener(
+                      index: reorderIndex,
+                      delay: const Duration(milliseconds: 500),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.grab,
+                        child: desktopInfo,
+                      ),
+                    )
+                  : desktopInfo),
           address,
           if (canAdd)
             button(Icons.add_to_queue_rounded, 'Add to devices',

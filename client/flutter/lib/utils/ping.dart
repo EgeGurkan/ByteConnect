@@ -50,6 +50,14 @@ class PingSessionState {
   int get received => attempts.where((a) => a.ok).length;
   bool get online => received > 0;
 
+  String get targetKey {
+    final idKey = deviceId.trim().toLowerCase();
+    if (idKey.isNotEmpty) return 'id:$idKey';
+    final nodeKey = node.trim().toLowerCase();
+    if (nodeKey.isNotEmpty) return 'node:$nodeKey';
+    return '';
+  }
+
   bool get direct {
     for (var i = attempts.length - 1; i >= 0; i--) {
       if (attempts[i].ok) return attempts[i].direct;
@@ -144,14 +152,14 @@ Future<PingSessionState> pingDevice({
     attempts: const [],
     running: true,
   );
-  floatingNotices.setPingSession(state);
+  floatingNotices.upsertPingSession(state);
 
   final requester = ask ?? linkModel.ask;
   final results = <PingAttempt>[];
 
   for (var i = 0; i < count; i++) {
-    // Stop cleanly if the user dismissed the card or launched a newer ping.
-    if (floatingNotices.pingSession.value?.id != sessionId) {
+    // Stop cleanly if the user dismissed this card or restarted a ping for the same device.
+    if (!floatingNotices.hasPingSession(sessionId)) {
       return state.copyWith(running: false);
     }
 
@@ -169,7 +177,7 @@ Future<PingSessionState> pingDevice({
       reply = const {};
     }
 
-    if (floatingNotices.pingSession.value?.id != sessionId) {
+    if (!floatingNotices.hasPingSession(sessionId)) {
       return state.copyWith(running: false);
     }
 
@@ -190,7 +198,7 @@ Future<PingSessionState> pingDevice({
       attempts: List<PingAttempt>.unmodifiable(results),
       running: i + 1 < count,
     );
-    floatingNotices.setPingSession(state);
+    floatingNotices.upsertPingSession(state);
 
     if (i + 1 < count && interval > Duration.zero) {
       await Future.delayed(interval);
@@ -198,8 +206,8 @@ Future<PingSessionState> pingDevice({
   }
 
   state = state.copyWith(running: false);
-  if (floatingNotices.pingSession.value?.id == sessionId) {
-    floatingNotices.setPingSession(state);
+  if (floatingNotices.hasPingSession(sessionId)) {
+    floatingNotices.upsertPingSession(state);
   }
 
   if (syncStatus) {

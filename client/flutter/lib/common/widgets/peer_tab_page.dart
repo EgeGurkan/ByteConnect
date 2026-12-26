@@ -51,9 +51,12 @@ EdgeInsets? _menuPadding() {
 class _PeerTabPageState extends State<PeerTabPage>
     with SingleTickerProviderStateMixin {
   final List<_TabEntry> entries = [
-    _TabEntry(RecentPeersView(
-      menuPadding: _menuPadding(),
-    )),
+    _TabEntry(
+        RecentPeersView(
+          menuPadding: _menuPadding(),
+        ), ({dynamic hint}) {
+      if (hint == null) _refreshRecent();
+    }),
     _TabEntry(
         FavoritePeersView(
           menuPadding: _menuPadding(),
@@ -672,11 +675,13 @@ class _PeerTabPageState extends State<PeerTabPage>
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
+        const LanRoomSortDropdown(),
       ];
     }
     return [
       const PeerSearchBar().marginOnly(right: 2),
       if (_canAdd(model)) _createAddDevice(model),
+      _createRefresh(index: PeerTabIndex.recent, loading: _recentRefreshing),
       _createRefresh(index: PeerTabIndex.fav, loading: _favRefreshing),
       _createRefresh(index: PeerTabIndex.group, loading: _groupRefreshing),
       _createRefresh(
@@ -687,10 +692,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         child: _createMultiSelection(),
       ),
       _createPeerViewTypeSwitch(context),
-      Offstage(
-        offstage: model.currentTab == PeerTabIndex.recent.index,
-        child: PeerSortDropdown(),
-      ),
+      PeerSortDropdown(isRecent: model.currentTab == PeerTabIndex.recent.index),
       Offstage(
         offstage: !_showWebConsole(model),
         child: _openWebConsole(),
@@ -707,6 +709,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
+        const LanRoomSortDropdown(),
       ];
     }
     final screenWidth = MediaQuery.of(context).size.width;
@@ -755,6 +758,8 @@ class _PeerTabPageState extends State<PeerTabPage>
     List<Widget> actions = [
       const PeerSearchBar(),
       if (_canAdd(model)) _createAddDevice(model),
+      if (model.currentTab == PeerTabIndex.recent.index)
+        _createRefresh(index: PeerTabIndex.recent, loading: _recentRefreshing),
       if (model.currentTab == PeerTabIndex.fav.index)
         _createRefresh(index: PeerTabIndex.fav, loading: _favRefreshing),
       if (model.currentTab == PeerTabIndex.group.index)
@@ -767,7 +772,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     ];
     final List<Widget> dynamicActions = [
       if (_canSelect(model)) _createMultiSelection(),
-      if (model.currentTab != PeerTabIndex.recent.index) PeerSortDropdown(),
+      PeerSortDropdown(isRecent: model.currentTab == PeerTabIndex.recent.index),
       if (_showWebConsole(model)) _openWebConsole(),
       if (model.currentTab == PeerTabIndex.ab.index) _toggleTags()
     ];
@@ -1002,7 +1007,8 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
 }
 
 class PeerSortDropdown extends StatefulWidget {
-  const PeerSortDropdown({super.key});
+  final bool isRecent;
+  const PeerSortDropdown({super.key, this.isRecent = false});
 
   @override
   State<PeerSortDropdown> createState() => _PeerSortDropdownState();
@@ -1025,13 +1031,18 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
 
   @override
   Widget build(BuildContext context) {
+    final values =
+        widget.isRecent ? PeerSortType.recentValues : PeerSortType.values;
+    final active = widget.isRecent ? recentPeerSort : peerSort;
+    final optionKey =
+        widget.isRecent ? kOptionRecentPeerSorting : kOptionPeerSorting;
     final List<PopupMenuEntry> items = [
       _menuTitle(context, 'Sort by'),
-      for (final e in PeerSortType.values)
-        _menuChoice(context, e, peerSort.value == e, onTap: () async {
-          peerSort.value = e;
+      for (final e in values)
+        _menuChoice(context, e, active.value == e, onTap: () async {
+          active.value = e;
           setState(() {});
-          await bind.setLocalFlutterOption(k: kOptionPeerSorting, v: e);
+          await bind.setLocalFlutterOption(k: optionKey, v: e);
         }),
     ];
 
@@ -1058,7 +1069,85 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
   }
 }
 
+/// Room sorting dropdown placed next to Refresh in the LAN Bridge tab header,
+/// matching [PeerSortDropdown] across all other tabs for visual consistency.
+class LanRoomSortDropdown extends StatelessWidget {
+  const LanRoomSortDropdown({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    var menuPos = RelativeRect.fromLTRB(0, 0, 0, 0);
+    return Obx(() {
+      final mode = lanModel.sortMode.value;
+      final asc = lanModel.sortAscending.value;
+      final rooms = lanModel.status.value.rooms;
+      final g = Glass.of(context);
+
+      PopupMenuItem choice(LanRoomSort target, String label, IconData icon) {
+        final chosen = mode == target;
+        final color = chosen ? g.accent : g.text;
+        return PopupMenuItem(
+          height: 38,
+          onTap: () => lanModel.selectSort(target, rooms),
+          child: Row(children: [
+            Icon(icon, size: 17, color: color),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                translate(label),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: chosen ? FontWeight.w600 : FontWeight.w400,
+                  color: color,
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            if (chosen && target != LanRoomSort.custom)
+              Icon(
+                asc ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                size: 16,
+                color: g.accent,
+              )
+            else
+              Icon(
+                Icons.check_rounded,
+                size: 18,
+                color: chosen ? g.accent : Colors.transparent,
+              ),
+          ]),
+        );
+      }
+
+      return _hoverAction(
+        context: context,
+        toolTip: translate('Sort by'),
+        child: const Icon(Icons.sort_rounded, size: 18),
+        onTapDown: (details) {
+          final x = details.globalPosition.dx;
+          final y = details.globalPosition.dy;
+          menuPos = RelativeRect.fromLTRB(x, y, x, y);
+        },
+        onTap: () => showMenu(
+          context: context,
+          position: menuPos,
+          items: [
+            _menuTitle(context, 'Sort by'),
+            choice(LanRoomSort.joined, 'Join time', Icons.schedule_rounded),
+            choice(LanRoomSort.alphabetical, 'Alphabetical',
+                Icons.sort_by_alpha_rounded),
+            choice(LanRoomSort.custom, 'Custom order',
+                Icons.drag_indicator_rounded),
+          ],
+          elevation: 0,
+        ),
+      );
+    });
+  }
+}
+
 final _searching = false.obs;
+final _recentRefreshing = false.obs;
 final _favRefreshing = false.obs;
 final _groupRefreshing = false.obs;
 final _bridgeRefreshing = false.obs;
@@ -1072,6 +1161,18 @@ Future<void> _searchNearby() async {
     await Future.delayed(const Duration(milliseconds: 1500));
   } finally {
     _searching.value = false;
+  }
+}
+
+/// Manually checks online/offline status of recent sessions using 5 pings each.
+Future<void> _refreshRecent() async {
+  if (_recentRefreshing.value) return;
+  _recentRefreshing.value = true;
+  try {
+    final ids = gFFI.recentPeersModel.peers.map((p) => p.id).toList();
+    await probeDevices5x(ids: ids);
+  } finally {
+    _recentRefreshing.value = false;
   }
 }
 
@@ -1170,6 +1271,7 @@ class RefreshWidgetState extends State<RefreshWidget> {
           margin: EdgeInsets.symmetric(horizontal: 1),
           decoration: hover ? deco : null,
           child: InkWell(
+              borderRadius: BorderRadius.circular(9),
               hoverColor: Colors.transparent,
               onTap: () {
                 if (mounted) setState(() => turns += 1.0);
@@ -1208,6 +1310,7 @@ Widget _hoverAction(
           decoration:
               (hover.value || hoverableWhenfalse?.value == false) ? deco : null,
           child: InkWell(
+              borderRadius: BorderRadius.circular(9),
               hoverColor: Colors.transparent,
               onHover: (value) => hover.value = value,
               onTap: onTap,

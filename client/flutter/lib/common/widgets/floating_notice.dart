@@ -37,15 +37,19 @@ class FloatingNotice {
   });
 }
 
-/// Manages compact ByteNotes-style floating notifications and the mini update popup.
+/// Manages compact ByteNotes-style floating notifications, stacked ping cards, and the mini update popup.
 class FloatingNoticeController {
   static const int maxVisible = 3;
+  static const int maxPingVisible = 4;
 
   final items = <FloatingNotice>[].obs;
-  final pingSession = Rxn<PingSessionState>();
+  final pingSessions = <PingSessionState>[].obs;
   final updateBusy = false.obs;
   final updateProgress = Rxn<double>();
   final updateDismissedUrl = ''.obs;
+
+  PingSessionState? get latestPingSession =>
+      pingSessions.isEmpty ? null : pingSessions.last;
 
   int _nextId = 1;
   int _hostCount = 0;
@@ -90,16 +94,38 @@ class FloatingNoticeController {
 
   void clear() {
     items.clear();
-    pingSession.value = null;
+    pingSessions.clear();
   }
 
-  void setPingSession(PingSessionState? session) {
-    pingSession.value = session;
+  bool hasPingSession(int id) => pingSessions.any((s) => s.id == id);
+
+  void upsertPingSession(PingSessionState session) {
+    final idxById = pingSessions.indexWhere((s) => s.id == session.id);
+    if (idxById >= 0) {
+      pingSessions[idxById] = session;
+      return;
+    }
+    final targetKey = session.targetKey;
+    if (targetKey.isNotEmpty) {
+      final idxByTarget =
+          pingSessions.indexWhere((s) => s.targetKey == targetKey);
+      if (idxByTarget >= 0) {
+        pingSessions[idxByTarget] = session;
+        return;
+      }
+    }
+    while (pingSessions.length >= maxPingVisible) {
+      final doneIdx = pingSessions.indexWhere((s) => !s.running);
+      pingSessions.removeAt(doneIdx >= 0 ? doneIdx : 0);
+    }
+    pingSessions.add(session);
   }
 
   void dismissPingSession([int? id]) {
-    if (id == null || pingSession.value?.id == id) {
-      pingSession.value = null;
+    if (id == null) {
+      pingSessions.clear();
+    } else {
+      pingSessions.removeWhere((s) => s.id == id);
     }
   }
 
@@ -216,7 +242,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
 
     final stack = Obx(() {
       final notices = floatingNotices.items.toList(growable: false);
-      final ping = floatingNotices.pingSession.value;
+      final pings = floatingNotices.pingSessions.toList(growable: false);
       final updateUrl = stateGlobal.updateUrl.value;
       final androidProgress = isAndroid ? appUpdateProgress.value : null;
       final updating =
@@ -226,7 +252,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
           (updateUrl.isNotEmpty &&
               floatingNotices.updateDismissedUrl.value != updateUrl);
 
-      if (notices.isEmpty && ping == null && !showUpdateCard) {
+      if (notices.isEmpty && pings.isEmpty && !showUpdateCard) {
         return const SizedBox.shrink();
       }
 
@@ -244,7 +270,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
                 onDismiss: () => floatingNotices.dismiss(n.id),
               ),
             ),
-          if (ping != null)
+          for (final ping in pings)
             Padding(
               key: ValueKey('ping-${ping.id}'),
               padding: const EdgeInsets.only(top: 8),

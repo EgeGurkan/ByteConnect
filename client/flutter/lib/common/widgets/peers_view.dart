@@ -24,12 +24,21 @@ typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
 
 class PeerSortType {
+  static const String recent = 'Default';
   static const String remoteId = 'Remote ID';
   static const String remoteHost = 'Remote Host';
   static const String username = 'Username';
   static const String status = 'Status';
 
   static List<String> values = [
+    PeerSortType.remoteId,
+    PeerSortType.remoteHost,
+    PeerSortType.username,
+    PeerSortType.status
+  ];
+
+  static List<String> recentValues = [
+    PeerSortType.recent,
     PeerSortType.remoteId,
     PeerSortType.remoteHost,
     PeerSortType.username,
@@ -63,8 +72,20 @@ RxString get peerSort {
   return _peerSort!;
 }
 
+/// for recent sessions sort (defaults to recency order when unset)
+RxString? _recentPeerSort;
+RxString get recentPeerSort {
+  if (_recentPeerSort == null) {
+    final saved = bind.getLocalFlutterOption(k: kOptionRecentPeerSorting);
+    _recentPeerSort =
+        (PeerSortType.recentValues.contains(saved) ? saved : PeerSortType.recent)
+            .obs;
+  }
+  return _recentPeerSort!;
+}
+
 // list for listener
-RxList<RxString> get obslist => [peerSearchText, peerSort].obs;
+RxList<RxString> get obslist => [peerSearchText, peerSort, recentPeerSort].obs;
 
 final peerSearchTextController =
     TextEditingController(text: peerSearchText.value);
@@ -316,7 +337,12 @@ class _PeersViewState extends State<_PeersView>
             );
           }
         },
-        future: matchPeers(filters[0].value, filters[1].value, peers.peers),
+        future: matchPeers(
+            filters[0].value,
+            peers.loadEvent == LoadEvent.recent
+                ? filters[2].value
+                : filters[1].value,
+            peers.peers),
       );
     }, obslist);
 
@@ -376,8 +402,13 @@ class _PeersViewState extends State<_PeersView>
       peers = peers.where((peer) => widget.peerFilter!(peer)).toList();
     }
 
-    // fallback to id sorting
-    if (!PeerSortType.values.contains(sortedBy)) {
+    final isRecent = widget.peers.loadEvent == LoadEvent.recent;
+    // fallback to default sorting
+    if (isRecent) {
+      if (!PeerSortType.recentValues.contains(sortedBy)) {
+        sortedBy = PeerSortType.recent;
+      }
+    } else if (!PeerSortType.values.contains(sortedBy)) {
       sortedBy = PeerSortType.remoteId;
       bind.setLocalFlutterOption(
         k: kOptionPeerSorting,
@@ -385,7 +416,8 @@ class _PeersViewState extends State<_PeersView>
       );
     }
 
-    if (widget.peers.loadEvent != LoadEvent.recent) {
+    if (!isRecent || sortedBy != PeerSortType.recent) {
+      peers = List<Peer>.of(peers);
       switch (sortedBy) {
         case PeerSortType.remoteId:
           peers.sort((p1, p2) => p1.getId().compareTo(p2.getId()));
