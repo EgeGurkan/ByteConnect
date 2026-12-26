@@ -9,7 +9,7 @@ The version comes from client/Cargo.toml. The release stays a draft until every 
 apps never see half of it. Needs `pip install cryptography`, the environment variable GITHUB_TOKEN and
 signing/update-key.txt (never in the repository). `--dry-run` only signs and checks.
 """
-import argparse, base64, datetime, json, os, re, subprocess, sys, urllib.error, urllib.request
+import argparse, base64, datetime, json, os, re, subprocess, sys, tempfile, urllib.error, urllib.request
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -87,7 +87,6 @@ def main():
     tag = f"v{version}"
     dist = ROOT / "dist"
     exe, apk = dist / "ByteConnect.exe", dist / "ByteConnect.apk"
-    metadata, signature = dist / "byteconnect-update.json", dist / "byteconnect-update.json.sig"
 
     stage = Path(os.environ.get("BYTECONNECT_TOOLS", r"C:\rdbuild")) / "stage/ByteConnect"
     if not stage.is_dir():
@@ -106,41 +105,44 @@ def main():
 
     same = ["--version", version, "--release-id", tag, "--package-id", "byteconnect", "--release-base-url", BASE]
     tool("check-key")
-    tool("sign", "--artifact", "windows", "x86_64", "exe", exe, "--artifact", "android", "aarch64", "apk", apk,
-         "--published-at", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-         "--metadata-out", metadata, "--signature-out", signature, *same)
-    tool("verify", "--metadata", metadata, "--signature", signature, "--artifact", exe, "--artifact", apk, *same)
-    print(f"signed {tag}")
-    if args.dry_run:
-        return
+    with tempfile.TemporaryDirectory(prefix="byteconnect-publish-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        metadata, signature = tmp / "byteconnect-update.json", tmp / "byteconnect-update.json.sig"
+        tool("sign", "--artifact", "windows", "x86_64", "exe", exe, "--artifact", "android", "aarch64", "apk", apk,
+             "--published-at", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "--metadata-out", metadata, "--signature-out", signature, *same)
+        tool("verify", "--metadata", metadata, "--signature", signature, "--artifact", exe, "--artifact", apk, *same)
+        print(f"signed {tag}")
+        if args.dry_run:
+            return
 
-    # 1. Stage signed metadata on the `updates` branch before publishing the release.
-    push_updates_branch(
-        {
-            f"{tag}/byteconnect-update.json": metadata.read_bytes(),
-            f"{tag}/byteconnect-update.json.sig": signature.read_bytes(),
-        },
-        f"metadata for {tag}",
-    )
-    print(f"staged metadata on branch {UPDATES_BRANCH}/{tag}")
+        # 1. Stage signed metadata on the `updates` branch before publishing the release.
+        push_updates_branch(
+            {
+                f"{tag}/byteconnect-update.json": metadata.read_bytes(),
+                f"{tag}/byteconnect-update.json.sig": signature.read_bytes(),
+            },
+            f"metadata for {tag}",
+        )
+        print(f"staged metadata on branch {UPDATES_BRANCH}/{tag}")
 
-    # 2. Upload only the installable binaries (unless --with-release-sidecar is set) and publish.
-    release = api("POST", "releases", {"tag_name": tag, "target_commitish": args.commit, "name": f"Byte Connect {version}",
-                                       "body": args.notes, "draft": True})
-    upload = release["upload_url"].split("{")[0]
-    assets = (exe, apk, metadata, signature) if args.with_release_sidecar else (exe, apk)
-    for file in assets:
-        asset = api("POST", f"{upload}?name={file.name}", file.read_bytes(), "application/octet-stream")
-        if asset["size"] != file.stat().st_size:
-            sys.exit(f"{file.name} did not arrive completely; the release stays a draft")
-        print("uploaded", file.name)
-    html_url = api("PATCH", f"releases/{release['id']}", {"draft": False, "make_latest": "true"})["html_url"]
-    print("published", html_url)
+        # 2. Upload only the installable binaries (unless --with-release-sidecar is set) and publish.
+        release = api("POST", "releases", {"tag_name": tag, "target_commitish": args.commit, "name": f"Byte Connect {version}",
+                                           "body": args.notes, "draft": True})
+        upload = release["upload_url"].split("{")[0]
+        assets = (exe, apk, metadata, signature) if args.with_release_sidecar else (exe, apk)
+        for file in assets:
+            asset = api("POST", f"{upload}?name={file.name}", file.read_bytes(), "application/octet-stream")
+            if asset["size"] != file.stat().st_size:
+                sys.exit(f"{file.name} did not arrive completely; the release stays a draft")
+            print("uploaded", file.name)
+        html_url = api("PATCH", f"releases/{release['id']}", {"draft": False, "make_latest": "true"})["html_url"]
+        print("published", html_url)
 
-    # 3. Point updates/latest.json to this release only after assets are live.
-    latest_json = json.dumps({"version": version, "tag": tag}, indent=2).encode("utf-8") + b"\n"
-    push_updates_branch({"latest.json": latest_json}, f"latest -> {tag}")
-    print(f"updated {UPDATES_BRANCH}/latest.json -> {tag}")
+        # 3. Point updates/latest.json to this release only after assets are live.
+        latest_json = json.dumps({"version": version, "tag": tag}, indent=2).encode("utf-8") + b"\n"
+        push_updates_branch({"latest.json": latest_json}, f"latest -> {tag}")
+        print(f"updated {UPDATES_BRANCH}/latest.json -> {tag}")
 
 
 if __name__ == "__main__":
