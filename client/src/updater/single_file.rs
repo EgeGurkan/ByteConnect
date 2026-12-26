@@ -46,6 +46,22 @@ fn replace(launcher: &Path, new_file: &Path, sha256: &str) -> ResultType<PathBuf
     Ok(old)
 }
 
+/// Removes leftovers from an earlier single-file self-update after the old process has exited.
+pub(crate) fn cleanup_old_files() {
+    if let Some(launcher) = crate::autostart::single_file() {
+        cleanup_beside(&launcher);
+    }
+}
+
+fn cleanup_beside(launcher: &Path) {
+    for ending in [".old.exe", ".new.exe"] {
+        let p = beside(launcher, ending);
+        if p.is_file() {
+            std::fs::remove_file(&p).ok();
+        }
+    }
+}
+
 /// Ends this program when it succeeds: the new file stops what is left of it and starts again.
 pub fn replace_and_restart(new_file: &Path, sha256: &str) -> ResultType<()> {
     let Some(launcher) = crate::autostart::single_file() else {
@@ -114,6 +130,19 @@ mod tests {
         assert!(replace(&launcher, &dir.join("download"), &"0".repeat(64)).is_err());
         assert_eq!(std::fs::read_to_string(&launcher).unwrap(), "old");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn leftover_old_and_new_files_are_cleaned_up() {
+        let dir = folder("cleanup");
+        let launcher = dir.join("Byte Connect.exe");
+        let old = beside(&launcher, ".old.exe");
+        let next = beside(&launcher, ".new.exe");
+        std::fs::write(&old, "old").unwrap();
+        std::fs::write(&next, "new").unwrap();
+        cleanup_beside(&launcher);
+        assert!(!old.exists() && !next.exists() && launcher.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

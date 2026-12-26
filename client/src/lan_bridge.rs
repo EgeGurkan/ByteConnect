@@ -65,7 +65,7 @@ pub fn settings() -> Option<Settings> {
 }
 
 #[cfg(windows)]
-pub use worker::{allow, start};
+pub use worker::{allow, is_busy, start};
 
 #[cfg(windows)]
 mod worker {
@@ -84,11 +84,32 @@ mod worker {
     const RETRY: Duration = Duration::from_secs(10);
     /// How long the network may take to come up, with the administrator question.
     const PATIENCE: Duration = Duration::from_secs(90);
+    /// Byte delta over a 2-second tick that indicates an active LAN game or file transfer (vs idle keepalives).
+    const ACTIVE_TRAFFIC_DELTA_BYTES: u64 = 16 * 1024;
+    /// How long after active LAN traffic the updater waits before restarting the service.
+    const BUSY_HOLD: Duration = Duration::from_secs(30);
 
     hbb_common::lazy_static::lazy_static! {
         static ref ALLOWED: Mutex<Option<Instant>> = Default::default();
         /// The state in one word, and the last line of `ByteConnectLan`.
         static ref STATUS: Mutex<(&'static str, String)> = Mutex::new(("off", String::new()));
+        static ref LAST_ACTIVE_TRAFFIC: Mutex<Option<Instant>> = Default::default();
+    }
+
+    pub fn is_busy() -> bool {
+        LAST_ACTIVE_TRAFFIC
+            .lock()
+            .unwrap()
+            .map_or(false, |t| t.elapsed() < BUSY_HOLD)
+    }
+
+    pub(super) fn note_traffic(prev_bytes: &mut Option<u64>, now_bytes: u64) {
+        if let Some(prev) = *prev_bytes {
+            if now_bytes.saturating_sub(prev) >= ACTIVE_TRAFFIC_DELTA_BYTES {
+                *LAST_ACTIVE_TRAFFIC.lock().unwrap() = Some(Instant::now());
+            }
+        }
+        *prev_bytes = Some(now_bytes);
     }
 
     pub fn status() -> Value {
@@ -284,6 +305,7 @@ mod worker {
         let mut current: Option<Running> = None;
         let mut not_before = Instant::now();
         let mut tidied = false;
+        let mut prev_bytes: Option<u64> = None;
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let want = settings();
@@ -301,6 +323,9 @@ mod worker {
                         Ok(line) => {
                             let v: Value = serde_json::from_str(&line).unwrap_or_default();
                             if v["running"] == true {
+                                if let Some(bytes) = v["bytes"].as_u64() {
+                                    note_traffic(&mut prev_bytes, bytes);
+                                }
                                 set("on", &line);
                             } else if v["error"] == "permission" {
                                 set("permission", "");
@@ -321,6 +346,7 @@ mod worker {
                 }
                 if gone {
                     current = None;
+                    prev_bytes = None;
                     not_before = Instant::now() + if want.is_some() { RETRY } else { Duration::from_secs(2) };
                 }
             }
@@ -415,5 +441,18 @@ mod tests {
         for bad in ["", "x", "byteconnect-lan-", "byteconnect-lan-../../x", "byteconnect-lan-1 --evil"] {
             assert!(serve_pipe(bad).is_err());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn idle_room_is_not_busy_but_active_traffic_marks_busy() {
+        let mut prev = None;
+        worker::note_traffic(&mut prev, 10_000);
+        // Idle keepalive traffic (< 16 KB) does not mark the bridge busy.
+        worker::note_traffic(&mut prev, 12_000);
+        assert!(!is_busy());
+        // Active transfer (>= 16 KB delta) marks the bridge busy.
+        worker::note_traffic(&mut prev, 40_000);
+        assert!(is_busy());
     }
 }

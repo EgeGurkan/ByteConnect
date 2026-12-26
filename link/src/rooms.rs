@@ -5,7 +5,7 @@ use crate::{
     book::Card,
     engine::{no, Engine, Res, Touch, PORT},
     keys::{canonical, hex, now_ms, place_of_room, place_of_room_name, room_pass, unhex},
-    room::{Answer, Line, Member, Place, Room},
+    room::{hash_room_password, Answer, Line, Member, Place, Room},
     wire,
 };
 use anyhow::Result;
@@ -13,12 +13,15 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
+use hmac::{Hmac, Mac};
 use iroh::{
     endpoint::{Connection, RecvStream, SendStream},
     EndpointId, SecretKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Sha256;
+use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -30,6 +33,26 @@ use tokio::{
 };
 
 const INVITE: &str = "byteconnect-oda:";
+const JOIN_A: &[u8] = b"byte-connect room joiner";
+const JOIN_B: &[u8] = b"byte-connect room member";
+
+fn join_mac(shared: &[u8], side: &str, joiner: &str, responder: &str, rid: &str) -> [u8; 32] {
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(shared).expect("any length is fine");
+    for part in [side.as_bytes(), joiner.as_bytes(), responder.as_bytes(), rid.as_bytes()] {
+        m.update(&(part.len() as u32).to_le_bytes());
+        m.update(part);
+    }
+    m.finalize().into_bytes().into()
+}
+
+fn verify_join_mac(shared: &[u8], side: &str, joiner: &str, responder: &str, rid: &str, theirs: &[u8]) -> bool {
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(shared).expect("any length is fine");
+    for part in [side.as_bytes(), joiner.as_bytes(), responder.as_bytes(), rid.as_bytes()] {
+        m.update(&(part.len() as u32).to_le_bytes());
+        m.update(part);
+    }
+    m.verify_slice(theirs).is_ok()
+}
 const MAX_WRONG: usize = 8;
 /// From all devices together. A new key costs nothing, so counting by device alone stops nobody.
 const MAX_WRONG_IN_ALL: usize = 60;
@@ -289,8 +312,27 @@ impl Engine {
         if op == "sync" {
             return self.room_sync_called(key, v, s, r).await;
         }
+        if op == "join" {
+            return self.join_called(c, v, key, name, place, s, r).await;
+        }
         let reply = match op {
-            "join" => self.join_called(c, &v, &key, &name, place),
+            "chat" => {
+                let line: Option<Line> = serde_json::from_value(v["line"].clone()).ok();
+                let mut added = false;
+                if let Some(line) = line.filter(|l| l.who == key) {
+                    let mut m = self.mine.lock().unwrap();
+                    if let Some(slot) = m.slot(&rid) {
+                        added = slot.room.merge_line(line);
+                        if added {
+                            m.number_lines();
+                        }
+                    }
+                }
+                if added {
+                    self.news();
+                }
+                json!({ "ok": true })
+            }
             "ask" => {
                 let have = list(&v["have"]);
                 let room_name = v["room"].as_str().unwrap_or_default().trim();
@@ -300,7 +342,7 @@ impl Engine {
                     if !rid.is_empty() {
                         r.rid == rid
                     } else if !room_name.is_empty() {
-                        r.is_called(room_name)
+                        r.discoverable.v && r.is_called(room_name)
                     } else {
                         !have.contains(&r.rid)
                     }
@@ -406,26 +448,93 @@ impl Engine {
         Ok(())
     }
 
-    fn join_called(&self, c: &Connection, v: &Value, key: &str, name: &str, place: Place) -> Value {
+    async fn join_called(
+        self: &Arc<Self>,
+        c: &Connection,
+        v: Value,
+        key: String,
+        name: String,
+        place: Place,
+        mut s: SendStream,
+        mut r: RecvStream,
+    ) -> Result<()> {
         let who = c.remote_id().to_string();
-        let name_of_room = v["room"].as_str().unwrap_or_default();
+        let name_of_room = v["room"].as_str().unwrap_or_default().to_owned();
         let rooms: Vec<Room> = {
             let m = self.mine.lock().unwrap();
-            m.rooms.iter().map(|s| &s.room).filter(|r| r.is_called(name_of_room)).cloned().collect()
+            m.rooms.iter().map(|s| &s.room).filter(|r| r.is_called(&name_of_room)).cloned().collect()
         };
-        if rooms.is_empty() {
-            return no("none");
-        }
-        if self.too_many(&who) {
-            return no("slow");
-        }
-        let password = v["password"].as_str().unwrap_or_default();
-        let Some(fits) = rooms.iter().find(|r| r.password_fits(password)) else {
-            self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
-            return no("wrong");
+        let reply = if rooms.is_empty() {
+            no("none")
+        } else if self.too_many(&who) {
+            no("slow")
+        } else if v["v"] == 2 {
+            // SPAKE2 zero-knowledge password proof: no plaintext password ever crosses the network.
+            let point_a = v["spake"].as_str().and_then(|t| unhex::<33>(t));
+            let mine_key = self.my_key();
+            let chosen = rooms.iter().find(|r| !r.pass.v.is_empty());
+            match (point_a, chosen) {
+                (Some(point_a), Some(room)) => {
+                    let (state, point_b) = Spake2::<Ed25519Group>::start_b(
+                        &Password::new(room.pass.v.as_bytes()),
+                        &Identity::new(JOIN_A),
+                        &Identity::new(JOIN_B),
+                    );
+                    if let Ok(shared) = state.finish(&point_a) {
+                        let server_mac = join_mac(&shared, "server", &key, &mine_key, &room.rid);
+                        wire::send(
+                            &mut s,
+                            &json!({ "spake": hex(&point_b), "mac": hex(&server_mac), "rid": room.rid }),
+                        )
+                        .await?;
+                        let proof: Option<Value> = wire::receive(&mut r, 4096).await.ok();
+                        let client_mac = proof.as_ref().and_then(|p| p["mac"].as_str()).and_then(|t| unhex::<32>(t));
+                        if let Some(mac) = client_mac.filter(|m| verify_join_mac(&shared, "client", &key, &mine_key, &room.rid, m)) {
+                            let _ = mac;
+                            self.complete_join(&room.rid, &key, &name, place)
+                        } else {
+                            self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
+                            no("wrong")
+                        }
+                    } else {
+                        self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
+                        no("wrong")
+                    }
+                }
+                _ => {
+                    self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
+                    no("wrong")
+                }
+            }
+        } else {
+            // Legacy v1 joiner compatibility: run Argon2 off the async worker threads.
+            let password = v["password"].as_str().unwrap_or_default().to_owned();
+            let matched = tokio::task::spawn_blocking(move || {
+                rooms.into_iter().find(|r| r.password_fits(&password)).map(|r| r.rid)
+            })
+            .await
+            .ok()
+            .flatten();
+            match matched {
+                Some(rid) => self.complete_join(&rid, &key, &name, place),
+                None => {
+                    self.wrong.lock().unwrap().entry(who).or_default().push(Instant::now());
+                    no("wrong")
+                }
+            }
         };
+        if reply["ok"] == true {
+            self.news();
+        }
+        wire::send(&mut s, &reply).await?;
+        s.finish().ok();
+        r.stop(0u32.into()).ok();
+        Ok(())
+    }
+
+    fn complete_join(&self, rid: &str, key: &str, name: &str, place: Place) -> Value {
         let mut m = self.mine.lock().unwrap();
-        let Some(room) = m.slot(&fits.rid).map(|s| &mut s.room) else { return no("none") };
+        let Some(room) = m.slot(rid).map(|s| &mut s.room) else { return no("none") };
         // Also under a new key, after the app was installed again.
         let kicked = room.was_kicked(key) || room.members.values().any(|m| m.kicked && !m.is_in() && m.place.device == place.device);
         if kicked && !room.has(key) {
@@ -683,19 +792,31 @@ impl Engine {
             // This device first, and some others that are there.
             let others = room.inside().filter(|(k, _)| **k != mine).filter_map(|(k, _)| k.parse::<EndpointId>().ok()).filter(|n| self.live(*n).is_some());
             let all: Vec<String> = mine.parse::<EndpointId>().into_iter().chain(others).take(IN_NOTE).map(|n| URL_SAFE_NO_PAD.encode(n.as_bytes())).collect();
-            let now = format!("{} {} {:?}", room.name.v, room.pass.v, relay);
+            let discoverable = room.discoverable.v;
+            let now = format!("{} {} {} {:?}", room.name.v, room.pass.v, discoverable, relay);
             if noted.as_ref().map_or(true, |(was, at)| *was != now || at.elapsed() > NOTE_AGAIN) {
                 *noted = Some((now, Instant::now()));
-                work.push((room.rid.clone(), room.name.v.clone(), room.pass.v.clone(), all.join(" ")));
+                work.push((room.rid.clone(), room.name.v.clone(), room.pass.v.clone(), discoverable, all.join(" ")));
             }
         }
-        for (rid, rname, rpass, text) in work {
+        for (rid, rname, rpass, discoverable, text) in work {
             let (me, relay) = (self.clone(), relay.clone());
             tokio::spawn(async move {
-                let keys = tokio::task::spawn_blocking(move || (place_of_room(&rname, &rpass), place_of_room_name(&rname))).await;
+                let keys = tokio::task::spawn_blocking(move || {
+                    let by_pass = place_of_room(&rname, &rpass);
+                    let by_name = discoverable.then(|| place_of_room_name(&rname));
+                    (by_pass, by_name)
+                })
+                .await;
                 let Ok((by_pass, by_name)) = keys else { return };
-                let (a, b) = tokio::join!(me.write_note(&by_pass, &text, relay.clone()), me.write_note(&by_name, &text, relay));
-                if a.is_err() || b.is_err() {
+                let failed = match by_name {
+                    Some(by_name) => {
+                        let (a, b) = tokio::join!(me.write_note(&by_pass, &text, relay.clone()), me.write_note(&by_name, &text, relay));
+                        a.is_err() || b.is_err()
+                    }
+                    None => me.write_note(&by_pass, &text, relay).await.is_err(),
+                };
+                if failed {
                     tokio::time::sleep(Duration::from_secs(20)).await;
                     if let Some(s) = me.mine.lock().unwrap().slot(&rid) {
                         s.noted = None;
@@ -715,9 +836,9 @@ impl Engine {
     }
 
     /// The members that left a note for whoever knows this name and this password.
-    async fn members_from_note(&self, name: &str, password: &str) -> Vec<(EndpointId, Vec<String>)> {
-        let (name, password) = (name.to_owned(), password.to_owned());
-        let Ok(at) = tokio::task::spawn_blocking(move || place_of_room(&name, &room_pass(&password)).public()).await else { return vec![] };
+    async fn members_from_note(&self, name: &str, pass: &str) -> Vec<(EndpointId, Vec<String>)> {
+        let (name, pass) = (name.to_owned(), pass.to_owned());
+        let Ok(at) = tokio::task::spawn_blocking(move || place_of_room(&name, &pass).public()).await else { return vec![] };
         let Some((text, relay)) = self.read_note(at).await else { return vec![] };
         Self::decode_note_members(&text, relay)
     }
@@ -949,14 +1070,23 @@ impl Engine {
         }
     }
 
-    /// Asks everybody who may be in a room of that name to let this device in.
+    /// Asks everybody who may be in a room of that name to let this device in, using a SPAKE2 proof
+    /// so the plaintext room password is never sent to neighbours, friends, or strangers.
     async fn try_join(self: &Arc<Self>, name: &str, password: &str) -> Res<Option<Room>> {
+        let pw = password.to_owned();
+        let pass = tokio::task::spawn_blocking(move || room_pass(&pw))
+            .await
+            .map_err(|_| "offline".to_owned())?;
+        self.try_join_with_pass(name, &pass).await
+    }
+
+    async fn try_join_with_pass(self: &Arc<Self>, name: &str, pass: &str) -> Res<Option<Room>> {
         let mut all: Vec<EndpointId> = self.mine.lock().unwrap().contacts.iter().filter_map(|n| n.parse().ok()).collect();
         // The devices of the book that are there, and those on the same network.
         let friends: Vec<EndpointId> = self.book.lock().unwrap().devices().filter_map(|d| d.node.parse().ok()).collect();
         all.extend(friends.into_iter().filter(|n| self.live(*n).is_some()));
         all.extend(self.neighbours().into_iter().map(|n| n.0));
-        let from_note = self.members_from_note(name, password).await;
+        let from_note = self.members_from_note(name, pass).await;
         let mut note_hints: HashMap<EndpointId, Vec<String>> = HashMap::new();
         for (id, h) in from_note {
             all.push(id);
@@ -964,9 +1094,10 @@ impl Engine {
         }
         all.sort();
         all.dedup();
+        let mine = self.my_key();
         let mut tries = tokio::task::JoinSet::new();
-        for node in all.into_iter().filter(|n| n.to_string() != self.my_key()) {
-            let (me, name, password) = (self.clone(), name.to_owned(), password.to_owned());
+        for node in all.into_iter().filter(|n| n.to_string() != mine) {
+            let (me, name, pass, mine_key) = (self.clone(), name.to_owned(), pass.to_owned(), mine.clone());
             let mut hints = self.peer_hints(&node);
             if let Some(extra) = note_hints.get(&node) {
                 hints.extend(extra.iter().cloned());
@@ -975,11 +1106,38 @@ impl Engine {
             }
             tries.spawn(async move {
                 let c = me.reach(node, &hints).await.ok()?;
-                let v = json!({ "op": "join", "who": me.who(), "room": name, "password": password });
-                me.ask(&c, "room", v).await.ok().map(|(_, _, r)| r)
+                let peer_key = hex(c.remote_id().as_bytes());
+                let (state, point_a) = Spake2::<Ed25519Group>::start_a(
+                    &Password::new(pass.as_bytes()),
+                    &Identity::new(JOIN_A),
+                    &Identity::new(JOIN_B),
+                );
+                let v = json!({ "op": "join", "who": me.who(), "room": name, "v": 2, "spake": hex(&point_a) });
+                let (mut s, mut r, reply) = me.ask(&c, "room", v).await.ok()?;
+                if let (Some(pb_hex), Some(smac_hex), Some(rid)) = (
+                    reply["spake"].as_str(),
+                    reply["mac"].as_str(),
+                    reply["rid"].as_str(),
+                ) {
+                    let (Some(point_b), Some(server_mac)) = (unhex::<33>(pb_hex), unhex::<32>(smac_hex)) else {
+                        return Some(no("wrong"));
+                    };
+                    let Ok(shared) = state.finish(&point_b) else {
+                        return Some(no("wrong"));
+                    };
+                    if !verify_join_mac(&shared, "server", &mine_key, &peer_key, rid, &server_mac) {
+                        wire::send(&mut s, &json!({ "mac": "" })).await.ok();
+                        s.finish().ok();
+                        return Some(no("wrong"));
+                    }
+                    let client_mac = join_mac(&shared, "client", &mine_key, &peer_key, rid);
+                    wire::send(&mut s, &json!({ "mac": hex(&client_mac) })).await.ok()?;
+                    s.finish().ok();
+                    return wire::receive::<Value>(&mut r, wire::MAX_NOTE).await.ok();
+                }
+                Some(reply)
             });
         }
-        let mine = self.my_key();
         let (mut error, mut answered) = (None, false);
         while let Some(r) = tries.join_next().await {
             let Ok(Some(mut r)) = r else { continue };
@@ -1028,7 +1186,7 @@ impl Engine {
                 r.open_asks().map(|(k, a)| json!({ "id": number(k), "name": a.name, "device": a.place.device, "at": a.asked / 1000,
                     "other": r.looks_like_another(k, a) || is_known_as_another(&known, k, a) })).collect();
             json!({ "rid": r.rid, "name": r.name.v, "ip": format!("{}/24", r.ip(&mine)), "members": members, "requests": requests,
-                "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off })
+                "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off, "discoverable": r.discoverable.v })
         });
         let invited: Vec<Value> = {
             let b = self.book.lock().unwrap();
@@ -1055,18 +1213,24 @@ impl Engine {
         match op {
             "status" => self.room_state(),
             "create" => {
-                let password = v["password"].as_str().unwrap_or_default();
+                let room_name = text("room");
+                let password = v["password"].as_str().unwrap_or_default().to_owned();
                 let taken: Vec<u8> = {
                     let m = self.mine.lock().unwrap();
                     if m.full("") {
                         return error(FULL);
                     }
-                    if m.rooms.iter().any(|s| s.room.is_called(&text("room"))) {
+                    if m.rooms.iter().any(|s| s.room.is_called(&room_name)) {
                         return error("Bu adda bir odanız zaten var");
                     }
                     m.rooms.iter().map(|s| s.room.subnet).collect()
                 };
-                let mut new = match Room::create(&text("room"), password, &self.my_key(), &self.settings().name, self.my_place()) {
+                let (password_hash, pass) = match tokio::task::spawn_blocking(move || hash_room_password(&password)).await {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(e)) => return error(&e),
+                    Err(_) => return error("Failed"),
+                };
+                let mut new = match Room::create_prepared(&room_name, password_hash, pass.clone(), &self.my_key(), &self.settings().name, self.my_place()) {
                     Ok(r) => r,
                     Err(e) => return error(&e),
                 };
@@ -1075,7 +1239,7 @@ impl Engine {
                     new.subnet = new.subnet % 254 + 1;
                 }
                 let mut joined = false;
-                let room = match self.try_join(&text("room"), password).await {
+                let room = match self.try_join_with_pass(&room_name, &pass).await {
                     // Whoever knows the name and the password is at home there.
                     Ok(Some(there)) => {
                         joined = true;
@@ -1243,7 +1407,22 @@ impl Engine {
                 let key = member(r)?;
                 r.rename_member(&key, &text("new-name"))
             }),
-            "password" => self.change(&rid, |r, _| r.set_password(v["password"].as_str().unwrap_or_default())),
+            "password" => {
+                let password = v["password"].as_str().unwrap_or_default().to_owned();
+                let (password_hash, pass) = match tokio::task::spawn_blocking(move || hash_room_password(&password)).await {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(e)) => return error(&e),
+                    Err(_) => return error("Failed"),
+                };
+                self.change(&rid, |r, _| {
+                    r.apply_password(password_hash, pass);
+                    Ok(())
+                })
+            }
+            "discoverable" => self.change(&rid, |r, _| {
+                r.set_discoverable(v["on"] == true);
+                Ok(())
+            }),
             // The user wants to write to a member.
             "know" => {
                 let node = {
@@ -1290,9 +1469,36 @@ impl Engine {
             }
             "say" | "chat" => {
                 if op == "say" {
-                    let done = self.change(&rid, |r, me| r.say(me, v["text"].as_str().unwrap_or_default()).map(|_: Line| ()));
-                    if done["ok"] != true {
-                        return done;
+                    let text = v["text"].as_str().unwrap_or_default();
+                    let mine = self.my_key();
+                    let pushed = {
+                        let mut m = self.mine.lock().unwrap();
+                        let res = m.meant(&rid).and_then(|i| {
+                            let line = m.rooms[i].room.say(&mine, text)?;
+                            let actual_rid = m.rooms[i].room.rid.clone();
+                            let live: Vec<Connection> = m.rooms[i]
+                                .room
+                                .inside()
+                                .filter(|(k, _)| **k != mine)
+                                .filter_map(|(_, mem)| mem.place.node.parse().ok().and_then(|n| self.live(n)))
+                                .collect();
+                            Ok((actual_rid, line, live))
+                        });
+                        m.number_lines();
+                        res
+                    };
+                    match pushed {
+                        Ok((actual_rid, line, live)) => {
+                            self.news();
+                            for c in live {
+                                let (me, actual_rid, line) = (self.clone(), actual_rid.clone(), line.clone());
+                                tokio::spawn(async move {
+                                    let req = json!({ "op": "chat", "who": me.who(), "rid": actual_rid, "line": line });
+                                    me.ask(&c, "room", req).await.ok();
+                                });
+                            }
+                        }
+                        Err(e) => return error(&e),
                     }
                 }
                 self.chat(&rid, v["after"].as_u64().unwrap_or(0))
@@ -1439,24 +1645,59 @@ impl Engine {
     }
 
     /// What the LAN bridge needs, or null while no room is on.
+    /// Extracts only network fields so polling every second never clones chat history or requests.
     pub fn room_settings(self: &Arc<Self>) -> Value {
         let mine = self.my_key();
-        let on: Vec<Room> = {
+        let lan = self.settings().lan;
+        if lan == 0 {
+            self.doors.lock().unwrap().drain().for_each(|(_, (_, task))| task.abort());
+            return Value::Null;
+        }
+        struct ActiveRoom {
+            rid: String,
+            port: u16,
+            network: String,
+            secret: String,
+            ip: String,
+            name: String,
+            others: Vec<(String, Vec<String>)>,
+        }
+        let on: Vec<ActiveRoom> = {
             let m = self.mine.lock().unwrap();
-            m.rooms.iter().filter(|s| !s.off && s.room.has(&mine)).map(|s| s.room.clone()).collect()
+            m.rooms
+                .iter()
+                .filter(|s| !s.off && s.room.has(&mine))
+                .map(|s| {
+                    let r = &s.room;
+                    let port = lan.saturating_add(r.subnet as u16);
+                    let others = r
+                        .inside()
+                        .filter(|(k, _)| **k != mine)
+                        .map(|(k, mem)| (k.clone(), mem.place.home.clone()))
+                        .collect();
+                    ActiveRoom {
+                        rid: r.rid.clone(),
+                        port,
+                        network: r.net.v.name.clone(),
+                        secret: r.net.v.secret.clone(),
+                        ip: format!("{}/24", r.ip(&mine)),
+                        name: r.members[&mine].name.v.clone(),
+                        others,
+                    }
+                })
+                .collect()
         };
         let mut doors = HashSet::new();
         let mut rooms = vec![];
         for r in on {
-            let Some(port) = self.port_of(&r) else { continue };
             let mut peers = vec![];
-            for (key, m) in r.inside().filter(|(k, _)| **k != mine) {
-                peers.extend(m.place.home.iter().map(|h| format!("{h}:{port}")));
+            for (key, home) in &r.others {
+                peers.extend(home.iter().map(|h| format!("{h}:{}", r.port)));
                 peers.extend(self.door(&r.rid, key).map(|p| format!("tcp:127.0.0.1:{p}")));
                 doors.insert(format!("{} {key}", r.rid));
             }
-            rooms.push(json!({ "network": r.net.v.name, "secret": r.net.v.secret, "ip": format!("{}/24", r.ip(&mine)),
-                "name": r.members[&mine].name.v, "port": port, "peers": peers }));
+            rooms.push(json!({ "network": r.network, "secret": r.secret, "ip": r.ip,
+                "name": r.name, "port": r.port, "peers": peers }));
         }
         self.doors.lock().unwrap().retain(|k, (_, task)| {
             let stays = doors.contains(k);

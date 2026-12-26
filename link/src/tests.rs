@@ -1117,3 +1117,43 @@ async fn a_request_under_a_known_name_of_another_device_is_marked() {
     let mark = |device: &str, other| (device.to_owned(), other);
     assert_eq!(marks(&a), [mark("700800900", false), mark("900800700", true), mark("Tab let", true), mark("tablet", false)]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_non_discoverable_room_refuses_name_requests_but_allows_spake2_password_join() {
+    let (a, b, c) = (dev(settings("pc")).await, dev(settings("phone")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    meet(&a, &c).await;
+    until("all see each other", || sees(&a, "phone") && sees(&b, "pc") && sees(&c, "pc")).await;
+
+    assert_eq!(room(&a, json!({ "do": "create", "room": "GizliOda", "password": "oda-parolasi" }))["ok"], true);
+    let rid = called(&a, "GizliOda")["rid"].clone();
+    assert_eq!(called(&a, "GizliOda")["discoverable"], true);
+    assert_eq!(room(&a, json!({ "do": "discoverable", "rid": rid, "on": false }))["ok"], true);
+    assert_eq!(called(&a, "GizliOda")["discoverable"], false);
+
+    // Passwordless join by room name is refused while discoverable is off.
+    let denied = room(&b, json!({ "do": "join", "room": "GizliOda", "password": "" }));
+    assert!(denied["error"].is_string(), "{denied}");
+
+    // Wrong password fails SPAKE2 proof.
+    let wrong = room(&b, json!({ "do": "join", "room": "GizliOda", "password": "yanlis-parola" }));
+    assert!(wrong["error"].is_string(), "{wrong}");
+
+    // Correct password succeeds via SPAKE2 proof even when discoverable is off.
+    let ok = room(&b, json!({ "do": "join", "room": "GizliOda", "password": "oda-parolasi" }));
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(called(&b, "GizliOda")["discoverable"], false);
+
+    // Live chat push reaches the other online member quickly.
+    assert_eq!(room(&a, json!({ "do": "say", "rid": rid, "text": "hizli mesaj" }))["ok"], true);
+    until("live chat arrived", || {
+        let msgs = room(&b, json!({ "do": "chat", "rid": rid, "after": 0 }))["messages"].as_array().cloned().unwrap_or_default();
+        msgs.iter().any(|m| m["text"] == "hizli mesaj")
+    })
+    .await;
+
+    // Turning discoverable back on allows passwordless join requests by room name again.
+    assert_eq!(room(&a, json!({ "do": "discoverable", "rid": rid, "on": true }))["ok"], true);
+    let req = room(&c, json!({ "do": "join", "room": "GizliOda", "password": "" }));
+    assert_eq!(req["requested"], true, "{req}");
+}

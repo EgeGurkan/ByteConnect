@@ -166,6 +166,8 @@ class LinkModel {
       _version = null;
       return;
     }
+    if (_version == now.version) return;
+    _version = now.version;
     gFFI.groupModel.show(now.listed.map((d) => d.toPeer()).toList());
     _tellOnline(before, now);
     // Whoever was here just now shows among the last sessions.
@@ -174,10 +176,7 @@ class LinkModel {
       _visitors = visitors;
       bind.mainLoadRecentPeers();
     }
-    if (_version != now.version) {
-      _version = now.version;
-      await messageModel.pull();
-    }
+    await messageModel.pull();
   }
 
   /// All lists show at once who came and who left.

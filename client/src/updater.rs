@@ -90,8 +90,8 @@ static CONTROLLING_SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Initial wait after startup before the first update check (10 seconds).
 pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(10);
 
-/// Default interval between update checks (5 minutes).
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 5);
+/// Default interval between update checks (30 minutes, matching Byte Notes).
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 30);
 
 /// Minimum interval between consecutive update checks (1 minute).
 pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
@@ -127,11 +127,15 @@ pub fn stop_auto_update() {
 }
 
 #[inline]
-/// Returns true when there are no active incoming or outgoing connections.
-/// Used to avoid updating while a remote session is in progress.
+/// Returns true when there are no active incoming/outgoing remote sessions and no active LAN
+/// bridge traffic (e.g. a LAN game or file transfer).
 pub fn has_no_active_conns() -> bool {
     let conns = crate::Connection::alive_conns();
-    conns.is_empty() && has_no_controlling_conns()
+    #[cfg(target_os = "windows")]
+    let lan_busy = crate::lan_bridge::is_busy();
+    #[cfg(not(target_os = "windows"))]
+    let lan_busy = false;
+    conns.is_empty() && has_no_controlling_conns() && !lan_busy
 }
 
 #[cfg(any(not(target_os = "windows"), feature = "flutter"))]
@@ -164,6 +168,8 @@ fn start_auto_update_check() -> Sender<UpdateMsg> {
 }
 
 fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
+    #[cfg(target_os = "windows")]
+    single_file::cleanup_old_files();
     std::thread::sleep(INITIAL_CHECK_DELAY);
     let mut last_check_time = Instant::now();
     // The network may still be missing right after the start of the computer.

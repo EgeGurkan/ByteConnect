@@ -101,6 +101,8 @@ pub struct Status {
     pub running: bool,
     /// Only while none runs.
     pub error: String,
+    /// Cumulative bytes sent and received across all room tunnels.
+    pub bytes: u64,
     pub rooms: Vec<RoomStatus>,
 }
 
@@ -110,6 +112,7 @@ pub struct RoomStatus {
     pub ip: String,
     /// How many other devices and servers answer.
     pub links: usize,
+    pub bytes: u64,
     pub nodes: Vec<Node>,
     pub error: String,
 }
@@ -391,10 +394,17 @@ pub fn status() -> Status {
         .collect();
     let running = rooms.iter().any(|r| r.running);
     let error = rooms.iter().map(|r| r.error.clone()).find(|e| !running && !e.is_empty()).unwrap_or_default();
-    Status { running, error, rooms }
+    let bytes = rooms.iter().fold(0u64, |acc, r| acc.saturating_add(r.bytes));
+    Status { running, error, bytes, rooms }
 }
 
 fn status_of(ip: &str, info: NetworkInstanceRunningInfo) -> RoomStatus {
+    let bytes: u64 = info
+        .peers
+        .iter()
+        .flat_map(|p| p.conns.iter())
+        .filter_map(|c| c.stats.as_ref())
+        .fold(0u64, |acc, s| acc.saturating_add(s.rx_bytes).saturating_add(s.tx_bytes));
     let own: Option<Ipv4Addr> = ip.parse().ok();
     // The quickest connection is the one that is used.
     let best: HashMap<u32, (u32, bool)> = info
@@ -428,6 +438,7 @@ fn status_of(ip: &str, info: NetworkInstanceRunningInfo) -> RoomStatus {
         running: info.running,
         ip: ip.into(),
         links: info.routes.len(),
+        bytes,
         nodes,
         error: info.error_msg.or(tun_error).unwrap_or_default(),
     }

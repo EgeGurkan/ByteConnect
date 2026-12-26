@@ -100,6 +100,9 @@ class LanRoom {
   /// What the user chose for this room.
   bool get on => _json['on'] != false;
 
+  /// Whether passwordless join requests by exact room name are accepted.
+  bool get discoverable => _json['discoverable'] != false;
+
   /// The number of the last chat message.
   int get lastChat => _json['chat'] ?? 0;
 
@@ -206,6 +209,7 @@ class LanModel {
   final Set<String> _known = {};
   bool _started = false;
   bool _first = true;
+  String _lastRaw = '';
 
   bool get _visible =>
       gFFI.peerTabModel.currentTab == PeerTabIndex.bridge.index;
@@ -240,22 +244,30 @@ class LanModel {
   }
 
   Future<void> refresh() async {
-    final json = await _ask({'op': 'status'});
-    if (json.isEmpty) return;
+    final reply = await bind.mainGetCommon(key: 'lan:${jsonEncode({'op': 'status'})}');
+    if (reply.isEmpty) return;
+    String netRaw = '';
     if (isAndroid) {
-      final s = await gFFI.invokeMethodWithResult<String>('lan_status');
-      if (s != null && s.isNotEmpty) json['network'] = jsonDecode(s);
+      netRaw = await gFFI.invokeMethodWithResult<String>('lan_status') ?? '';
     }
     on.value = isAndroid
         ? bind.mainGetLocalOption(key: _androidOption) == 'Y'
         : mainGetBoolOptionSync(_option);
     vpnInPlace.value = isAndroid && !on.value && await otherVpn();
-    final next = LanStatus(json);
-    // Changes only when there is something new to draw.
-    if (jsonEncode(json) != jsonEncode(status.value.json)) status.value = next;
-    _tellRequests(next);
-    _tellNewMembers(next);
-    await _pullChats(next);
+    final combinedRaw = isAndroid ? '$reply|$netRaw' : reply;
+    final LanStatus next;
+    if (combinedRaw == _lastRaw) {
+      next = status.value;
+    } else {
+      final json = Map<String, dynamic>.from(jsonDecode(reply));
+      if (netRaw.isNotEmpty) json['network'] = jsonDecode(netRaw);
+      next = LanStatus(json);
+      _lastRaw = combinedRaw;
+      status.value = next;
+      _tellRequests(next);
+      _tellNewMembers(next);
+      await _pullChats(next);
+    }
     if (isAndroid &&
         on.value &&
         next.state == 'off' &&

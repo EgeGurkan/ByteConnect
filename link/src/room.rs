@@ -127,6 +127,10 @@ pub struct Line {
     pub text: String,
 }
 
+fn default_discoverable() -> Field<bool> {
+    Field { v: true, at: 0 }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Room {
@@ -139,6 +143,9 @@ pub struct Room {
     /// Made from the password too: with the name it leads to the note that the members leave for
     /// whoever wants to join (see `keys.rs`).
     pub pass: Field<String>,
+    /// Whether this room publishes a note under its exact name alone for passwordless join requests.
+    #[serde(default = "default_discoverable")]
+    pub discoverable: Field<bool>,
     pub net: Field<Net>,
     /// By the public key that each member made up for rooms.
     pub members: BTreeMap<String, Member>,
@@ -167,6 +174,11 @@ fn hashed(password: &str) -> Res<String> {
     Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
 }
 
+/// Computes both Argon2 digests for a room password (call via `spawn_blocking` off async workers).
+pub fn hash_room_password(password: &str) -> Res<(String, String)> {
+    Ok((hashed(password)?, room_pass(password)))
+}
+
 impl Place {
     fn cleaned(mut self) -> Self {
         self.home.retain(|h| h.parse::<Ipv4Addr>().map_or(false, |i| (i.is_private() || is_vpn(i)) && !i.is_loopback()));
@@ -183,12 +195,18 @@ fn is_vpn(ip: Ipv4Addr) -> bool {
 
 impl Room {
     pub fn create(name: &str, password: &str, key: &str, my_name: &str, place: Place) -> Res<Self> {
+        let (password_hash, pass) = hash_room_password(password)?;
+        Self::create_prepared(name, password_hash, pass, key, my_name, place)
+    }
+
+    pub fn create_prepared(name: &str, password_hash: String, pass: String, key: &str, my_name: &str, place: Place) -> Res<Self> {
         let mut r = Self {
             rid: random_hex(16),
             subnet: rand::random::<u8>() % 254 + 1,
             name: Field::new(clean(name, "Oda adı")?),
-            password: Field::new(hashed(password)?),
-            pass: Field::new(room_pass(password)),
+            password: Field::new(password_hash),
+            pass: Field::new(pass),
+            discoverable: Field::new(true),
             net: Field::new(Net::random()),
             ..Default::default()
         };
@@ -202,9 +220,18 @@ impl Room {
     }
 
     pub fn set_password(&mut self, password: &str) -> Res<()> {
-        self.password.set(hashed(password)?);
-        self.pass.set(room_pass(password));
+        let (password_hash, pass) = hash_room_password(password)?;
+        self.apply_password(password_hash, pass);
         Ok(())
+    }
+
+    pub fn apply_password(&mut self, password_hash: String, pass: String) {
+        self.password.set(password_hash);
+        self.pass.set(pass);
+    }
+
+    pub fn set_discoverable(&mut self, on: bool) {
+        self.discoverable.set(on);
     }
 
     pub fn rename(&mut self, name: &str) -> Res<()> {
@@ -234,7 +261,7 @@ impl Room {
         if o.rid.len() != 32 || !(1..=254).contains(&o.subnet) {
             return None;
         }
-        let mut r = Self { rid: o.rid.clone(), subnet: o.subnet, ..Default::default() };
+        let mut r = Self { rid: o.rid.clone(), subnet: o.subnet, discoverable: default_discoverable(), ..Default::default() };
         r.merge(o);
         (!r.name.v.is_empty() && !r.net.v.secret.is_empty()).then_some(r)
     }
@@ -353,6 +380,24 @@ impl Room {
         Ok(line)
     }
 
+    /// Merges a single live-pushed chat line from a member without transferring the full room.
+    pub fn merge_line(&mut self, line: Line) -> bool {
+        let latest = now_ms() + MAX_AHEAD_MS;
+        if !self.has(&line.who)
+            || line.id.len() != 24
+            || line.at > latest
+            || line.text.trim().is_empty()
+            || line.text.chars().count() > MAX_LINE
+            || line.name.chars().count() > 40
+            || self.chat.iter().any(|l| l.id == line.id)
+        {
+            return false;
+        }
+        self.chat.push(line);
+        self.trim_chat();
+        true
+    }
+
     fn trim_chat(&mut self) {
         self.chat.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         let too_many = self.chat.len().saturating_sub(KEPT_LINES);
@@ -381,7 +426,7 @@ impl Room {
         let since = |k: &str| self.members.get(k).map_or(u64::MAX, |m| m.joined);
         let since = since(a).max(since(b));
         let lines: Vec<&str> = self.chat.iter().filter(|l| l.at >= since).map(|l| l.id.as_str()).collect();
-        let all = (&self.rid, self.subnet, &self.name, (&self.password, &self.pass), &self.net, &self.members, &self.asks, lines);
+        let all = (&self.rid, self.subnet, &self.name, (&self.password, &self.pass, &self.discoverable), &self.net, &self.members, &self.asks, lines);
         digest(&serde_json::to_string(&all).unwrap_or_default())
     }
 
@@ -400,6 +445,7 @@ impl Room {
         if o.pass.v.len() == 64 {
             self.pass.merge(o.pass);
         }
+        self.discoverable.merge(o.discoverable);
         if o.net.v.secret.len() == 64 && (8..=64).contains(&o.net.v.name.len()) {
             self.net.merge(o.net);
         }

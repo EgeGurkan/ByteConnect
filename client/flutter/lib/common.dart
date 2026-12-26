@@ -4119,7 +4119,8 @@ void onUpdateFound(String releaseUrl) {
   }
 }
 
-/// Shortly after the start, every five minutes, and on phones whenever the app comes back.
+/// Shortly after the start, every 30 minutes, and whenever the app comes back to the foreground
+/// (with a 2-minute cooldown, matching Byte Notes).
 void checkUpdate() {
   if (isWeb) return;
   platformFFI.registerEventHandler(
@@ -4127,20 +4128,20 @@ void checkUpdate() {
       (Map<String, dynamic> evt) async {
     if (evt['url'] is String) onUpdateFound(evt['url']);
   });
-  var last = DateTime.now();
-  void check() {
-    last = DateTime.now();
+  DateTime? last;
+  void check({Duration minGap = Duration.zero}) {
+    final now = DateTime.now();
+    if (last != null && now.difference(last!) < minGap) return;
+    last = now;
     bind.mainGetSoftwareUpdateUrl();
   }
 
   Timer(const Duration(seconds: 3), check);
-  Timer.periodic(const Duration(minutes: 5), (_) => check());
-  if (isMobile) {
-    AppLifecycleListener(onResume: () {
-      if (isAndroid) continueAndroidUpdate();
-      if (DateTime.now().difference(last).inMinutes >= 2) check();
-    });
-  }
+  Timer.periodic(const Duration(minutes: 30), (_) => check());
+  AppLifecycleListener(onResume: () {
+    if (isAndroid) continueAndroidUpdate();
+    check(minGap: const Duration(minutes: 2));
+  });
 }
 
 // https://github.com/flutter/flutter/issues/153560#issuecomment-2497160535

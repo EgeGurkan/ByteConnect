@@ -427,6 +427,26 @@ class _Room extends StatelessWidget {
         () => _passwordDialog(_call)
       ),
       (
+        r.discoverable
+            ? Icons.visibility_outlined
+            : Icons.visibility_off_outlined,
+        translate(
+            r.discoverable ? 'room-discoverable-on' : 'room-discoverable-off'),
+        () async {
+          final next = !r.discoverable;
+          final err = await _call('discoverable', {'on': next});
+          if (err != null) {
+            showToast(err, timeout: const Duration(seconds: 5));
+          } else {
+            showToast(
+                translate(next
+                    ? 'room-discoverable-enabled-tip'
+                    : 'room-discoverable-disabled-tip'),
+                timeout: const Duration(seconds: 5));
+          }
+        }
+      ),
+      (
         Icons.logout_rounded,
         translate('Leave room'),
         () => deleteConfirmDialog(

@@ -1092,7 +1092,7 @@ pub(crate) fn update_releases_url() -> String {
 pub fn check_software_update() {
     let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
     if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
-        std::thread::spawn(move || allow_err!(do_check_software_update()));
+        std::thread::spawn(move || allow_err!(do_check_software_update_with_force(false)));
     }
 }
 
@@ -1201,29 +1201,111 @@ fn process_latest_release_url(response_url: String) -> ResultType<()> {
 }
 
 /// GitHub answers `releases/latest` with a redirect to the page of the newest release, whose address
-/// ends with its version. That has no request limit and tells GitHub nothing about this device.
-#[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let result = latest_release_url().await.and_then(process_latest_release_url);
+/// ends with its version. If that fails, the Atom feed is read as fallback. Neither has an API
+/// request limit, and no Tokio runtime is created per check.
+pub fn do_check_software_update() -> hbb_common::ResultType<()> {
+    do_check_software_update_with_force(true)
+}
+
+pub fn do_check_software_update_with_force(force: bool) -> hbb_common::ResultType<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const BACKGROUND_COOLDOWN: Duration = Duration::from_secs(110);
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    static LAST_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+
+    if !force {
+        if let Some(last) = *LAST_CHECK.lock().unwrap() {
+            if last.elapsed() < BACKGROUND_COOLDOWN {
+                return Ok(());
+            }
+        }
+    }
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    struct Reset<'a>(&'a AtomicBool);
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _reset = Reset(&IN_FLIGHT);
+    *LAST_CHECK.lock().unwrap() = Some(Instant::now());
+
+    let result = latest_release_url().and_then(process_latest_release_url);
     if result.is_err() {
         clear_software_update_url();
     }
     result
 }
 
-async fn latest_release_url() -> ResultType<String> {
+fn latest_release_url() -> ResultType<String> {
+    match latest_release_url_from_redirect() {
+        Ok(url) => Ok(url),
+        Err(first_err) => latest_release_url_from_atom().map_err(|atom_err| {
+            anyhow!(
+                "Update check failed (redirect: {first_err}; feed: {atom_err})"
+            )
+        }),
+    }
+}
+
+fn latest_release_url_from_redirect() -> ResultType<String> {
     let url = format!("{}/latest", update_releases_url());
-    let client = crate::hbbs_http::create_http_client_async_with_url_strict(&url).await?;
+    let client = crate::hbbs_http::create_http_client_with_url_strict(&url)?;
     let response = client
         .head(&url)
         .timeout(Duration::from_secs(30))
-        .send()
-        .await?;
+        .send()?;
     let status = response.status();
     if !status.is_success() {
         bail!("Software update check failed with HTTP status: {status}");
     }
     Ok(response.url().to_string())
+}
+
+fn latest_release_url_from_atom() -> ResultType<String> {
+    use std::io::Read;
+    const MAX_FEED_BYTES: u64 = 200 * 1024;
+    let url = format!("{}.atom", update_releases_url());
+    let client = crate::hbbs_http::create_http_client_with_url_strict(&url)?;
+    let response = client
+        .get(&url)
+        .header("Accept", "application/atom+xml")
+        .timeout(Duration::from_secs(30))
+        .send()?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("Atom feed failed with HTTP status: {status}");
+    }
+    let mut bytes = Vec::new();
+    response.take(MAX_FEED_BYTES).read_to_end(&mut bytes)?;
+    let body = String::from_utf8_lossy(&bytes);
+    parse_latest_release_from_atom(&body)
+        .ok_or_else(|| anyhow!("No release tag found in Atom feed"))
+}
+
+fn parse_latest_release_from_atom(body: &str) -> Option<String> {
+    let entry_start = body.find("<entry>")?;
+    let entry = &body[entry_start..];
+    let entry_end = entry.find("</entry>").unwrap_or(entry.len());
+    let entry = &entry[..entry_end];
+    let needle = format!("/{UPDATE_REPO_OWNER}/{UPDATE_REPO_NAME}/releases/tag/");
+    let pos = entry.find(&needle)?;
+    let rest = &entry[pos + needle.len()..];
+    let tag: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    if tag.is_empty() {
+        return None;
+    }
+    let url = format!("{}/tag/{tag}", update_releases_url());
+    release_id_from_update_url(&url).ok()?;
+    Some(url)
 }
 
 #[inline]
@@ -3707,5 +3789,28 @@ mod tests {
         // `decode_id_pk` is the same blob minus the fingerprint, so the field is invisible to
         // non-WebRTC handshakes.
         assert_eq!(decode_id_pk(&signed, &pk).unwrap(), (id, their_pk));
+    }
+
+    #[test]
+    fn test_parse_latest_release_from_atom() {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes</title>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/EgeGurkan/ByteConnect/releases/tag/v1.6.0"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/EgeGurkan/ByteConnect/releases/tag/v1.5.9"/>
+  </entry>
+</feed>"#;
+        assert_eq!(
+            parse_latest_release_from_atom(feed).as_deref(),
+            Some("https://github.com/EgeGurkan/ByteConnect/releases/tag/v1.6.0")
+        );
+        assert_eq!(parse_latest_release_from_atom("<feed></feed>"), None);
+        assert_eq!(
+            parse_latest_release_from_atom("<entry><link href=\"https://github.com/other/repo/releases/tag/v9.9.9\"/></entry>"),
+            None
+        );
     }
 }

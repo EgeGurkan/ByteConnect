@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
-    sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst},
     time::Duration,
 };
 use tokio::{
@@ -19,11 +19,14 @@ pub const NOTE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_NOTE: usize = 8 << 20;
 
 pub async fn send<T: Serialize>(s: &mut SendStream, note: &T) -> Result<()> {
-    let b = serde_json::to_vec(note)?;
-    if b.len() > MAX_NOTE {
+    let mut b = vec![0u8; 4];
+    serde_json::to_writer(&mut b, note)?;
+    let len = b.len() - 4;
+    if len > MAX_NOTE {
         bail!("note too long");
     }
-    s.write_all(&[&(b.len() as u32).to_be_bytes()[..], &b].concat()).await?;
+    b[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    s.write_all(&b).await?;
     Ok(())
 }
 
@@ -81,12 +84,17 @@ pub async fn pipe(c: &Connection, mut s: SendStream, mut r: RecvStream, tcp: Tcp
 
     // Reading never waits for the app. An app that is busy with writing does not read, and what it
     // waits for is said behind the bytes that it did not read yet.
+    // Reuse a bounded pool of read buffers (no batching, immediate forwarding) to avoid per-chunk
+    // heap churn during high-FPS screen sharing and LAN transfers.
+    const MAX_POOL: usize = 32;
     let (queue, mut waiting) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (pool_tx, mut pool_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let pooled = AtomicUsize::new(0);
     let held = AtomicU64::new(0);
     // Older versions do not say that they are there, so silence means nothing until the first time.
     let (start, heard, beats) = (Instant::now(), AtomicU64::new(0), AtomicBool::new(false));
     let read = {
-        let (taken, more, held, heard, beats) = (&taken, &more, &held, &heard, &beats);
+        let (taken, more, held, heard, beats, pooled) = (&taken, &more, &held, &heard, &beats, &pooled);
         async move {
             loop {
                 let mut head = [0; 4];
@@ -106,7 +114,14 @@ pub async fn pipe(c: &Connection, mut s: SendStream, mut r: RecvStream, tcp: Tcp
                     bail!("too much");
                 }
                 while left > 0 {
-                    let mut b = vec![0; left];
+                    let mut b = match pool_rx.try_recv() {
+                        Ok(buf) => {
+                            pooled.fetch_sub(1, SeqCst);
+                            buf
+                        }
+                        Err(_) => Vec::with_capacity(CHUNK),
+                    };
+                    b.resize(left, 0);
                     let Some(n) = r.read(&mut b).await? else { bail!("cut off") };
                     b.truncate(n);
                     left -= n;
@@ -118,10 +133,17 @@ pub async fn pipe(c: &Connection, mut s: SendStream, mut r: RecvStream, tcp: Tcp
         }
     };
     let pass_on = async {
-        while let Some(b) = waiting.recv().await {
+        while let Some(mut b) = waiting.recv().await {
+            let n = b.len();
             to_app.write_all(&b).await?;
-            held.fetch_sub(b.len() as u64, SeqCst);
-            passed_on.send(b.len() as u32).ok();
+            held.fetch_sub(n as u64, SeqCst);
+            passed_on.send(n as u32).ok();
+            if b.capacity() >= CHUNK && pooled.fetch_add(1, SeqCst) < MAX_POOL {
+                b.clear();
+                pool_tx.send(b).ok();
+            } else if b.capacity() >= CHUNK {
+                pooled.fetch_sub(1, SeqCst);
+            }
         }
         anyhow::Ok(())
     };
@@ -150,9 +172,20 @@ pub async fn pipe(c: &Connection, mut s: SendStream, mut r: RecvStream, tcp: Tcp
         let mut b = vec![0; 4 + CHUNK];
         let mut beat = tokio::time::interval(BEAT);
         beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut cached_room = room(c);
+        let mut room_at = Instant::now();
         loop {
+            if room_at.elapsed() >= Duration::from_millis(200) {
+                cached_room = room(c);
+                room_at = Instant::now();
+            }
             let on_the_way = sent.load(SeqCst).saturating_sub(taken.load(SeqCst));
-            let free = room(c).saturating_sub(on_the_way).min(CHUNK as u64) as usize;
+            let mut free = cached_room.saturating_sub(on_the_way).min(CHUNK as u64) as usize;
+            if free == 0 {
+                cached_room = room(c);
+                room_at = Instant::now();
+                free = cached_room.saturating_sub(on_the_way).min(CHUNK as u64) as usize;
+            }
             tokio::select! {
                 biased;
                 n = acks.recv() => {
