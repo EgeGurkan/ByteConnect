@@ -4,6 +4,8 @@
   Remote control, file transfer, messages and virtual LAN rooms for <b>Windows</b> and <b>Android</b>. No account, no server of your own.
 </p>
 
+<img width="1146" height="785" alt="1" src="https://github.com/user-attachments/assets/8763d190-a393-4c25-94f3-bff7e02f8820" />
+
 <p align="center">
   <a href="https://github.com/EgeGurkan/ByteConnect/releases/latest"><b>Download</b></a> ·
   <a href="#getting-started"><b>Getting started</b></a> ·
@@ -13,7 +15,7 @@
 
 ---
 
-Byte Connect is built on the source code of [RustDesk 1.5.5](https://github.com/rustdesk/rustdesk). It is a personal project and **not affiliated with or endorsed by RustDesk**. The interface is available in English and Turkish.
+Byte Connect is built on the source code of [RustDesk](https://github.com/rustdesk/rustdesk). It is a personal project and **not affiliated with or endorsed by RustDesk**. The interface is available in English and Turkish.
 
 ## Contents
 
