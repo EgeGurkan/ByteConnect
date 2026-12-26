@@ -271,7 +271,11 @@ impl Engine {
     fn my_place(&self) -> Place {
         let s = self.settings();
         let node = self.net().map(|n| n.ep.id().to_string()).unwrap_or_default();
-        let home = self.own_ips().into_iter().map(|i| i.to_string()).collect();
+        let home = if s.lan_nets.is_some() {
+            self.own_lans().into_iter().map(|i| i.ip.to_string()).collect()
+        } else {
+            self.own_ips().into_iter().map(|i| i.to_string()).collect()
+        };
         Place { device: s.id, node, home, at: 0 }
     }
 
@@ -290,6 +294,40 @@ impl Engine {
 
     pub(crate) fn is_member(&self, node: &str) -> bool {
         self.mine.lock().unwrap().rooms.iter().any(|s| s.room.has(node))
+    }
+
+    /// Other members in any of this device's LAN rooms: `(device_id, node, display_name, home_ips)`.
+    pub(crate) fn room_wake_candidates(&self) -> Vec<(String, String, String, Vec<String>)> {
+        let my_node = self.node();
+        let m = self.mine.lock().unwrap();
+        let mut by_node: HashMap<String, (String, String, Vec<String>)> = HashMap::new();
+        for slot in &m.rooms {
+            for (_, member) in slot.room.inside() {
+                if member.place.node.is_empty() || member.place.node == my_node {
+                    continue;
+                }
+                let entry = by_node.entry(member.place.node.clone()).or_insert_with(|| {
+                    let name = if member.name.v.is_empty() {
+                        member.place.device.clone()
+                    } else {
+                        member.name.v.clone()
+                    };
+                    (member.place.device.clone(), name, Vec::new())
+                });
+                if entry.0.is_empty() && !member.place.device.is_empty() {
+                    entry.0 = member.place.device.clone();
+                }
+                for ip in &member.place.home {
+                    if !entry.2.contains(ip) {
+                        entry.2.push(ip.clone());
+                    }
+                }
+            }
+        }
+        by_node
+            .into_iter()
+            .map(|(node, (id, name, home))| (id, node, name, home))
+            .collect()
     }
 
     fn too_many(&self, who: &str) -> bool {

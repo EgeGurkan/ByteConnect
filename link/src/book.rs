@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_DEVICES: usize = 300;
+const MAX_LAN_SEEN: usize = 64;
 const KEPT_MESSAGES: usize = 1000;
 /// With one device, so that nobody pushes the messages of the others out.
 const KEPT_WITH_ONE: usize = 400;
@@ -77,6 +78,16 @@ pub struct Note {
     pub body: String,
 }
 
+/// A device that was seen directly on this machine's physical LAN.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct LanSight {
+    pub id: String,
+    pub addrs: Vec<String>,
+    pub macs: Vec<String>,
+    pub at: u64,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Book {
@@ -84,6 +95,8 @@ pub struct Book {
     /// In the order in which this device got them.
     chats: Vec<(u64, Message)>,
     last: u64,
+    /// Devices last observed on the physical LAN, keyed by node public key.
+    lan_seen: BTreeMap<String, LanSight>,
 }
 
 fn short(s: &str, max: usize) -> String {
@@ -251,6 +264,99 @@ impl Book {
         if let Some(d) = self.contacts.values_mut().find(|d| d.node == node) {
             d.seen = now_ms() / 1000;
         }
+    }
+
+    /// Remembers a device seen on the physical LAN so wake-on-LAN routing still knows it after it sleeps.
+    pub fn remember_lan(&mut self, node: &str, id: &str, mut addrs: Vec<String>, mut macs: Vec<String>) -> bool {
+        if node.len() != 64 {
+            return false;
+        }
+        let id = short(id, 100);
+        addrs.retain(|a| crate::wake::parse_cidr(a).is_some());
+        addrs.sort();
+        addrs.dedup();
+        addrs.truncate(8);
+        macs.retain(|m| crate::wake::parse(m).is_some());
+        macs.sort();
+        macs.dedup();
+        macs.truncate(8);
+        if addrs.is_empty() && macs.is_empty() {
+            return false;
+        }
+        let now = now_ms() / 1000;
+        let changed = match self.lan_seen.get_mut(node) {
+            Some(prev) => {
+                let mut diff = false;
+                if !id.is_empty() && prev.id != id {
+                    prev.id = id;
+                    diff = true;
+                }
+                if !addrs.is_empty() && prev.addrs != addrs {
+                    prev.addrs = addrs;
+                    diff = true;
+                }
+                if !macs.is_empty() && prev.macs != macs {
+                    prev.macs = macs;
+                    diff = true;
+                }
+                prev.at = now;
+                diff
+            }
+            None => {
+                self.lan_seen.insert(node.into(), LanSight { id, addrs, macs, at: now });
+                while self.lan_seen.len() > MAX_LAN_SEEN {
+                    let oldest = self.lan_seen.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone());
+                    if let Some(k) = oldest {
+                        self.lan_seen.remove(&k);
+                    } else {
+                        break;
+                    }
+                }
+                true
+            }
+        };
+        changed
+    }
+
+    pub fn lan_sight(&self, id: &str, node: &str) -> Option<&LanSight> {
+        if !node.is_empty() {
+            if let Some(s) = self.lan_seen.get(node) {
+                return Some(s);
+            }
+        }
+        let canon = canonical(id);
+        if canon.is_empty() {
+            return None;
+        }
+        self.lan_seen.values().find(|s| canonical(&s.id) == canon)
+    }
+
+    pub fn macs_for(&self, id: &str, node: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(d) = self.device(id).or_else(|| self.by_node(node)) {
+            out.extend(d.card.macs.iter().cloned());
+        }
+        if let Some(s) = self.lan_sight(id, node) {
+            out.extend(s.macs.iter().cloned());
+        }
+        out.retain(|m| crate::wake::parse(m).is_some());
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    pub fn addrs_for(&self, id: &str, node: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(d) = self.device(id).or_else(|| self.by_node(node)) {
+            out.extend(d.card.addrs.iter().cloned());
+        }
+        if let Some(s) = self.lan_sight(id, node) {
+            out.extend(s.addrs.iter().cloned());
+        }
+        out.retain(|a| crate::wake::parse_cidr(a).is_some());
+        out.sort();
+        out.dedup();
+        out
     }
 
     // ---- messages ----

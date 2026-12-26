@@ -862,7 +862,7 @@ abstract class BasePeerCard extends StatelessWidget {
                 : formatID(id)));
     return MenuEntryButton<String>(
       childBuilder: (TextStyle? style) => Text(
-        translate('Invite to my LAN rooms'),
+        translate('Invite to LAN room'),
         style: style,
       ),
       proc: () => inviteDeviceToRoomDialog(id, label),

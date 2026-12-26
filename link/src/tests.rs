@@ -1157,3 +1157,110 @@ async fn a_non_discoverable_room_refuses_name_requests_but_allows_spake2_passwor
     let req = room(&c, json!({ "do": "join", "room": "GizliOda", "password": "" }));
     assert_eq!(req["requested"], true, "{req}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cellular_phone_wakes_sleeping_pc_via_same_lan_tablet_or_room_member() {
+    // PC on local LAN (uses a real local private IP of this test machine so UDP bind succeeds).
+    let probe = dev(settings("probe")).await;
+    let host_ip = probe
+        .own_ips()
+        .into_iter()
+        .find_map(|ip| match ip {
+            std::net::IpAddr::V4(v4) if crate::wake::is_lan_ipv4(v4) => Some(v4),
+            _ => None,
+        })
+        .expect("test host must have a private LAN IPv4");
+    probe.stop().await;
+    let [a0, a1, a2, _] = host_ip.octets();
+    let other_subnet_ip = if a0 == 192 && a1 == 168 && a2 == 99 {
+        "10.77.88.5/24".to_owned()
+    } else {
+        "192.168.99.5/24".to_owned()
+    };
+    let same_lan_cidr = format!("{host_ip}/24");
+    let pc_lan_addr = format!("{host_ip}:21287");
+
+    let pc = dev(Settings {
+        macs: vec!["02:00:00:00:00:42".into()],
+        lan_nets: Some(vec![same_lan_cidr.clone()]),
+        ..settings("pc")
+    })
+    .await;
+    // Phone has Wi-Fi off -> OS reports empty lan_nets (cellular only).
+    let phone = dev(Settings { lan_nets: Some(vec![]), ..settings("phone") }).await;
+    // Tablet is on the same Wi-Fi/LAN as PC.
+    let tablet = dev(Settings { lan_nets: Some(vec![same_lan_cidr.clone()]), ..settings("tablet") }).await;
+
+    // Phone and PC pair so Phone knows PC's MAC & LAN IP, then PC goes to sleep.
+    meet(&phone, &pc).await;
+    until("phone sees pc", || sees(&phone, "pc") && sees(&pc, "phone")).await;
+    assert_eq!(phone.call(json!({ "op": "paired", "id": "pc", "node": pc.node(), "name": "PC", "os": "Windows" })).await["ok"], true);
+    assert_eq!(pc.call(json!({ "op": "paired", "id": "phone", "node": phone.node(), "name": "Phone", "os": "Android" })).await["ok"], true);
+    until("phone learns pc mac", || entry(&phone, "pc")["wake"] == true).await;
+    pc.stop().await;
+    until("pc is offline", || !sees(&phone, "pc")).await;
+
+    // Case 1: Phone and Tablet only added each other (listed = true, known = false — no remote session!).
+    // Close any live connection first to simulate Phone toggling Wi-Fi off right before tapping WOL.
+    meet(&phone, &tablet).await;
+    until("phone sees tablet", || sees(&phone, "tablet") && sees(&tablet, "phone")).await;
+    if let Some(c) = phone.live_device("tablet") {
+        c.close(0u32.into(), b"wifi-off");
+    }
+    until("tablet link dropped", || phone.live_device("tablet").is_none()).await;
+
+    let r = phone.call(json!({ "op": "wake", "id": "pc" })).await;
+    assert_eq!(r["ok"], true, "expected automatic reroute via listed tablet: {r}");
+    assert_eq!(r["local"], false, "{r}");
+    assert_eq!(r["via"], json!(["tablet adı"]), "{r}");
+
+    // Case 2: Phone and a second tablet are NOT in each other's book at all, only in a shared LAN room!
+    assert_eq!(phone.call(json!({ "op": "remove", "id": "tablet" })).await["ok"], true);
+    assert_eq!(tablet.call(json!({ "op": "remove", "id": "phone" })).await["ok"], true);
+    if let Some(c) = phone.live_device("tablet") {
+        c.close(0u32.into(), b"reset");
+    }
+    let room_tablet = dev(Settings { lan_nets: Some(vec![same_lan_cidr.clone()]), ..settings("roomtab") }).await;
+    hear(&phone, &room_tablet).await;
+    hear(&room_tablet, &phone).await;
+    assert_eq!(room(&room_tablet, json!({ "do": "create", "room": "EvWOL", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(room(&phone, json!({ "do": "join", "room": "EvWOL", "password": "oda-parolasi" }))["ok"], true);
+    until("both in room", || members(&phone).len() == 2 && members(&room_tablet).len() == 2).await;
+
+    let r2 = phone.call(json!({ "op": "wake", "id": "pc" })).await;
+    assert_eq!(r2["ok"], true, "expected automatic reroute via LAN room member: {r2}");
+    assert_eq!(r2["via"], json!(["roomtab adı"]), "{r2}");
+
+    // Case 3: Only an online helper on a DIFFERENT subnet -> automatic wake requests manual relay choice,
+    // and forcing via that helper sends WOL on its LAN.
+    room_tablet.stop().await;
+    assert_eq!(room(&phone, json!({ "do": "leave" }))["ok"], true);
+    let office = dev(Settings { lan_nets: Some(vec![other_subnet_ip]), ..settings("office") }).await;
+    meet(&phone, &office).await;
+    until("phone sees office", || sees(&phone, "office") && sees(&office, "phone")).await;
+
+    // Pretend PC was on a different subnet (`pc_lan_addr` != `other_subnet_ip`).
+    let _ = pc_lan_addr;
+    let r3 = phone.call(json!({ "op": "wake", "id": "pc" })).await;
+    assert_eq!(r3["ok"], false, "different subnet should not falsely claim same-LAN wake: {r3}");
+    assert_eq!(r3["need_relay"], true, "{r3}");
+    let relays = r3["relays"].as_array().unwrap();
+    assert_eq!(relays.len(), 1, "{r3}");
+    assert_eq!(relays[0]["name"], "office adı");
+    assert_eq!(relays[0]["online"], true);
+    assert_eq!(relays[0]["same_lan"], false);
+
+    // If office actually has a bindable local LAN (switch lan_nets to host_ip/24 with different PC IP)
+    // and user manually chooses it (`via` + `force`), it succeeds!
+    office
+        .update(Settings { lan_nets: Some(vec![same_lan_cidr]), ..office.s.clone() })
+        .await
+        .unwrap();
+    let r4 = phone.call(json!({ "op": "wake", "id": "pc", "via": office.node(), "force": true })).await;
+    assert_eq!(r4["ok"], true, "manual forced relay should succeed: {r4}");
+    assert_eq!(r4["via"], json!(["office adı"]), "{r4}");
+
+    phone.stop().await;
+    tablet.stop().await;
+    office.stop().await;
+}

@@ -293,8 +293,14 @@ pub async fn meet_neighbours() -> ResultType<()> {
         if met.insert(peer.id.clone()) {
             let addrs: Vec<String> =
                 peer.ip_mac.keys().map(|ip| format!("{ip}:{}", crate::link::PORT)).collect();
+            let macs: Vec<String> = peer
+                .ip_mac
+                .values()
+                .filter(|m| !m.is_empty() && m.as_str() != "00:00:00:00:00:00")
+                .cloned()
+                .collect();
             crate::link::call(serde_json::json!({
-                "op": "meet", "id": peer.id, "node": peer.username, "name": peer.hostname, "os": peer.platform, "addrs": addrs,
+                "op": "meet", "id": peer.id, "node": peer.username, "name": peer.hostname, "os": peer.platform, "addrs": addrs, "macs": macs,
             }));
         }
     }
@@ -344,6 +350,71 @@ pub fn local_macs() -> Vec<String> {
 /// The range of the rooms of the LAN bridge, see `link/src/room.rs`.
 fn is_room(ip: Ipv4Addr) -> bool {
     ip.octets()[..2] == [10, 201]
+}
+
+fn is_real_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_private()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !is_room(ip)
+        && !(a == 100 && (64..128).contains(&b))
+}
+
+/// Real local IPv4 networks (Wi-Fi / Ethernet) as `ip/prefix` strings, excluding cellular,
+/// VPNs, CGNAT, and Byte Connect virtual LAN rooms.
+pub fn local_lan_nets() -> Option<Vec<String>> {
+    let mut nets: Vec<String> = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        for (name, ip, prefix) in own_networks() {
+            if prefix <= 28
+                && !["rmnet", "ccmni", "v4-", "clat", "pdp", "wwan", "tun", "wg", "ppp"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                && is_real_lan_ipv4(ip)
+            {
+                nets.push(format!("{ip}/{prefix}"));
+            }
+        }
+        nets.sort();
+        nets.dedup();
+        return Some(nets);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let list = interfaces();
+        if list.is_empty() {
+            return None;
+        }
+        for iface in list {
+            let label = iface.friendly_name.as_deref().unwrap_or(&iface.name);
+            let lower = label.to_ascii_lowercase();
+            let raw_lower = iface.name.to_ascii_lowercase();
+            if ["byteconnect", "tailscale", "wireguard", "wintun", "zerotier"]
+                .iter()
+                .any(|p| lower.contains(p) || raw_lower.contains(p))
+                || ["lo", "tun", "wg", "ppp", "utun"]
+                    .iter()
+                    .any(|p| raw_lower.starts_with(p))
+            {
+                continue;
+            }
+            for v4 in iface.ipv4 {
+                if v4.prefix_len <= 30 && is_real_lan_ipv4(v4.addr) {
+                    nets.push(format!("{}/{}", v4.addr, v4.prefix_len));
+                }
+            }
+        }
+        nets.sort();
+        nets.dedup();
+        return Some(nets);
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = nets;
+        None
+    }
 }
 
 /// Whether an address is on the very network that this device is on, and not behind a VPN or a room.

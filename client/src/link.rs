@@ -92,7 +92,12 @@ fn pass(f: impl Fn(&Api) -> Call, v: &Value) -> Value {
 }
 
 /// Asks the engine in this process.
-pub fn call(v: Value) -> Value {
+pub fn call(mut v: Value) -> Value {
+    if v["op"] == "wake" && v.get("lan_nets").is_none() {
+        if let Some(nets) = crate::lan::local_lan_nets() {
+            v["lan_nets"] = json!(nets);
+        }
+    }
     pass(|a| a.call, &v)
 }
 
@@ -148,6 +153,9 @@ fn settings(about: &Value) -> Value {
     v["id"] = json!(Config::get_id());
     v["desk"] = json!(if stopped { 0 } else { desk.0 });
     v["desk_token"] = json!(desk.1);
+    if let Some(nets) = crate::lan::local_lan_nets() {
+        v["lan_nets"] = json!(nets);
+    }
     v
 }
 

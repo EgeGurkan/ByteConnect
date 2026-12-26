@@ -1200,7 +1200,7 @@ void inviteDeviceToRoomDialog(String deviceId, String displayName) {
     }
 
     return CustomAlertDialog(
-      title: Text(translate('Invite to my LAN rooms')),
+      title: Text(translate('Invite to LAN room')),
       contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -76,6 +76,10 @@ pub struct Settings {
     pub user: String,
     pub os: String,
     pub macs: Vec<String>,
+    /// Physical local networks of this device as CIDR strings (e.g. `192.168.1.55/24`).
+    /// `Some([])` means the OS confirmed there is no local Wi-Fi/Ethernet network (e.g. cellular only).
+    /// `None` falls back to private IPv4 addresses reported by iroh.
+    pub lan_nets: Option<Vec<String>>,
     /// Where the files are, and what makes them useless on another machine.
     pub dir: String,
     pub file_key: String,
@@ -836,6 +840,44 @@ impl Engine {
                 return self.carry_app(c, s, r, tcp).await;
             }
             "punch" => return self.punched_by(c, call.v, s, r).await,
+            "wake" if friend || self.is_member(&who) => {
+                let mut macs: Vec<String> = serde_json::from_value(call.v["macs"].take()).unwrap_or_default();
+                let target_id = call.v["id"].as_str().unwrap_or_default().to_owned();
+                let target_node = call.v["node"].as_str().unwrap_or_default().to_owned();
+                let mut target_addrs: Vec<String> = serde_json::from_value(call.v["addrs"].take()).unwrap_or_default();
+                let force = call.v["force"] == true;
+                {
+                    let b = self.book.lock().unwrap();
+                    if macs.is_empty() {
+                        macs = b.macs_for(&target_id, &target_node);
+                    }
+                    target_addrs.extend(b.addrs_for(&target_id, &target_node));
+                }
+                if let Some((near_addrs, near_macs)) = self.near_target_info(&target_id, &target_node) {
+                    target_addrs.extend(near_addrs);
+                    if macs.is_empty() {
+                        macs = near_macs;
+                    }
+                }
+                target_addrs.sort();
+                target_addrs.dedup();
+                let own_lans = self.own_lans();
+                let has_lan = !own_lans.is_empty();
+                let seen_on_same_lan = self
+                    .book
+                    .lock()
+                    .unwrap()
+                    .lan_sight(&target_id, &target_node)
+                    .map_or(false, |sight| wake::same_subnet(&own_lans, &sight.addrs));
+                let same_lan = has_lan
+                    && (wake::same_subnet(&own_lans, &target_addrs)
+                        || self.is_near_target(&target_id, &target_node)
+                        || seen_on_same_lan);
+                let target_ips = wake::extract_lan_ips(&target_addrs);
+                let should_send = has_lan && (same_lan || force || target_ips.is_empty());
+                let sent = should_send && wake::send_on_lans(&macs, &own_lans, &target_ips);
+                wire::send(&mut s, &json!({ "ok": sent, "same_lan": same_lan, "lan": has_lan })).await?;
+            }
             _ if !friend => wire::send(&mut s, &no("stranger")).await?,
             "hello" => {
                 let card: Card = serde_json::from_value(call.v).unwrap_or_default();
@@ -856,11 +898,6 @@ impl Engine {
                     self.news();
                 }
                 wire::send(&mut s, &json!({ "ok": true })).await?;
-            }
-            "wake" => {
-                let macs: Vec<String> = serde_json::from_value(call.v["macs"].take()).unwrap_or_default();
-                let sent = wake::send(&macs, &self.own_ips());
-                wire::send(&mut s, &json!({ "ok": sent })).await?;
             }
             _ => wire::send(&mut s, &no("not here")).await?,
         }
@@ -1017,20 +1054,71 @@ impl Engine {
         self.net().map(|n| n.ep.addr().ip_addrs().map(|a| a.ip()).filter(|i| is_private(*i)).collect()).unwrap_or_default()
     }
 
+    /// Physical local IPv4 networks of this device (Wi-Fi / Ethernet), excluding cellular, VPNs,
+    /// CGNAT, and Byte Connect virtual LAN rooms.
+    pub fn own_lans(&self) -> Vec<wake::LanNet> {
+        let mut out: Vec<wake::LanNet> = match self.settings().lan_nets {
+            Some(list) => list.iter().filter_map(|s| wake::parse_cidr(s)).collect(),
+            None => self
+                .own_ips()
+                .into_iter()
+                .filter_map(|ip| match ip {
+                    IpAddr::V4(v4) if wake::is_lan_ipv4(v4) => Some(wake::LanNet { ip: v4, prefix: 24 }),
+                    _ => None,
+                })
+                .collect(),
+        };
+        out.sort_by_key(|n| (n.ip, n.prefix));
+        out.dedup();
+        out
+    }
+
+    fn is_near_target(&self, id: &str, node: &str) -> bool {
+        let canon = canonical(id);
+        self.near.lock().unwrap().iter().any(|(k, n)| {
+            n.2.elapsed() < NEAR
+                && ((!canon.is_empty() && *k == canon) || (!node.is_empty() && n.0 .0.to_string() == node))
+        })
+    }
+
+    fn near_target_info(&self, id: &str, node: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let canon = canonical(id);
+        let near = self.near.lock().unwrap();
+        let found = near.iter().find(|(k, n)| {
+            n.2.elapsed() < NEAR
+                && ((!canon.is_empty() && k.as_str() == canon) || (!node.is_empty() && n.0 .0.to_string() == node))
+        })?;
+        Some((found.1 .0 .1.clone(), found.1 .1.macs.clone()))
+    }
+
     /// What this device says about itself. A stranger from the list gets to know the name only.
     fn card(&self, to: &str) -> Card {
         let s = self.settings();
         let mut card = Card { id: s.id, name: s.name, os: s.os, ..Default::default() };
-        if self.book.lock().unwrap().by_node(to).map_or(true, |d| !d.known) {
+        let (is_friend, is_known) = self
+            .book
+            .lock()
+            .unwrap()
+            .by_node(to)
+            .map_or((false, false), |d| (d.is_friend(), d.known));
+        if !is_friend {
             return card;
         }
         if let Some(net) = self.net() {
-            let mut addrs: Vec<String> = net.ep.addr().ip_addrs().filter(|a| is_private(a.ip())).map(|a| a.to_string()).collect();
+            let port = net.ep.bound_sockets().iter().find(|a| a.is_ipv4()).map_or(PORT, |a| a.port());
+            let mut addrs: Vec<String> = if s.lan_nets.is_some() {
+                self.own_lans().into_iter().map(|n| format!("{}:{port}", n.ip)).collect()
+            } else {
+                net.ep.addr().ip_addrs().filter(|a| is_private(a.ip())).map(|a| a.to_string()).collect()
+            };
             addrs.sort();
+            addrs.dedup();
             card.addrs = addrs;
             card.relay = net.ep.addr().relay_urls().next().map(|u| u.to_string()).unwrap_or_default();
         }
-        (card.user, card.macs) = (s.user, s.macs);
+        if is_known {
+            (card.user, card.macs) = (s.user, s.macs);
+        }
         card
     }
 
@@ -1198,27 +1286,347 @@ impl Engine {
         json!({ "ok": true, "online": on })
     }
 
-    async fn wake(self: &Arc<Self>, id: &str) -> Value {
-        let macs = self.book.lock().unwrap().device(id).map(|d| d.card.macs.clone()).unwrap_or_default();
+    async fn ask_wake_candidate(
+        self: &Arc<Self>,
+        cand_id: &str,
+        cand_node: &str,
+        hints: &[String],
+        payload: &Value,
+    ) -> Result<Value, &'static str> {
+        let expected: Option<EndpointId> = cand_node.parse().ok();
+        if let Some(node) = expected {
+            if let Some(c) = self.live(node) {
+                match self.ask(&c, "wake", payload.clone()).await {
+                    Ok((_, _, r)) => return Ok(r),
+                    Err(_) => {
+                        if self.loads.lock().unwrap().contains_key(&c.stable_id()) {
+                            self.slot(c.remote_id())
+                                .conns
+                                .lock()
+                                .unwrap()
+                                .retain(|o| o.stable_id() != c.stable_id());
+                            self.changed();
+                        } else {
+                            c.close(2u32.into(), b"no answer");
+                        }
+                    }
+                }
+            }
+        }
+        let conn = if !cand_id.is_empty() {
+            match self.link(cand_id, hints).await {
+                Ok(c) if expected.map_or(true, |n| c.remote_id() == n) => Ok(c),
+                _ => match expected {
+                    Some(n) => self.reach(n, hints).await,
+                    None => Err("offline".into()),
+                },
+            }
+        } else if let Some(n) = expected {
+            self.reach(n, hints).await
+        } else {
+            Err("offline".into())
+        };
+        let Ok(c) = conn else {
+            return Err("offline");
+        };
+        self.ask(&c, "wake", payload.clone())
+            .await
+            .map(|(_, _, r)| r)
+            .map_err(|_| "offline")
+    }
+
+    async fn wake(self: &Arc<Self>, v: &Value) -> Value {
+        let id = v["id"].as_str().unwrap_or_default().to_owned();
+        let via_target = v["via"].as_str().unwrap_or_default().trim().to_owned();
+        let force = v["force"] == true;
+        // Allow caller to supply fresh OS-detected LAN networks for this call (zero lag after Wi-Fi toggle).
+        let override_lans: Option<Vec<wake::LanNet>> = v.get("lan_nets").and_then(|ln| {
+            let arr = ln.as_array()?;
+            let mut out: Vec<wake::LanNet> = arr
+                .iter()
+                .filter_map(|x| x.as_str().and_then(wake::parse_cidr))
+                .collect();
+            out.sort_by_key(|n| (n.ip, n.prefix));
+            out.dedup();
+            Some(out)
+        });
+        let (target_node, mut macs, mut target_addrs) = {
+            let b = self.book.lock().unwrap();
+            let dev = b.device(&id);
+            let node = dev.map(|d| d.node.clone()).unwrap_or_default();
+            let macs = b.macs_for(&id, &node);
+            let addrs = b.addrs_for(&id, &node);
+            (node, macs, addrs)
+        };
+        if let Some((near_addrs, near_macs)) = self.near_target_info(&id, &target_node) {
+            target_addrs.extend(near_addrs);
+            if macs.is_empty() {
+                macs = near_macs;
+            }
+        }
+        target_addrs.sort();
+        target_addrs.dedup();
         if macs.is_empty() {
             return json!({ "error": "Bu cihazın ağ adresi henüz bilinmiyor. Cihaz açıkken bir kez bağlanmalı" });
         }
-        let mut sent = wake::send(&macs, &self.own_ips());
-        // One of the other devices in the list may be on the same network as the one that sleeps.
-        let others: Vec<(String, String)> = {
+
+        // Gather all trusted helper candidates: all friends (listed or known) + all LAN room members.
+        struct Candidate {
+            id: String,
+            node: String,
+            name: String,
+            hints: Vec<String>,
+            same_lan_hint: bool,
+            online_now: bool,
+        }
+        let target_canon = canonical(&id);
+        let my_node = self.node();
+        let my_canon = canonical(&self.settings().id);
+        let mut by_key: HashMap<String, (String, String, String, Vec<String>, Vec<String>)> = HashMap::new();
+        {
             let b = self.book.lock().unwrap();
-            let all = b.devices().filter(|d| d.listed && d.known && canonical(&d.card.id) != canonical(id));
-            all.map(|d| (d.node.clone(), if d.alias.is_empty() { d.card.name.clone() } else { d.alias.clone() })).collect()
-        };
-        let mut via = vec![];
-        for (node, name) in others {
-            let Some(c) = node.parse().ok().and_then(|n| self.live(n)) else { continue };
-            if matches!(self.ask(&c, "wake", json!({ "macs": macs })).await, Ok((_, _, r)) if r["ok"] == true) {
-                via.push(name);
-                sent = true;
+            for d in b.devices() {
+                if !d.is_friend() {
+                    continue;
+                }
+                let d_canon = canonical(&d.card.id);
+                if d_canon == target_canon || d_canon == my_canon || (!target_node.is_empty() && d.node == target_node) || (!my_node.is_empty() && d.node == my_node) {
+                    continue;
+                }
+                let key = if !d.node.is_empty() { d.node.clone() } else { format!("id:{d_canon}") };
+                let name = if !d.alias.is_empty() {
+                    d.alias.clone()
+                } else if !d.card.name.is_empty() {
+                    d.card.name.clone()
+                } else {
+                    d.card.id.clone()
+                };
+                let mut hints = d.card.addrs.clone();
+                if !d.card.relay.is_empty() {
+                    hints.push(format!("{RELAY}{}", d.card.relay));
+                }
+                by_key.insert(key, (d.card.id.clone(), d.node.clone(), name, d.card.addrs.clone(), hints));
             }
         }
-        json!({ "ok": sent, "via": via })
+        for (r_id, r_node, r_name, r_home) in self.room_wake_candidates() {
+            let r_canon = canonical(&r_id);
+            if (!target_node.is_empty() && r_node == target_node) || (!r_canon.is_empty() && (r_canon == target_canon || r_canon == my_canon)) {
+                continue;
+            }
+            let entry = by_key.entry(r_node.clone()).or_insert_with(|| {
+                let name = if !r_name.is_empty() { r_name.clone() } else { r_id.clone() };
+                (r_id.clone(), r_node.clone(), name, Vec::new(), Vec::new())
+            });
+            if entry.0.is_empty() && !r_id.is_empty() {
+                entry.0 = r_id;
+            }
+            for ip in r_home {
+                if !entry.3.contains(&ip) {
+                    entry.3.push(ip.clone());
+                }
+                let addr = format!("{ip}:{PORT}");
+                if !entry.4.contains(&addr) {
+                    entry.4.push(addr);
+                }
+            }
+        }
+        let mut candidates: Vec<Candidate> = by_key
+            .into_values()
+            .map(|(c_id, c_node, name, mut addrs, mut hints)| {
+                if let Ok(ep_id) = c_node.parse::<EndpointId>() {
+                    hints.extend(self.peer_hints(&ep_id));
+                }
+                if let Some((near_addrs, _)) = self.near_target_info(&c_id, &c_node) {
+                    addrs.extend(near_addrs.iter().cloned());
+                    hints.extend(near_addrs);
+                }
+                hints.sort();
+                hints.dedup();
+                let same_lan_hint = !target_addrs.is_empty() && wake::addrs_share_subnet(&addrs, &target_addrs);
+                let online_now = c_node.parse::<EndpointId>().ok().and_then(|n| self.live(n)).is_some();
+                Candidate { id: c_id, node: c_node, name, hints, same_lan_hint, online_now }
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            b.same_lan_hint
+                .cmp(&a.same_lan_hint)
+                .then_with(|| b.online_now.cmp(&a.online_now))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        let base_payload = json!({
+            "macs": macs,
+            "id": id,
+            "node": target_node,
+            "addrs": target_addrs,
+            "force": force,
+        });
+
+        // Manual relay mode: user explicitly picked a device to route the WOL packet through.
+        if !via_target.is_empty() {
+            if let Some(net) = self.net() {
+                if net.notes.is_some() && !Self::has_relay(&net) {
+                    net.ep.network_change().await;
+                    self.look_for_relay(Duration::from_millis(700)).await;
+                }
+            }
+            let via_canon = canonical(&via_target);
+            let picked = candidates
+                .into_iter()
+                .find(|c| c.node == via_target || (!c.id.is_empty() && canonical(&c.id) == via_canon));
+            let (c_id, c_node, c_name, c_hints) = match picked {
+                Some(c) => (c.id, c.node, c.name, c.hints),
+                None => {
+                    if via_target.parse::<EndpointId>().is_ok() {
+                        (String::new(), via_target.clone(), via_target.clone(), Vec::new())
+                    } else {
+                        (via_target.clone(), String::new(), via_target.clone(), Vec::new())
+                    }
+                }
+            };
+            let mut forced_payload = base_payload;
+            forced_payload["force"] = json!(true);
+            return match timeout(
+                Duration::from_secs(9),
+                self.ask_wake_candidate(&c_id, &c_node, &c_hints, &forced_payload),
+            )
+            .await
+            {
+                Ok(Ok(r)) if r["ok"] == true => json!({ "ok": true, "local": false, "via": [c_name] }),
+                Ok(Ok(r)) if r["e"] == "stranger" => json!({ "error": "wake-relay-stranger-tip" }),
+                Ok(Ok(r)) if r["lan"] == false => json!({ "error": "wake-relay-no-lan-tip" }),
+                _ => json!({ "error": "wake-relay-offline-tip" }),
+            };
+        }
+
+        // Automatic mode: first check if this device itself is on the target's physical LAN.
+        let own_lans = override_lans.unwrap_or_else(|| self.own_lans());
+        let target_ips = wake::extract_lan_ips(&target_addrs);
+        let seen_locally = self
+            .book
+            .lock()
+            .unwrap()
+            .lan_sight(&id, &target_node)
+            .map_or(false, |sight| wake::same_subnet(&own_lans, &sight.addrs));
+        let local_same_lan = !own_lans.is_empty()
+            && (wake::same_subnet(&own_lans, &target_addrs)
+                || self.is_near_target(&id, &target_node)
+                || seen_locally);
+        let local_sent = if local_same_lan || (!own_lans.is_empty() && target_ips.is_empty()) {
+            wake::send_on_lans(&macs, &own_lans, &target_ips)
+        } else {
+            false
+        };
+
+        // If we already broadcast on the target's confirmed LAN, only ping already-connected
+        // same-LAN helpers briefly (keeps Wi-Fi WOL instant without waiting on offline devices).
+        if local_same_lan && local_sent {
+            let mut via = Vec::new();
+            let mut set = tokio::task::JoinSet::new();
+            for cand in candidates.into_iter().filter(|c| c.online_now && c.same_lan_hint).take(6) {
+                let me = self.clone();
+                let payload = base_payload.clone();
+                set.spawn(async move {
+                    let ok = matches!(
+                        timeout(Duration::from_millis(1200), me.ask_wake_candidate(&cand.id, &cand.node, &cand.hints, &payload)).await,
+                        Ok(Ok(r)) if r["ok"] == true
+                    );
+                    (cand.name, ok)
+                });
+            }
+            while let Some(res) = set.join_next().await {
+                if let Ok((name, true)) = res {
+                    via.push(name);
+                }
+            }
+            return json!({ "ok": true, "local": true, "via": via });
+        }
+
+        // Not on the target's LAN (e.g. cellular data, or a different Wi-Fi).
+        // If the network just changed (Wi-Fi toggled off moments ago) and the relay is not up,
+        // nudge iroh immediately so dialing helpers succeeds on the first tap.
+        if let Some(net) = self.net() {
+            if net.notes.is_some() && !Self::has_relay(&net) {
+                net.ep.network_change().await;
+                self.look_for_relay(Duration::from_millis(700)).await;
+            }
+        }
+
+        let mut set = tokio::task::JoinSet::new();
+        for cand in candidates.into_iter().take(16) {
+            let me = self.clone();
+            let payload = base_payload.clone();
+            set.spawn(async move {
+                let res = timeout(
+                    Duration::from_secs(8),
+                    me.ask_wake_candidate(&cand.id, &cand.node, &cand.hints, &payload),
+                )
+                .await;
+                (cand, res)
+            });
+        }
+
+        let mut via_same_lan = Vec::new();
+        let mut via_other = Vec::new();
+        let mut relays = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            let Ok((cand, res)) = joined else { continue };
+            match res {
+                Ok(Ok(r)) => {
+                    let ok = r["ok"] == true;
+                    let same_lan = r["same_lan"] == true;
+                    let lan = r["lan"] == true;
+                    let stranger = r["e"] == "stranger";
+                    if ok {
+                        if same_lan {
+                            via_same_lan.push(cand.name.clone());
+                        } else {
+                            via_other.push(cand.name.clone());
+                        }
+                    }
+                    relays.push((
+                        if lan && !stranger { 0u8 } else if !stranger { 1 } else { 2 },
+                        cand.name.to_lowercase(),
+                        json!({
+                            "id": cand.id,
+                            "node": cand.node,
+                            "name": cand.name,
+                            "online": true,
+                            "lan": lan,
+                            "same_lan": same_lan,
+                            "stranger": stranger,
+                        }),
+                    ));
+                }
+                _ => {
+                    relays.push((
+                        3u8,
+                        cand.name.to_lowercase(),
+                        json!({
+                            "id": cand.id,
+                            "node": cand.node,
+                            "name": cand.name,
+                            "online": false,
+                            "lan": false,
+                            "same_lan": cand.same_lan_hint,
+                            "stranger": false,
+                        }),
+                    ));
+                }
+            }
+        }
+
+        via_same_lan.extend(via_other);
+        if local_sent || !via_same_lan.is_empty() {
+            return json!({ "ok": true, "local": local_sent, "via": via_same_lan });
+        }
+
+        relays.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let relays: Vec<Value> = relays.into_iter().map(|(_, _, v)| v).collect();
+        if !relays.is_empty() {
+            return json!({ "ok": false, "need_relay": true, "relays": relays });
+        }
+        json!({ "ok": false, "error": "wake-no-lan-helper-tip" })
     }
 
     /// Whether this device may take the ID.
@@ -1307,16 +1715,19 @@ impl Engine {
             }
             // Found on the home network. That says where the device is, and nothing else happens.
             "meet" => {
-                let (id, addrs) = (canonical(&text("id")), list("addrs"));
+                let (id, addrs, macs) = (canonical(&text("id")), list("addrs"), list("macs"));
                 let Ok(node) = text("node").parse::<EndpointId>() else { return json!({ "ok": false }) };
-                let card = Card { id: text("id"), name: text("name"), os: text("os"), ..Default::default() }.cleaned();
+                let card = Card { id: text("id"), name: text("name"), os: text("os"), macs: macs.clone(), ..Default::default() }.cleaned();
                 if !id.is_empty() && node.to_string() != self.node() {
                     let mut near = self.near.lock().unwrap();
                     let new = near.get(&id).map_or(true, |n| n.0 .0 != node || n.0 .1 != addrs);
                     if near.len() < 500 || near.contains_key(&id) {
-                        near.insert(id.clone(), ((node, addrs), card, Instant::now()));
+                        near.insert(id.clone(), ((node, addrs.clone()), card, Instant::now()));
                     }
                     drop(near);
+                    if self.book.lock().unwrap().remember_lan(&node.to_string(), &text("id"), addrs, macs) {
+                        self.news();
+                    }
                     if new && self.live(node).is_none() {
                         if let Some(t) = self.touch.lock().unwrap().get_mut(&id) {
                             t.next = None;
@@ -1372,7 +1783,7 @@ impl Engine {
                 self.news();
                 json!({ "ok": ok })
             }
-            "wake" => self.wake(&text("id")).await,
+            "wake" => self.wake(&v).await,
             "claim" => self.claim(&text("id")).await,
             "room" => self.room_op(v).await,
             "room-settings" => self.room_settings(),
