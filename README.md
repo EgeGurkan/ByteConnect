@@ -4,14 +4,14 @@
   Remote control, file transfer, messages and virtual LAN rooms for <b>Windows</b> and <b>Android</b>. No account, no server of your own.
 </p>
 
-<img width="1146" height="785" alt="1" src="https://github.com/user-attachments/assets/8763d190-a393-4c25-94f3-bff7e02f8820" />
-
 <p align="center">
   <a href="https://github.com/EgeGurkan/ByteConnect/releases/latest"><b>Download</b></a> ·
   <a href="#getting-started"><b>Getting started</b></a> ·
   <a href="#build-from-source"><b>Build</b></a> ·
   <a href="#license"><b>License</b></a>
 </p>
+
+<img width="1146" height="785" alt="1" src="https://github.com/user-attachments/assets/8763d190-a393-4c25-94f3-bff7e02f8820" />
 
 ---
 
