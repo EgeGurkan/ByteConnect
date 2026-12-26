@@ -15,7 +15,7 @@
 
 ---
 
-Byte Connect is built on the source code of [RustDesk](https://github.com/rustdesk/rustdesk). It is a personal project and **not affiliated with or endorsed by RustDesk**. The interface is available in English and Turkish.
+Byte Connect is built on the source code of [RustDesk](https://github.com/rustdesk/rustdesk) (AGPL-3.0). It is a personal project and **not affiliated with or endorsed by RustDesk**. The interface is available in English and Turkish.
 
 ## Contents
 
