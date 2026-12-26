@@ -7,6 +7,7 @@ import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/chat_page.dart';
 import '../../common/widgets/device_name.dart';
+import '../../common/widgets/floating_notice.dart';
 import '../../common/widgets/glass.dart';
 import '../../common/widgets/look_switches.dart';
 import '../../models/message_model.dart';
@@ -125,7 +126,12 @@ class HomePageState extends State<HomePage> {
               ),
             ),
           )),
-          body: _pages.elementAt(_selectedIndex),
+          body: Stack(
+            children: [
+              _pages.elementAt(_selectedIndex),
+              const FloatingNoticeOverlay.mobile(),
+            ],
+          ),
         )));
   }
 

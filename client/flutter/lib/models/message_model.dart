@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../common.dart';
 import '../common/widgets/device_messages.dart';
+import '../common/widgets/floating_notice.dart';
 import 'link_model.dart';
 import 'platform_model.dart';
 
@@ -148,9 +149,9 @@ final messageModel = MessageModel();
 VoidCallback? _onNotification;
 bool _listens = false;
 
-/// A sound and a notification of the system. While the window is open and in front, only the sound.
-/// On a phone a new chat message takes the place of the one before, but an [event] such as somebody
-/// coming into the room keeps a line of its own.
+/// A sound and a notification. When the GUI is open on desktop, shows a ByteNotes-style floating
+/// popup centered over the sidebar (pausing on hover); when hidden/unfocused, also sends a system
+/// notification. On mobile, shows the compact floating popup while in the foreground.
 Future<void> notifyUser(String name, String text, VoidCallback onTap,
     {bool event = false}) async {
   if (isWindows && !_listens) {
@@ -159,16 +160,38 @@ Future<void> notifyUser(String name, String text, VoidCallback onTap,
         (_) async => _onNotification?.call());
   }
   _onNotification = onTap;
-  final inFront = isDesktop
-      ? await windowManager.isVisible() && await windowManager.isFocused()
-      : WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  if (isDesktop) {
+    final visible =
+        await windowManager.isVisible() && !await windowManager.isMinimized();
+    final focused = visible && await windowManager.isFocused();
+    if (visible && floatingNotices.hostMounted) {
+      floatingNotices.show(
+        title: name,
+        message: text,
+        duration: const Duration(seconds: 5),
+        onTap: onTap,
+      );
+    }
+    if (isWindows) {
+      focused
+          ? bind.mainSetCommon(key: 'sound', value: '')
+          : bind.mainSetCommon(key: 'notify', value: jsonEncode([name, text]));
+    }
+    return;
+  }
+  final inFront =
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  if (inFront && floatingNotices.hostMounted) {
+    floatingNotices.show(
+      title: name,
+      message: text,
+      duration: const Duration(seconds: 5),
+      onTap: onTap,
+    );
+  }
   if (isAndroid) {
     inFront
         ? gFFI.invokeMethod('message_sound')
         : gFFI.invokeMethod('notify_message', [name, text, event ? text : '']);
-  } else if (isWindows) {
-    inFront
-        ? bind.mainSetCommon(key: 'sound', value: '')
-        : bind.mainSetCommon(key: 'notify', value: jsonEncode([name, text]));
   }
 }

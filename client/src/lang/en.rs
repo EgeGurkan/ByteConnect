@@ -728,5 +728,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Drag to reorder", "Drag to reorder"),
         ("Tap to reveal", "Tap to reveal"),
         ("Hover to reveal", "Hover to reveal"),
+        ("updating-app-title", "Updating Byte Connect."),
+        ("new-version-ready", "New version ready"),
     ].iter().cloned().collect();
 }

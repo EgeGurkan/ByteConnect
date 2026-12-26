@@ -12,9 +12,6 @@ import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/common/widgets/revealable_password.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
-
-
-import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -337,13 +334,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         await rustDeskWinManager.closeAllSubWindows();
         await start_service(true);
       });
-    }
-    if (updateUrl.isNotEmpty && !isCardClosed) {
-      return buildInstallCard(
-          "Status",
-          "${translate("new-version-of-{${bind.mainGetAppNameSync()}}-tip")} (${updateUrl.split('/').last}).",
-          'Update', () => handleUpdate(updateUrl),
-          closeButton: true, help: 'Changelog', link: updateUrl);
     }
     if (systemError.isNotEmpty) {
       return buildInstallCard("", systemError, "", () {});

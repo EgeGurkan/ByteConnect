@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/floating_notice.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
@@ -987,36 +988,41 @@ makeMobileActionsOverlayEntry(VoidCallback? onHide, {FFI? ffi}) {
 
 void showToast(String text,
     {Duration timeout = const Duration(seconds: 3),
-    Alignment alignment = const Alignment(0.0, 0.8)}) {
+    Alignment alignment = const Alignment(0.0, 0.8),
+    String title = ''}) {
+  if (floatingNotices.hostMounted) {
+    floatingNotices.show(title: title, message: text, duration: timeout);
+    return;
+  }
   final overlayState = globalKey.currentState?.overlay;
   if (overlayState == null) return;
-  final entry = OverlayEntry(builder: (context) {
-    return IgnorePointer(
-        child: Align(
-            alignment: alignment,
-            child: Container(
-              decoration: BoxDecoration(
-                color: MyTheme.color(context).toastBg,
-                borderRadius: const BorderRadius.all(
-                  Radius.circular(20),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 5),
-              child: Text(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    decoration: TextDecoration.none,
-                    fontWeight: FontWeight.w300,
-                    fontSize: 18,
-                    color: MyTheme.color(context).toastText),
-              ),
-            )));
+  late OverlayEntry entry;
+  var removed = false;
+  void removeEntry() {
+    if (removed) return;
+    removed = true;
+    entry.remove();
+  }
+
+  final notice = FloatingNotice(
+    id: DateTime.now().microsecondsSinceEpoch,
+    title: title,
+    message: text,
+    duration: timeout,
+  );
+  entry = OverlayEntry(builder: (context) {
+    return Positioned(
+      left: 20,
+      bottom: 20,
+      width: 260,
+      child: FloatingNoticeCard(
+        notice: notice,
+        radius: 11,
+        onDismiss: removeEntry,
+      ),
+    );
   });
   overlayState.insert(entry);
-  Future.delayed(timeout, () {
-    entry.remove();
-  });
 }
 
 // TODO
@@ -4108,13 +4114,18 @@ void earlyAssert() {
   assert('\1' == '1');
 }
 
-/// Shows the newer version and, unless the user turned that off, installs it at once.
+/// Shows the newer version in the compact floating popup and, unless turned off, installs it at once.
 void onUpdateFound(String releaseUrl) {
   stateGlobal.updateUrl.value = releaseUrl;
-  if (releaseUrl.isEmpty) return;
+  if (releaseUrl.isEmpty) {
+    floatingNotices.endUpdate();
+    return;
+  }
+  floatingNotices.resetUpdateDismissal();
   if (isAndroid) {
     updateAndroidByItself(releaseUrl);
   } else if (isWindows && mainGetBoolOptionSync(kOptionAllowAutoUpdate)) {
+    floatingNotices.beginBackgroundUpdate(releaseUrl);
     bind.mainSetCommon(key: 'update-now', value: '');
   }
 }

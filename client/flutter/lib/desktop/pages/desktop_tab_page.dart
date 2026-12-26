@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/floating_notice.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/common/widgets/look_switches.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -96,23 +97,42 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     final tabWidget = GlassBackground(
         child: Scaffold(
             backgroundColor: Colors.transparent,
-            body: DesktopTab(
-              controller: tabController,
-              tail: Offstage(
-                offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
-                child: Row(children: [
-                  const LanguageButton(),
-                  const SizedBox(width: 2),
-                  const ThemeButton(),
-                  const SizedBox(width: 2),
-                  GlassIconButton(
-                    icon: Icons.settings_outlined,
-                    tooltip: translate('Settings'),
-                    onPressed: DesktopTabPage.onAddSetting,
+            body: Stack(
+              children: [
+                DesktopTab(
+                  controller: tabController,
+                  tail: Offstage(
+                    offstage:
+                        bind.isIncomingOnly() || bind.isDisableSettings(),
+                    child: Row(children: [
+                      const LanguageButton(),
+                      const SizedBox(width: 2),
+                      const ThemeButton(),
+                      const SizedBox(width: 2),
+                      GlassIconButton(
+                        icon: Icons.settings_outlined,
+                        tooltip: translate('Settings'),
+                        onPressed: DesktopTabPage.onAddSetting,
+                      ),
+                      const SizedBox(width: 8),
+                    ]),
                   ),
-                  const SizedBox(width: 8),
-                ]),
-              ),
+                ),
+                Obx(() {
+                  final s = tabController.state.value;
+                  final tabKey = s.tabs.isEmpty
+                      ? kTabLabelHomePage
+                      : s.selectedTabInfo.key;
+                  final sidebarWidth = tabKey == kTabLabelSettingPage
+                      ? 212.0
+                      : (bind.isIncomingOnly() ? 264.0 : 268.0);
+                  return FloatingNoticeOverlay.desktop(
+                    sidebarLeft: 16,
+                    sidebarWidth: sidebarWidth,
+                    sidebarBottom: 16,
+                  );
+                }),
+              ],
             )));
     return isMacOS || kUseCompatibleUiMode
         ? tabWidget
