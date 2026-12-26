@@ -245,8 +245,10 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
       final pings = floatingNotices.pingSessions.toList(growable: false);
       final updateUrl = stateGlobal.updateUrl.value;
       final androidProgress = isAndroid ? appUpdateProgress.value : null;
-      final updating =
-          floatingNotices.updateBusy.value || androidProgress != null;
+      final installing = isAndroid && appUpdateInstalling.value;
+      final updating = floatingNotices.updateBusy.value ||
+          androidProgress != null ||
+          installing;
       final progress = androidProgress ?? floatingNotices.updateProgress.value;
       final showUpdateCard = updating ||
           (updateUrl.isNotEmpty &&

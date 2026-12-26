@@ -29,7 +29,8 @@ object AppUpdate {
         )
     }
 
-    fun install(context: Context, downloaded: File) {
+    /** False when the installer of Android was opened, which does not say how it ended. */
+    fun install(context: Context, downloaded: File): Boolean {
         val file = File(context.cacheDir, "update/ByteConnect.apk")
         file.parentFile?.mkdirs()
         if (downloaded.canonicalFile != file.canonicalFile) {
@@ -39,8 +40,12 @@ object AppUpdate {
         // so tapping Update again after declining never re-downloads the same APK.
         setDownloadedPath(context, downloaded.absolutePath)
         // Xiaomi lets nobody but its own installer do it without a question.
-        if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) openInstaller(context, file)
-        else installQuietly(context, file)
+        if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+            openInstaller(context, file)
+            return false
+        }
+        installQuietly(context, file)
+        return true
     }
 
     /** The installer of Android with its usual question. */
@@ -127,6 +132,7 @@ class AppUpdateReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> {}
             else -> {
                 AppUpdate.setStarted(context, false)
+                MainActivity.flutterMethodChannel?.invokeMethod("on_update_install_ended", null)
                 val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
                 // A maker that forbids it, as Xiaomi does. The user saying no has another text.
                 if (message.contains("Permission denied") && runCatching { AppUpdate.openInstaller(context) }.isSuccess) return

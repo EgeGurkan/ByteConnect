@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/widgets/fixed_access.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/common/widgets/revealable_password.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+import 'package:flutter_hbb/mobile/widgets/app_update.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:get/get.dart';
@@ -794,6 +795,9 @@ void androidChannelInit() {
             AndroidPermissionManager.complete(type, result);
             break;
           }
+        case "on_update_install_ended":
+          onUpdateInstallEnded();
+          break;
         case "on_media_projection_canceled":
           {
             gFFI.serverModel.stopService();

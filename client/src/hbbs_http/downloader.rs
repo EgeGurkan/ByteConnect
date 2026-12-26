@@ -48,6 +48,12 @@ struct Downloader {
 }
 
 impl Downloader {
+    /// Finished, but someone took the file away since. Handing this job out again would say that all
+    /// is there.
+    fn is_lost(&self) -> bool {
+        self.finished && self.path.as_ref().map_or(false, |p| !p.exists())
+    }
+
     fn matches_request(&self, path: &Option<PathBuf>, options: &DownloadOptions) -> bool {
         self.path.as_ref() == path.as_ref()
             && self.total_size == options.expected_size
@@ -78,7 +84,7 @@ pub fn download_file(
     {
         let mut downloaders = DOWNLOADERS.lock().unwrap();
         if let Some(existing) = downloaders.get(&id) {
-            if existing.error.is_none() {
+            if existing.error.is_none() && !existing.is_lost() {
                 if existing.matches_request(&path, &options) {
                     return Ok(id);
                 }
@@ -316,6 +322,15 @@ pub fn get_download_data(id: &str) -> ResultType<DownloadData> {
     }
 }
 
+/// The file of such a job is incomplete, which is not the same as damaged.
+pub fn is_running(id: &str) -> bool {
+    DOWNLOADERS
+        .lock()
+        .unwrap()
+        .get(id)
+        .map_or(false, |d| !d.finished && d.error.is_none())
+}
+
 pub fn cancel(id: &str) {
     if let Some(downloader) = DOWNLOADERS.lock().unwrap().get(id) {
         // The receiver may not be able to receive the cancel signal, so keep the job until it exits.
@@ -325,4 +340,48 @@ pub fn cancel(id: &str) {
 
 pub fn remove(id: &str) {
     let _ = DOWNLOADERS.lock().unwrap().remove(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(path: PathBuf, finished: bool, error: Option<String>) -> Downloader {
+        Downloader {
+            data: Vec::new(),
+            path: Some(path),
+            total_size: 4,
+            artifact_sha256: String::new(),
+            downloaded_size: 0,
+            error,
+            finished,
+            tx_cancel: unbounded_channel().0,
+        }
+    }
+
+    #[test]
+    fn test_running_and_lost_downloads() {
+        let path = std::env::temp_dir().join(format!("bc-download-{}", std::process::id()));
+        let id = path.to_string_lossy().into_owned();
+        let set = |finished, error| {
+            DOWNLOADERS
+                .lock()
+                .unwrap()
+                .insert(id.clone(), job(path.clone(), finished, error));
+        };
+        assert!(!is_running(&id));
+        set(false, None);
+        assert!(is_running(&id));
+        set(false, Some("offline".to_owned()));
+        assert!(!is_running(&id));
+        set(true, None);
+        assert!(!is_running(&id));
+
+        assert!(job(path.clone(), true, None).is_lost());
+        assert!(!job(path.clone(), false, None).is_lost());
+        std::fs::write(&path, b"data").unwrap();
+        assert!(!job(path.clone(), true, None).is_lost());
+        std::fs::remove_file(&path).ok();
+        remove(&id);
+    }
 }

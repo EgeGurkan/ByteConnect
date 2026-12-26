@@ -287,6 +287,11 @@ pub fn downloaded_update_file(download_url: &str) -> ResultType<String> {
     let Some(path) = get_update_download_file_from_url(&artifact.url) else {
         bail!("Invalid download url");
     };
+    // A window that was opened again asks while the job of the one before still writes. Its half of a
+    // file would fail the check below and be deleted under the job.
+    if crate::hbbs_http::downloader::is_running(&artifact.url) {
+        bail!("The update is still being downloaded");
+    }
     if let Err(err) = download::verify_file_sha256(&path, &artifact.sha256) {
         remove_update_file(&path);
         return Err(err);

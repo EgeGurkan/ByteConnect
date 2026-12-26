@@ -12,7 +12,25 @@ import 'package:get/get.dart';
 /// Between 0 and 1 while the new version downloads, null while nothing happens.
 final appUpdateProgress = Rxn<double>();
 
+/// Android checks and installs the new version. That can take half a minute without a sign of it.
+final appUpdateInstalling = false.obs;
+Timer? _installLimit;
+
+void _setInstalling(bool on) {
+  _installLimit?.cancel();
+  _installLimit = on
+      ? Timer(const Duration(minutes: 2), () => _setInstalling(false))
+      : null;
+  appUpdateInstalling.value = on;
+}
+
+/// Android says that the installation failed or was refused. A finished one ends this app.
+void onUpdateInstallEnded() => _setInstalling(false);
+
 const _retryAfter = Duration(hours: 6);
+const _retrySoon = Duration(seconds: 15);
+const _maxQuickRetries = 3;
+int _quickRetries = 0;
 const _kPromptedVersion = 'update-prompted-version';
 String _lastTried = '';
 DateTime _lastTriedAt = DateTime(2000);
@@ -54,7 +72,49 @@ Future<void> _markPrompted(String releaseUrl) async {
 String _readyUrl = '';
 String _readyPath = '';
 
+bool _isReady(String url) =>
+    url.isNotEmpty &&
+    _readyUrl == url &&
+    _readyPath.isNotEmpty &&
+    File(_readyPath).existsSync();
+
+Timer? _afterSession;
+
+/// The download ended during a session: installs once the session is over. In the background there is
+/// nothing to wait for, coming back calls [continueAndroidUpdate].
+void _installAfterSession() {
+  _afterSession ??= Timer.periodic(const Duration(seconds: 3), (timer) {
+    final url = _readyUrl;
+    final over =
+        !_inForeground() || !_isReady(url) || _promptedVersion() == url;
+    if (!over && (_inSession() || _updateRunning)) return;
+    timer.cancel();
+    _afterSession = null;
+    if (!over) continueAndroidUpdate();
+  });
+}
+
+Future<void> _launchInstaller(String releaseUrl, String path) async {
+  await _markPrompted(releaseUrl);
+  _lastInstallerLaunchAt = DateTime.now();
+  _setInstalling(true);
+  try {
+    if (await gFFI.invokeMethod('install_update', path) != true) {
+      _setInstalling(false);
+    }
+  } catch (_) {
+    _setInstalling(false);
+    // Nothing was shown, so the next try may start on its own again.
+    await bind.mainSetLocalOption(key: _kPromptedVersion, value: '');
+    rethrow;
+  }
+}
+
 void updateAndroidByItself(String releaseUrl) {
+  if (_isReady(releaseUrl)) {
+    if (_inForeground()) continueAndroidUpdate();
+    return;
+  }
   if (!mayUpdateByItself(
     enabled: mainGetBoolOptionSync(kOptionAllowAutoUpdate),
     busy: _inSession(),
@@ -81,9 +141,7 @@ Future<void> continueAndroidUpdate() async {
     _waitingUrl = '';
     try {
       if (await gFFI.invokeMethod('can_install_update', false) == true) {
-        if (waitingUrl.isNotEmpty) await _markPrompted(waitingUrl);
-        _lastInstallerLaunchAt = DateTime.now();
-        await gFFI.invokeMethod('install_update', waiting);
+        await _launchInstaller(waitingUrl, waiting);
       }
     } catch (e) {
       debugPrint('update failed: $e');
@@ -93,17 +151,24 @@ Future<void> continueAndroidUpdate() async {
   }
 
   final url = stateGlobal.updateUrl.value;
-  if (url.isEmpty || _inSession() || _updateRunning || appUpdateProgress.value != null) {
+  if (url.isEmpty ||
+      _updateRunning ||
+      appUpdateProgress.value != null ||
+      appUpdateInstalling.value) {
     return;
   }
   // If we already opened the installer for this version (and the user declined it),
   // never re-trigger the install dialog automatically when returning to the app.
   if (_promptedVersion() == url) return;
-
-  if (_readyUrl == url && _readyPath.isNotEmpty && File(_readyPath).existsSync()) {
-    await _installVerified(url, _readyPath, asked: false, inForeground: true);
+  if (_isReady(url)) {
+    try {
+      await _installVerified(url, _readyPath, asked: false, inForeground: true);
+    } catch (e) {
+      debugPrint('update failed: $e');
+    }
     return;
   }
+  if (_inSession()) return;
 
   if (mainGetBoolOptionSync(kOptionAllowAutoUpdate)) {
     updateAndroidByItself(url);
@@ -125,6 +190,7 @@ Future<void> _installVerified(
   _readyUrl = releaseUrl;
   _readyPath = path;
   if (!asked && (_inSession() || !foreground)) {
+    if (foreground) _installAfterSession();
     return;
   }
   final ask = asked || bind.mainGetLocalOption(key: askedFor) != releaseUrl;
@@ -142,9 +208,7 @@ Future<void> _installVerified(
       const Duration(seconds: 2)) {
     return;
   }
-  await _markPrompted(releaseUrl);
-  _lastInstallerLaunchAt = DateTime.now();
-  await gFFI.invokeMethod('install_update', path);
+  await _launchInstaller(releaseUrl, path);
 }
 
 /// Downloads the signed release if not already cached and SHA-256 verified on disk, then hands it
@@ -152,14 +216,16 @@ Future<void> _installVerified(
 /// Update again later.
 /// [asked]: the user pressed the button, so questions and errors may appear.
 Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
-  if (_updateRunning || appUpdateProgress.value != null) return;
+  if (_updateRunning ||
+      appUpdateProgress.value != null ||
+      appUpdateInstalling.value) {
+    return;
+  }
   _updateRunning = true;
   var downloadedOk = false;
   try {
     // Fast path: already verified for this release in this session and still on disk.
-    if (_readyUrl == releaseUrl &&
-        _readyPath.isNotEmpty &&
-        File(_readyPath).existsSync()) {
+    if (_isReady(releaseUrl)) {
       await _installVerified(releaseUrl, _readyPath, asked: asked);
       return;
     }
@@ -198,6 +264,11 @@ Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
     // Do not wait 6 hours if a background download failed while the device was asleep/offline.
     if (!downloadedOk && _lastTried == releaseUrl) {
       _lastTried = '';
+      // The network of a phone breaks off now and then. Not the next check in half an hour.
+      if (!asked && _inForeground() && _quickRetries < _maxQuickRetries) {
+        _quickRetries++;
+        Timer(_retrySoon, () => updateAndroidByItself(releaseUrl));
+      }
     }
     if (asked) showToast(translate('app-update-failed-tip'));
   } finally {
@@ -218,6 +289,8 @@ Future<void> _download(String url) async {
   try {
     bind.mainSetCommon(key: event, value: url);
     await started.future.timeout(const Duration(seconds: 60));
+    var last = -1;
+    var moved = DateTime.now();
     while (true) {
       await Future.delayed(const Duration(milliseconds: 300));
       final data = jsonDecode(
@@ -227,6 +300,13 @@ Future<void> _download(String url) async {
       final int done = data['downloaded_size'] ?? 0;
       if (total > 0) appUpdateProgress.value = done / total;
       if (data['finished'] == true) return;
+      if (done != last) {
+        last = done;
+        moved = DateTime.now();
+      } else if (DateTime.now().difference(moved) >
+          const Duration(seconds: 60)) {
+        throw 'the download stands still';
+      }
     }
   } finally {
     platformFFI.unregisterEventHandler(event, event);
