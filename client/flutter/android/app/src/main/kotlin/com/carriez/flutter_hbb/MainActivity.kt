@@ -48,6 +48,9 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         var flutterMethodChannel: MethodChannel? = null
+
+        /** Shows a session now and wants Alt+Tab, see InputService. */
+        var keyTarget: MainActivity? = null
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
@@ -139,8 +142,28 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var sessionKeys = false
+    private var resumed = false
+    private val keys = SessionKeys()
+    private val screenTurn = ScreenTurn(this)
+
+    private fun updateKeyTarget() {
+        val before = keyTarget
+        if (sessionKeys && resumed) keyTarget = this else if (keyTarget === this) keyTarget = null
+        if (keyTarget !== this) keys.clear()
+        if (before !== keyTarget) InputService.ctx?.updateServiceInfo()
+    }
+
+    override fun onPause() {
+        resumed = false
+        updateKeyTarget()
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
+        updateKeyTarget()
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -150,13 +173,19 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** A window over this one, such as the list of apps, gets the key-up of what is held here. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) keys.clear()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN &&
             KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
             // Android can drop modifier-first input when the native view has no focus.
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
         }
-        return super.dispatchKeyEvent(event)
+        return super.dispatchKeyEvent(if (keyTarget === this) keys.repair(event) else event)
     }
 
     private fun requestMediaProjection() {
@@ -302,6 +331,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         documentPicker.close()
+        if (isFinishing) screenTurn.set(null)
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:
         // MainService, or the accessibility InputService on its own. Only the
@@ -473,6 +503,12 @@ class MainActivity : FlutterActivity() {
                     result.success("")
                 }
                 "lan_start" -> startLanBridge(call.arguments as? Boolean ?: false, result)
+                "session_keys" -> {
+                    sessionKeys = call.arguments as? Boolean ?: false
+                    updateKeyTarget()
+                    result.success(true)
+                }
+                "screen_turn" -> result.success(screenTurn.set(call.arguments as? String))
                 "session_keep_alive" -> {
                     val active = call.arguments as? Boolean ?: false
                     SessionKeepAliveService.set(this, active)
@@ -1163,6 +1199,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         super.onStop()
+        screenTurn.onStop()
         val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
         if (!disableFloatingWindow && MainService.isReady) {
             startService(Intent(this, FloatingWindowService::class.java))
@@ -1171,6 +1208,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
+        screenTurn.onStart()
         stopService(Intent(this, FloatingWindowService::class.java))
     }
 }

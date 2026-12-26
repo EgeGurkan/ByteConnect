@@ -26,6 +26,7 @@ import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/pc_keyboard.dart';
+import '../widgets/screen_turn.dart';
 import '../widgets/session_buttons.dart';
 import '../widgets/session_files.dart';
 
@@ -102,6 +103,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
+  /// Sessions on the screen. Another one can open before the last one is gone.
+  static int _wantKeys = 0;
+
+  /// Alt of a keyboard, and whether Android took the Tab that followed.
+  bool _altHeld = false;
+  DateTime? _altUp;
+  bool _altTabLost = false;
+  static bool _altTabTold = false;
+
+  /// One after the other: a button never goes up before it went down.
+  Future<void> _mouseOrder = Future.value();
+
   final _blockableOverlayState = BlockableOverlayState();
 
   final keyboardVisibilityController = KeyboardVisibilityController();
@@ -142,6 +155,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });
     WakelockManager.enable(_uniqueKey);
+    if (isAndroid) {
+      _wantKeys++;
+      gFFI.invokeMethod('session_keys', true);
+    }
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     gFFI.inputModel.listenToMouse(true);
@@ -194,6 +211,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Future<void> dispose() async {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
+    if (isAndroid && --_wantKeys == 0) {
+      gFFI.invokeMethod('session_keys', false);
+    }
+    if (ScreenTurn.locked.value != null) unawaited(ScreenTurn.lock(null));
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
@@ -233,7 +254,84 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
+      _explainAltTab();
+    } else {
+      // Android lets go of Alt itself in the moment in which it opens its list.
+      final up = _altUp;
+      if (_altHeld ||
+          up != null && DateTime.now().difference(up).inMilliseconds < 500) {
+        _altTabLost = true;
+      }
+      _altUp = null;
+      if (_altHeld) {
+        // The key-up may never come here, and the other side would hold Alt forever.
+        _altHeld = false;
+        inputModel.toReleaseKeys.release(inputModel.handleKeyEvent);
+      }
     }
+  }
+
+  /// Android opens its own list of apps with Alt+Tab. Only an accessibility service gets the keys before.
+  void _explainAltTab() {
+    if (!_altTabLost) return;
+    _altTabLost = false;
+    if (_altTabTold || gFFI.serverModel.inputOk) return;
+    _altTabTold = true;
+    gFFI.dialogManager.show((setState, close, context) {
+      submit() {
+        close();
+        AndroidPermissionManager.startAction(kActionAccessibilitySettings);
+      }
+
+      return CustomAlertDialog(
+        title: const Text('Alt + Tab'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(translate('alt-tab-tip')),
+          if (androidVersion >= 33) ...[
+            const SizedBox(height: 10),
+            Text(translate('android-restricted-tip')),
+          ],
+        ]),
+        actions: [
+          dialogButton('Cancel', onPressed: close, isOutline: true),
+          dialogButton('Open System Setting', onPressed: submit),
+        ],
+        onSubmit: submit,
+        onCancel: close,
+      );
+    });
+  }
+
+  void _mouseScroll(int notches) {
+    if (!gFFI.ffiModel.isPeerAndroid) {
+      inputModel.scroll(notches);
+      return;
+    }
+    // A phone scrolls with a short swipe for each notch, at the last place that was touched.
+    _mouseOrder = _mouseOrder.then((_) async {
+      final cursor = gFFI.cursorModel;
+      // Before the first touch it is in the corner or outside, where nothing scrolls.
+      if ((cursor.x <= 0 || cursor.y <= 0) && mounted) {
+        final size = MediaQuery.of(context).size;
+        await cursor.move(size.width / 2, size.height / 2);
+      } else {
+        // The place of the last session is known here, but not to the phone.
+        await cursor.syncCursorPosition();
+      }
+      for (var i = 0; i < notches.abs(); i++) {
+        await inputModel.scroll(notches.sign);
+      }
+    }).catchError((e) => debugPrint('mouse scroll: $e'));
+  }
+
+  void _mouseButton(MouseButtons button, bool down) {
+    _mouseOrder = _mouseOrder.then((_) async {
+      if (!down) return inputModel.tapUp(button);
+      if (!inputModel.relativeMouseMode.value) {
+        await gFFI.cursorModel.syncCursorPosition();
+      }
+      await inputModel.tapDown(button);
+    }).catchError((e) => debugPrint('mouse button: $e'));
   }
 
   // For client side
@@ -626,9 +724,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus,
-      inputModel: inputModel);
+  bool _handleLocalKeyEvent(KeyEvent event) {
+    if (isAndroid &&
+        (event.physicalKey == PhysicalKeyboardKey.altLeft ||
+            event.physicalKey == PhysicalKeyboardKey.altRight)) {
+      if (event is KeyDownEvent) _altHeld = true;
+      if (event is KeyUpEvent) {
+        _altHeld = false;
+        _altUp = DateTime.now();
+      }
+    }
+    return handleMobileLocalKeyEvent(event,
+        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+        inputModel: inputModel);
+  }
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
@@ -829,6 +938,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   gFFI.ffiModel.waitForFirstImage.isFalse
               ? SessionButtons(
                   onKeyboard: _canType ? _openPcKeyboard : null,
+                  onScroll: _canType ? _mouseScroll : null,
+                  onMouse: _canType ? _mouseButton : null,
                   onMenu: () => setState(() => _showBar = true),
                 )
               : const Offstage()),
@@ -1409,6 +1520,15 @@ void showOptions(
   if (image != null) {
     displays.add(Padding(padding: const EdgeInsets.only(top: 8), child: image));
   }
+  if (isMobile) {
+    displays.add(Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: ScreenTurnButtons(
+            turnLabel: translate('screen-turn'),
+            lockLabel: translate('screen-turn-lock'),
+            unlockLabel: translate('screen-turn-unlock'),
+            onRefused: () => _askToTurn(gFFI))));
+  }
   final privacyModeState = PrivacyModeState.find(id);
   if (pi.displays.length > 1 &&
       pi.currentDisplay != kAllDisplayValue &&
@@ -1718,4 +1838,26 @@ class FABLocation extends FloatingActionButtonLocation {
     final offset = location.getOffset(scaffoldGeometry);
     return Offset(offset.dx + offsetX, offset.dy + offsetY);
   }
+}
+
+/// A tablet turns only through its own setting, and Android lets the user allow that once.
+void _askToTurn(FFI ffi) {
+  ffi.dialogManager.show((setState, close, context) {
+    submit() {
+      close();
+      AndroidPermissionManager.startAction(
+          'android.settings.action.MANAGE_WRITE_SETTINGS');
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate('screen-turn')),
+      content: Text(translate('screen-turn-tip')),
+      actions: [
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('Open System Setting', onPressed: submit),
+      ],
+      onSubmit: submit,
+      onCancel: close,
+    );
+  });
 }

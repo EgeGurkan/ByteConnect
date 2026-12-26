@@ -22,5 +22,6 @@ class MainApplication : Application() {
         FFI.setAppDir(getDir("flutter", MODE_PRIVATE).path)
         FFI.onAppStart(applicationContext)
         NetworkMonitor.register(applicationContext)
+        ScreenTurn.giveBack(this)
     }
 }

@@ -771,5 +771,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("power-confirm-shutdown", "Shut down this device?"),
         ("power-not-paired-tip", "For security, you must connect to this device at least once first."),
         ("power-unsupported-tip", "This action is not supported on this device."),
+        ("mouse-buttons", "Mouse"),
+        ("mouse-left", "Left"),
+        ("mouse-middle", "Middle"),
+        ("mouse-right", "Right"),
+        ("screen-turn", "Rotate"),
+        ("screen-turn-lock", "Lock"),
+        ("screen-turn-unlock", "Unlock"),
+        ("screen-turn-tip", "This tablet turns the screen only through its own setting. Allow Byte Connect once to change system settings, then press the button again. After the session your own setting comes back."),
+        ("Shut down remote device", "Shut Down Remote Device"),
+        ("Put remote device to sleep", "Put Remote Device to Sleep"),
+        ("alt-tab-tip", "Android uses Alt+Tab for its own list of apps. To send it to the other device, turn on Byte Connect once under Accessibility. During a session it then passes on only Alt+Tab, and nothing outside of a session."),
     ].iter().cloned().collect();
 }

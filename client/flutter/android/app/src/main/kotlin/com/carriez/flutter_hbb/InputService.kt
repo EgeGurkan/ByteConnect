@@ -902,17 +902,38 @@ class InputService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
     }
 
+    /** The keys of a keyboard come here only while a session of this device is on the screen. */
+    fun updateServiceInfo() {
+        val info = AccessibilityServiceInfo()
+        info.flags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS or FLAG_REPORT_VIEW_IDS
+        if (Build.VERSION.SDK_INT >= 33) info.flags = info.flags or FLAG_INPUT_METHOD_EDITOR
+        if (MainActivity.keyTarget != null) {
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        }
+        setServiceInfo(info)
+    }
+
+    private var tabTaken = false
+
+    /** Android would open its list of apps with Alt+Tab. All other keys go their usual way. */
+    override fun onKeyEvent(event: KeyEventAndroid): Boolean {
+        if (event.keyCode != KeyEventAndroid.KEYCODE_TAB) return false
+        val target = MainActivity.keyTarget
+        if (event.action == KeyEventAndroid.ACTION_DOWN && event.repeatCount == 0) {
+            tabTaken = target != null && event.isAltPressed
+        }
+        if (!tabTaken) return false
+        if (event.action == KeyEventAndroid.ACTION_UP) tabTaken = false
+        val copy = KeyEventAndroid(event)
+        target?.runOnUiThread { target.dispatchKeyEvent(copy) }
+        return true
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         ctx = this
         notifyInputState()
-        val info = AccessibilityServiceInfo()
-        if (Build.VERSION.SDK_INT >= 33) {
-            info.flags = FLAG_INPUT_METHOD_EDITOR or FLAG_RETRIEVE_INTERACTIVE_WINDOWS or FLAG_REPORT_VIEW_IDS
-        } else {
-            info.flags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS or FLAG_REPORT_VIEW_IDS
-        }
-        setServiceInfo(info)
+        updateServiceInfo()
         fakeEditTextForTextStateCalculation = EditText(this)
         // Size here doesn't matter, we won't show this view.
         fakeEditTextForTextStateCalculation?.layoutParams = LayoutParams(100, 100)

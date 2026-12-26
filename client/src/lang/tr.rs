@@ -1115,5 +1115,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("power-confirm-shutdown", "Bu cihaz kapatılsın mı?"),
         ("power-not-paired-tip", "Güvenlik için önce bu cihaza en az bir kez bağlanmış olmalısınız."),
         ("power-unsupported-tip", "Bu işlem bu cihazda desteklenmiyor."),
+        ("mouse-buttons", "Fare"),
+        ("mouse-left", "Sol"),
+        ("mouse-middle", "Orta"),
+        ("mouse-right", "Sağ"),
+        ("screen-turn", "Döndür"),
+        ("screen-turn-lock", "Kilitle"),
+        ("screen-turn-unlock", "Kilidi Aç"),
+        ("screen-turn-tip", "Bu tablet ekranı yalnızca kendi ayarıyla döndürüyor. Byte Connect'e bir kez sistem ayarlarını değiştirme izni verin, sonra düğmeye yeniden basın. Oturumdan çıkınca kendi ayarınız geri gelir."),
+        ("Shut down remote device", "Uzaktaki Cihazı Kapat"),
+        ("Put remote device to sleep", "Uzaktaki Cihazı Uyut"),
+        ("alt-tab-tip", "Android, Alt+Tab'ı kendi uygulama listesi için kullanıyor. Bu tuşların karşı cihaza gitmesi için Erişilebilirlik ayarlarından Byte Connect'i bir kez açın. Uygulama oturum sırasında yalnızca Alt+Tab'ı iletir, oturum dışında hiçbir tuşa karışmaz."),
     ].iter().cloned().collect();
 }

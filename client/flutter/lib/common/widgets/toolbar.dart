@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/utils/wake.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
@@ -686,6 +687,15 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
               showRestartRemoteDevice(pi, id, sessionId, ffi.dialogManager),
           actionId: kShortcutActionRestartRemote),
     );
+    final label = '${pi.username}@${pi.hostname}($id)';
+    for (final (text, action) in [
+      ('Shut down remote device', 'shutdown'),
+      ('Put remote device to sleep', 'sleep'),
+    ]) {
+      v.add(TTextMenu(
+          child: Text(translate(text)),
+          onPressed: () => runPowerAction(id, label, action, confirm: true)));
+    }
   }
   // insertLock
   if (isDefaultConn && !ffiModel.viewOnly && ffi.ffiModel.keyboard) {

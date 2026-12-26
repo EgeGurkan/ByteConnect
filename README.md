@@ -139,6 +139,10 @@ Devices that know each other, and members of the same room, can write to each ot
 
 - Sound and microphone are off at the start.
 - On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
+- The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged.
+- The display window (the screen icon of the menu) turns the phone or tablet and keeps it that way until you unlock it or the session ends.
+- **Alt+Tab** of a keyboard on a tablet reaches the other device when Byte Connect is turned on under *Accessibility*. Only this combination is taken over, and only during a session.
+- **Rotate** in the display options turns the screen and keeps it that way until the session ends. A tablet with Android 12 or later asks once for *Modify system settings* for this, and gets its own rotation setting back afterwards.
 - To let others control a phone, start *Share Screen* and allow *Input Control* (the accessibility setting of Android). Android shows *Restricted setting* for apps from outside the Play Store: open *Settings › Apps › Byte Connect › ⋮ › Allow restricted settings*.
 
 ## Security
