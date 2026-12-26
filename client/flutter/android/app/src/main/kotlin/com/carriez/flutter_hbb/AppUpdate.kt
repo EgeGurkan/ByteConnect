@@ -108,6 +108,7 @@ object AppUpdate {
 class AppUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            LanVpnService.startAtBoot(context)
             startBackgroundServiceIfEnabled(context)
             AppUpdate.clearDownloadedFile(context)
             File(context.cacheDir, "update").deleteRecursively()

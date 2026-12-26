@@ -34,8 +34,8 @@ const OPTION_RELAYS: &str = "link-relays";
 const OPTION_STUN: &str = "link-stun";
 /// Set once this device works without a server.
 const OPTION_SINCE: &str = "link-since";
-/// Longer than the engine tries itself.
-const CONNECT_MS: u64 = 16_000;
+/// Longer than the engine tries itself (includes auto-wake from sleep on Connect).
+const CONNECT_MS: u64 = 32_000;
 
 type Call = unsafe extern "C" fn(*const c_char) -> *mut c_char;
 type Free = unsafe extern "C" fn(*mut c_char);
@@ -191,21 +191,53 @@ fn forget_old_server() {
     Config::set_option(OPTION_SINCE.to_owned(), "1".to_owned());
 }
 
-/// Notifies the engine immediately when Android or Windows reports a network change or Doze exit.
-pub fn notify_network_change() {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    {
-        let mut last = LAST.lock().unwrap();
-        if last.map_or(false, |t| t.elapsed() < Duration::from_millis(1500)) {
-            return;
-        }
-        *last = Some(Instant::now());
+/// Notifies the engine synchronously (coalescing rapid burst events so Android's
+/// `onAvailable` -> `VALIDATED` sequence never drops the validated signal).
+/// Calling this synchronously from a Kotlin worker thread lets Android hold a brief
+/// partial WakeLock for the exact duration of the reconnect + DNS note publish.
+pub fn notify_network_change_sync() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+
+    if RUNNING.swap(true, SeqCst) {
+        PENDING.store(true, SeqCst);
+        return;
     }
-    std::thread::spawn(|| {
+    struct Guard<'a>(&'a AtomicBool);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, SeqCst);
+        }
+    }
+    let _guard = Guard(&RUNNING);
+
+    for _ in 0..3 {
+        PENDING.store(false, SeqCst);
         call(json!({ "op": "network" }));
         #[cfg(not(target_os = "ios"))]
         allow_err!(crate::lan::meet_neighbours());
-    });
+        if !PENDING.swap(false, SeqCst) {
+            break;
+        }
+    }
+}
+
+/// Non-blocking wrapper for callers on the main/UI/watchdog threads.
+pub fn notify_network_change() {
+    std::thread::spawn(notify_network_change_sync);
+}
+
+/// Synchronous low-power heartbeat: verifies/recovers relay and refreshes the pkarr DNS note.
+pub fn heartbeat_sync() {
+    call(json!({ "op": "heartbeat" }));
+    #[cfg(not(target_os = "ios"))]
+    allow_err!(crate::lan::meet_neighbours());
+}
+
+/// Non-blocking periodic heartbeat for Windows/desktop lock-screen watchdogs.
+pub fn heartbeat_async() {
+    std::thread::spawn(heartbeat_sync);
 }
 
 /// Starts the engine and keeps it up to date.
@@ -307,6 +339,12 @@ pub async fn serve(server: ServerPtr) {
             if v["k"] != token.as_str() {
                 return;
             }
+            if let Some(action) = v["power"].as_str() {
+                let reply = handle_power_action(action);
+                let _ = tcp.write_all(format!("{reply}\n").as_bytes()).await;
+                let _ = tcp.flush().await;
+                return;
+            }
             let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
             let (from, friend) = (text("from"), v["friend"] == true);
             let caller = Caller { id: from.clone(), node: text("node"), friend, sure: v["sure"] == true };
@@ -320,6 +358,70 @@ pub async fn serve(server: ServerPtr) {
                 crate::server::create_tcp_connection(server, Stream::from(tcp, local), addr, true, meta).await
             );
         });
+    }
+}
+
+/// Executes a verified remote power action (`lock`, `sleep`, `restart`, `shutdown`) on desktop OSes.
+/// Replied before sleep/restart/shutdown runs so the remote caller receives confirmation cleanly.
+fn handle_power_action(action: &str) -> Value {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = action;
+        return json!({ "e": "unsupported" });
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        match action {
+            "lock" => {
+                log::info!("Remote power action: lock screen");
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    crate::platform::lock_screen();
+                });
+                json!({ "ok": true })
+            }
+            "sleep" => {
+                log::info!("Remote power action: sleep");
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if let Err(e) = system_shutdown::sleep() {
+                        log::error!("Failed to sleep: {e}");
+                    }
+                });
+                json!({ "ok": true })
+            }
+            "restart" => {
+                log::info!("Remote power action: restart");
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(250));
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    if let Err(e) = system_shutdown::force_reboot() {
+                        log::error!("Failed to restart: {e}");
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Err(e) = system_shutdown::reboot() {
+                        log::error!("Failed to restart: {e}");
+                    }
+                });
+                json!({ "ok": true })
+            }
+            "shutdown" => {
+                log::info!("Remote power action: shutdown");
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(250));
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    if let Err(e) = system_shutdown::force_shutdown() {
+                        log::error!("Failed to shut down: {e}");
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Err(e) = system_shutdown::shutdown() {
+                        log::error!("Failed to shut down: {e}");
+                    }
+                });
+                json!({ "ok": true })
+            }
+            _ => json!({ "e": "invalid" }),
+        }
     }
 }
 

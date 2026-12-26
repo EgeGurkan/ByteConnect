@@ -66,6 +66,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".KeepAliveReceiver"
+            android:exported="false" />
+
         <service
             android:name=".InputService"
             android:enabled="true"

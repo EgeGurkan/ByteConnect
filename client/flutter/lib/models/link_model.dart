@@ -124,7 +124,9 @@ class LinkModel {
         } catch (e) {
           debugPrint('devices: $e');
         }
-        await Future.delayed(_poll);
+        await Future.delayed(_version == null
+            ? const Duration(milliseconds: 500)
+            : _poll);
       }
     }();
   }
@@ -135,6 +137,7 @@ class LinkModel {
       // Whoever looks at the list does not want to wait for the next try, and a phone may have been
       // on another network since the last time.
       ask({'op': isAndroid ? 'network' : 'hurry'});
+      lanModel.refresh();
       _lastWell = DateTime.now();
     }
     _life = life;

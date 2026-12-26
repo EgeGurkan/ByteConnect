@@ -595,6 +595,10 @@ abstract class BasePeerCard extends StatelessWidget {
       menuItems.add(_terminalRunAsAdminAction(context));
     }
 
+    if (_isComputer) {
+      menuItems.add(_actionsSubMenu(context));
+    }
+
     if (isDesktop &&
         peer.platform != kPeerPlatformAndroid &&
         !isTcpTunnelingMenuHidden()) {
@@ -633,7 +637,6 @@ abstract class BasePeerCard extends StatelessWidget {
       // One that was only seen on the network has no entry that could keep a name.
       if (!nearby || linkModel.isListed(id)) _renameAction(id),
       if (hasPassword) _unrememberPasswordAction(id),
-      if (canWake(peer) || nearby && _isComputer) _wolAction(id),
       _pingAction(peer),
       if (gFFI.userModel.userName.isNotEmpty) _addToAb(peer),
       if (messageModel.canMessage(id)) _messageAction(id),
@@ -873,11 +876,57 @@ abstract class BasePeerCard extends StatelessWidget {
     );
   }
 
+  String _peerDisplayLabel() {
+    final ownName = messageModel.nameOf(peer.id);
+    if (ownName != peer.id) return ownName;
+    if (peer.alias.isNotEmpty) return peer.alias;
+    if (peer.hostname.isNotEmpty && peer.hostname != 'unknown') {
+      return peer.hostname;
+    }
+    return formatID(peer.id);
+  }
+
+  MenuEntryBase<String> _actionsSubMenu(BuildContext context) {
+    final label = _peerDisplayLabel();
+    final showWol = canWake(peer) || (tab == PeerTabIndex.lan && _isComputer);
+    MenuEntryButton<String> powerEntry(
+      String titleKey,
+      String action, {
+      bool confirm = false,
+      Color? color,
+    }) =>
+        MenuEntryButton<String>(
+          childBuilder: (TextStyle? style) => Text(
+            translate(titleKey),
+            style: color != null
+                ? (style?.copyWith(color: color) ?? TextStyle(color: color))
+                : style,
+          ),
+          proc: () => runPowerAction(peer.id, label, action, confirm: confirm),
+          padding: menuPadding,
+          dismissOnClicked: true,
+        );
+
+    return MenuEntrySubMenu<String>(
+      text: translate('Actions'),
+      dismissParentOnCanceled: true,
+      arrowScale: 1.0,
+      padding: menuPadding,
+      entries: [
+        if (showWol) _wolAction(peer.id),
+        powerEntry('Lock', 'lock'),
+        powerEntry('Sleep', 'sleep', confirm: true),
+        powerEntry('Restart', 'restart', confirm: true),
+        powerEntry('Shut down', 'shutdown', confirm: true, color: Glass.error),
+      ],
+    );
+  }
+
   @protected
   MenuEntryBase<String> _wolAction(String id) {
     return MenuEntryButton<String>(
       childBuilder: (TextStyle? style) => Text(
-        translate('Wake on LAN'),
+        translate('Wake - WOL'),
         style: style,
       ),
       proc: () => wakeDevice(id),
@@ -1259,9 +1308,6 @@ class AddressBookPeerCard extends BasePeerCard {
     }
     if (messageModel.canMessage(peer.id)) {
       menuItems.add(_messageAction(peer.id));
-    }
-    if (canWake(peer)) {
-      menuItems.add(_wolAction(peer.id));
     }
     menuItems.add(_pingAction(peer));
     menuItems.add(_listAction());

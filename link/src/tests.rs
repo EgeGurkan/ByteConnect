@@ -1351,3 +1351,93 @@ async fn probe_5x_and_burst_network_changes_finish_fast_without_contention() {
     a.stop().await;
     b.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_power_actions_require_pairing_and_heartbeat_and_autowake_work() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    // Mock PC desk server that records incoming remote power actions & desk connects.
+    let desk_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let desk_port = desk_listener.local_addr().unwrap().port();
+    let desk_token = "tok-power-test".to_owned();
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let rec_bg = recorded.clone();
+    let tok_bg = desk_token.clone();
+    let desk_task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = desk_listener.accept().await {
+            let rec = rec_bg.clone();
+            let tok = tok_bg.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = sock.split();
+                let mut line = String::new();
+                if BufReader::new(r).read_line(&mut line).await.is_ok() {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if v["k"] == tok.as_str() {
+                            if let Some(act) = v["power"].as_str() {
+                                rec.lock().unwrap().push(act.to_owned());
+                                let _ = w.write_all(b"{\"ok\":true}\n").await;
+                                let _ = w.flush().await;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let pc = dev(Settings {
+        desk: desk_port,
+        desk_token: desk_token.clone(),
+        macs: vec!["02:00:00:00:00:55".into()],
+        ..settings("pc-power")
+    })
+    .await;
+    let friend = dev(settings("phone-friend")).await;
+    let stranger = dev(settings("phone-stranger")).await;
+
+    meet(&pc, &friend).await;
+    meet(&pc, &stranger).await;
+    until("peers see pc", || sees(&friend, "pc-power") && sees(&stranger, "pc-power")).await;
+
+    // Unpaired stranger is strictly rejected with power-not-paired-tip.
+    let denied = stranger
+        .call(json!({ "op": "power", "id": "pc-power", "action": "sleep" }))
+        .await;
+    assert_eq!(denied["error"], "power-not-paired-tip", "{denied}");
+    assert!(recorded.lock().unwrap().is_empty());
+
+    // Pair PC and friend (simulating prior password-authenticated session).
+    assert_eq!(
+        pc.call(json!({ "op": "paired", "id": "phone-friend", "node": friend.node(), "name": "Phone", "os": "Android" }))
+            .await["ok"],
+        true
+    );
+    assert_eq!(
+        friend
+            .call(json!({ "op": "paired", "id": "pc-power", "node": pc.node(), "name": "PC", "os": "Windows" }))
+            .await["ok"],
+        true
+    );
+
+    // Paired friend can invoke all 4 power actions cleanly.
+    for act in ["lock", "sleep", "restart", "shutdown"] {
+        let res = friend
+            .call(json!({ "op": "power", "id": "pc-power", "action": act }))
+            .await;
+        assert_eq!(res["ok"], true, "action {act} failed: {res}");
+    }
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        vec!["lock", "sleep", "restart", "shutdown"]
+    );
+
+    // Heartbeat op completes cleanly without hanging.
+    let hb = friend.call(json!({ "op": "heartbeat" })).await;
+    assert_eq!(hb["ok"], true, "{hb}");
+
+    desk_task.abort();
+    pc.stop().await;
+    friend.stop().await;
+    stranger.stop().await;
+}

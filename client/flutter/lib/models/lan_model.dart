@@ -367,8 +367,9 @@ class LanModel {
         } catch (e) {
           debugPrint('lan bridge: $e');
         }
-        await Future.delayed(
-            Duration(seconds: openChat != null ? 1 : (_visible ? 2 : 6)));
+        await Future.delayed(_lastRaw.isEmpty
+            ? const Duration(milliseconds: 500)
+            : Duration(seconds: openChat != null ? 1 : (_visible ? 2 : 6)));
       }
     }();
   }
@@ -395,6 +396,9 @@ class LanModel {
       next = status.value;
     } else {
       final json = Map<String, dynamic>.from(jsonDecode(reply));
+      // During an engine restart or update, the core briefly returns `{"error":"off"}`.
+      // Keep the previously loaded room list intact instead of flashing an empty LAN screen.
+      if (json['error'] != null || json['rooms'] is! List) return;
       if (netRaw.isNotEmpty) json['network'] = jsonDecode(netRaw);
       next = LanStatus(json);
       _lastRaw = combinedRaw;

@@ -341,6 +341,8 @@ class MainService : Service() {
             ?: applicationContext.filesDir.absolutePath
         FFI.startServer(configPath, homePath, "")
         FFI.setInputServiceOpen(InputService.isOpen)
+        NetworkMonitor.register(applicationContext)
+        NetworkMonitor.startHeartbeat(this)
 
         createForegroundNotification()
         // The lock screen sends this, which is not the system user, so an unexported receiver never gets it.
@@ -353,6 +355,7 @@ class MainService : Service() {
 
     override fun onDestroy() {
         _isRunning = false
+        NetworkMonitor.stopHeartbeat(this)
         unregisterReceiver(unlockReceiver)
         sessionLocks.hold(false)
         checkMediaPermission()
@@ -446,6 +449,7 @@ class MainService : Service() {
         when (intent?.action) {
             ACT_START_BACKGROUND_SERVICE -> {
                 FFI.startService()
+                NetworkMonitor.startHeartbeat(this)
                 createForegroundNotification()
                 return START_STICKY
             }

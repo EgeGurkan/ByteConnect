@@ -3226,9 +3226,18 @@ pub mod server_side {
     }
 
     /// Called by Android's ConnectivityManager / Doze monitor whenever connectivity returns.
+    /// Runs synchronously on the Kotlin worker thread so its brief WakeLock stays held until
+    /// socket recovery and pkarr DNS note publishing actually complete.
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_onNetworkChanged(_env: JNIEnv, _class: JClass) {
-        crate::link::notify_network_change();
+        crate::link::notify_network_change_sync();
+    }
+
+    /// Periodic low-power Doze-safe heartbeat invoked by Android's AlarmManager while the
+    /// background service is active, keeping the relay alive and pkarr note fresh over 10-12h.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_onHeartbeat(_env: JNIEnv, _class: JClass) {
+        crate::link::heartbeat_sync();
     }
 
     /// For `LanVpnService`, which Android may start again without the rest of the app.

@@ -55,6 +55,7 @@ fn run() {
     let mut registration = Registration::default();
     let mut server = crate::server_addr::Chooser::default();
     let mut last = SystemTime::now();
+    let mut last_link_hb = SystemTime::now();
     #[cfg(windows)]
     let mut awake: Option<crate::platform::WakeLock> = None;
     loop {
@@ -78,6 +79,16 @@ fn run() {
         let now = SystemTime::now();
         let tick = now.duration_since(last).unwrap_or(TICK);
         last = now;
+        if !stopped {
+            if tick >= SLEPT {
+                log::info!("wake from sleep detected ({}s), refreshing ByteLink", tick.as_secs());
+                crate::link::notify_network_change();
+                last_link_hb = now;
+            } else if now.duration_since(last_link_hb).unwrap_or(Duration::ZERO) >= Duration::from_secs(600) {
+                last_link_hb = now;
+                crate::link::heartbeat_async();
+            }
+        }
         if stopped || Config::get_option("custom-rendezvous-server").is_empty() {
             registration.offline_since = None;
             continue;

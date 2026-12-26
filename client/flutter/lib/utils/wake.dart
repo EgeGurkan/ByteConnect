@@ -92,6 +92,90 @@ Future<void> wakeDevice(String id) async {
   showToast(translate(reply['error'] ?? 'Failed'));
 }
 
+/// Sends a remote power action (`lock`, `sleep`, `restart`, `shutdown`) to a paired computer,
+/// asking for confirmation on disruptive actions (`sleep`, `restart`, `shutdown`).
+Future<void> runPowerAction(
+  String id,
+  String label,
+  String action, {
+  bool confirm = false,
+}) async {
+  Future<void> execute() async {
+    final reply = await linkModel.ask({
+      'op': 'power',
+      'id': id,
+      'action': action,
+    });
+    if (reply['ok'] == true) {
+      showToast(translate('power-sent-$action'));
+    } else {
+      showToast(translate(reply['error'] ?? 'Failed'));
+    }
+  }
+
+  if (!confirm) {
+    await execute();
+    return;
+  }
+
+  final titleKey = switch (action) {
+    'sleep' => 'Sleep',
+    'restart' => 'Restart',
+    'shutdown' => 'Shut down',
+    _ => 'Actions',
+  };
+  final confirmKey = 'power-confirm-$action';
+  final dangerous = action == 'shutdown' || action == 'restart';
+
+  gFFI.dialogManager.show((setState, close, context) {
+    final g = Glass.of(context);
+    var busy = false;
+    Future<void> submit() async {
+      if (busy) return;
+      setState(() => busy = true);
+      close();
+      await execute();
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate(titleKey)),
+      contentBoxConstraints: const BoxConstraints(minWidth: 300, maxWidth: 400),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: g.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            translate(confirmKey),
+            style: TextStyle(fontSize: 13.5, height: 1.4, color: g.textDim),
+          ),
+        ],
+      ),
+      actions: [
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton(
+          titleKey,
+          onPressed: submit,
+          isOutline: false,
+          buttonStyle: dangerous
+              ? ElevatedButton.styleFrom(backgroundColor: Glass.error)
+              : null,
+        ),
+      ],
+      onSubmit: submit,
+      onCancel: close,
+    );
+  });
+}
+
 void showWakeRelayDialog(String targetId, List<WakeRelayOption> relays) {
   String? selected = relays
       .cast<WakeRelayOption?>()

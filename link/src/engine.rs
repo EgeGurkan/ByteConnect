@@ -43,14 +43,17 @@ pub const PORT: u16 = 21287;
 const OPEN: Duration = Duration::from_secs(4);
 const DIAL: Duration = Duration::from_secs(9);
 /// After this time without a relay another one gets its turn.
-const RELAY_GONE: Duration = Duration::from_secs(15);
+const RELAY_GONE: Duration = Duration::from_secs(8);
 const ANSWER: Duration = Duration::from_secs(5);
 /// How long the picture may wait for a direct way before it starts over the relay.
 const WAIT_FOR_DIRECT: Duration = Duration::from_millis(1200);
 const TICK: Duration = Duration::from_secs(3);
-/// A note is written again after this time, also if nothing changed (must stay below NOTE_TTL).
+/// A note is written again after this time, also if nothing changed (must stay well below NOTE_TTL).
 const NOTE_AGAIN: Duration = Duration::from_secs(240);
-const NOTE_TTL: u32 = 300;
+/// 15-minute TTL gives a wide safety margin over Android Doze / PC lock-screen heartbeats.
+const NOTE_TTL: u32 = 900;
+/// Wall-clock ceiling without a successful note publish before probing for a half-open relay socket.
+const NOTE_STALE: Duration = Duration::from_secs(600);
 /// A wall-clock jump this large means the device slept or exited Android Doze.
 const SLEEP_GAP: Duration = Duration::from_secs(15);
 /// In front of the public key in a note.
@@ -194,8 +197,12 @@ pub struct Engine {
     near: Mutex<HashMap<String, (Found, Card, Instant)>>,
     /// Where the sessions of the app led.
     dialed: Mutex<HashMap<String, EndpointId>>,
-    /// The last note, and when it was written.
-    noted: Mutex<(String, Option<Instant>)>,
+    /// The last note, and when it was written (wall-clock so sleep/Doze cannot freeze elapsed time).
+    noted: Mutex<(String, Option<std::time::SystemTime>)>,
+    /// Last wall-clock time a pkarr note publish succeeded.
+    last_note_ok: Mutex<Option<std::time::SystemTime>>,
+    /// Consecutive pkarr note publish failures while relay appears up.
+    note_fails: AtomicU64,
     pub(crate) book: Mutex<Book>,
     pub(crate) mine: Mutex<Mine>,
     touch: Mutex<HashMap<String, Touch>>,
@@ -207,16 +214,17 @@ pub struct Engine {
     entry: (u16, String),
     pub(crate) doors: Mutex<HashMap<String, (u16, JoinHandle<()>)>>,
     punched: Mutex<HashSet<usize>>,
-    /// The relay in use, and since when it is gone.
-    relay: Mutex<(Option<RelayUrl>, Option<Instant>)>,
+    /// The relay in use, and since when it is gone (wall-clock).
+    relay: Mutex<(Option<RelayUrl>, Option<std::time::SystemTime>)>,
     /// Whether the home relay was connected on the previous tend tick.
     relay_up: AtomicBool,
     /// Consecutive recovery cycles where internet answered but the existing endpoint stayed off-relay.
     relay_lost_cycles: AtomicU64,
-    /// Prevents concurrent network-change storms when Android/Windows fires burst events.
+    /// Prevents concurrent network-change storms while coalescing follow-up events (`VALIDATED`).
     network_busy: AtomicBool,
-    /// Last time we cleanly rebound the endpoint due to a wedged socket (rate-limited for battery).
-    last_rebind: Mutex<Option<Instant>>,
+    network_pending: AtomicBool,
+    /// Last time we cleanly rebound the endpoint due to a wedged socket (wall-clock, rate-limited).
+    last_rebind: Mutex<Option<std::time::SystemTime>>,
     /// Wall clock of the previous tend tick to detect OS sleep / Android Doze wakeups.
     last_wall: Mutex<std::time::SystemTime>,
     pub(crate) wrong: Mutex<HashMap<String, Vec<Instant>>>,
@@ -283,6 +291,8 @@ impl Engine {
             near: Default::default(),
             dialed: Default::default(),
             noted: Default::default(),
+            last_note_ok: Mutex::new(None),
+            note_fails: AtomicU64::new(0),
             touch: Default::default(),
             asked_for: Default::default(),
             version: AtomicU64::new(1),
@@ -296,6 +306,7 @@ impl Engine {
             relay_up: AtomicBool::new(false),
             relay_lost_cycles: AtomicU64::new(0),
             network_busy: AtomicBool::new(false),
+            network_pending: AtomicBool::new(false),
             last_rebind: Mutex::new(None),
             last_wall: Mutex::new(std::time::SystemTime::now()),
             wrong: Default::default(),
@@ -422,8 +433,8 @@ impl Engine {
         let found = nearest::find(all, patience).await;
         let answered = found.is_some();
         let mut r = self.relay.lock().unwrap();
-        r.1 = None;
         // No answer at all means no internet, which says nothing about the relay.
+        // Keep `r.1` intact until `has_relay` actually becomes true so recovery never resets its own timer.
         if found.is_some() {
             r.0 = found.clone();
             if let Ok(mut n) = iroh::NEAREST_RELAY.write() {
@@ -437,6 +448,17 @@ impl Engine {
         net.ep.home_relay_status().get().iter().any(|r| r.is_connected())
     }
 
+    fn has_live_loads(&self) -> bool {
+        self.loads.lock().unwrap().values().any(|(c, _)| c.close_reason().is_none())
+    }
+
+    fn rebind_cooldown_ok(&self, min_gap: Duration) -> bool {
+        self.last_rebind
+            .lock()
+            .unwrap()
+            .map_or(true, |t| std::time::SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO) >= min_gap)
+    }
+
     /// A relay that stays away is replaced by the next one; when the relay comes back, reconnect at once.
     async fn tend_relay(self: &Arc<Self>, net: &Net) {
         if Self::has_relay(net) {
@@ -445,33 +467,47 @@ impl Engine {
             if !self.relay_up.swap(true, SeqCst) {
                 // Just recovered from an outage: republish our note and retry all friends/rooms immediately.
                 self.noted.lock().unwrap().1 = None;
+                self.note_fails.store(0, SeqCst);
                 self.looked.lock().unwrap().retain(|_, (f, _)| f.is_some());
                 self.hurry();
+                return;
+            }
+            // Watchdog for silent half-open / NAT-dropped sockets after 10-12h lock screen or ISP hiccup.
+            let note_stale = self
+                .last_note_ok
+                .lock()
+                .unwrap()
+                .map_or(false, |t| std::time::SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO) >= NOTE_STALE);
+            if (self.note_fails.load(SeqCst) >= 2 || note_stale) && !self.relays().is_empty() {
+                self.note_fails.store(0, SeqCst);
+                self.on_network_changed().await;
             }
             return;
         }
         self.relay_up.store(false, SeqCst);
-        let gone = {
+        let gone_elapsed = {
             let mut r = self.relay.lock().unwrap();
-            r.1 = Some(r.1.unwrap_or(Instant::now()));
-            r.1.map_or(false, |t| t.elapsed() > RELAY_GONE) && !self.relays().is_empty()
+            let since = *r.1.get_or_insert_with(std::time::SystemTime::now);
+            std::time::SystemTime::now().duration_since(since).unwrap_or(Duration::ZERO)
         };
-        if gone {
+        if gone_elapsed >= RELAY_GONE && !self.relays().is_empty() {
             let internet_ok = self.look_for_relay(Duration::from_secs(2)).await;
             net.ep.network_change().await;
             if internet_ok {
+                for _ in 0..6 {
+                    sleep(Duration::from_millis(250)).await;
+                    if Self::has_relay(net) {
+                        return;
+                    }
+                }
                 let cycles = self.relay_lost_cycles.fetch_add(1, SeqCst) + 1;
-                // Internet is back, yet the existing socket did not recover across two cycles:
-                // cleanly rebind ONLY when no active session/tunnel is running and respecting a 90s cooldown.
-                let no_active_sessions = self.loads.lock().unwrap().is_empty();
-                let cooldown_ok = self
-                    .last_rebind
-                    .lock()
-                    .unwrap()
-                    .map_or(true, |t| t.elapsed() >= Duration::from_secs(90));
-                if cycles >= 2 && no_active_sessions && cooldown_ok {
+                // Internet is back, yet the existing socket did not recover:
+                // cleanly rebind when no live session is active (or after extended loss) respecting cooldown.
+                let can_rebind = (!self.has_live_loads() || gone_elapsed >= Duration::from_secs(30))
+                    && self.rebind_cooldown_ok(Duration::from_secs(45));
+                if (cycles >= 2 || gone_elapsed >= Duration::from_secs(20)) && can_rebind {
                     self.relay_lost_cycles.store(0, SeqCst);
-                    *self.last_rebind.lock().unwrap() = Some(Instant::now());
+                    *self.last_rebind.lock().unwrap() = Some(std::time::SystemTime::now());
                     self.open_net().await.ok();
                 }
             } else {
@@ -480,10 +516,42 @@ impl Engine {
         }
     }
 
+    /// Publishes our pkarr discovery note now and returns whether it succeeded.
+    async fn publish_note_now(self: &Arc<Self>, net: &Net, force: bool) -> bool {
+        let id = canonical(&self.settings().id);
+        let relay = net.ep.addr().relay_urls().next().cloned();
+        if id.is_empty() || net.notes.is_none() || relay.is_none() {
+            return false;
+        }
+        let (node, now_key) = (net.ep.id().to_string(), format!("{id} {relay:?}"));
+        let now_wall = std::time::SystemTime::now();
+        if !force {
+            let n = self.noted.lock().unwrap();
+            if n.0 == now_key
+                && n.1.map_or(false, |t| now_wall.duration_since(t).unwrap_or(Duration::ZERO) < NOTE_AGAIN)
+            {
+                return true;
+            }
+        }
+        *self.noted.lock().unwrap() = (now_key, Some(now_wall));
+        let at = self.place(&id).await;
+        if self.write_note(&at, &node, relay).await.is_ok() {
+            *self.last_note_ok.lock().unwrap() = Some(std::time::SystemTime::now());
+            self.note_fails.store(0, SeqCst);
+            true
+        } else {
+            self.note_fails.fetch_add(1, SeqCst);
+            self.noted.lock().unwrap().1 = None;
+            false
+        }
+    }
+
     /// Refreshes sockets, relay choice, lookup cache, note publication, and reconnect timers
     /// after an OS network transition, sleep/wake, or Android Doze exit.
+    /// Coalesces rapid burst events (`onAvailable` followed by `VALIDATED`) without dropping them.
     async fn on_network_changed(self: &Arc<Self>) {
         if self.network_busy.swap(true, SeqCst) {
+            self.network_pending.store(true, SeqCst);
             self.hurry();
             return;
         }
@@ -495,25 +563,91 @@ impl Engine {
         }
         let _guard = Reset(&self.network_busy);
 
-        self.looked.lock().unwrap().retain(|_, (f, _)| f.is_some());
-        self.noted.lock().unwrap().1 = None;
+        for _pass in 0..3 {
+            self.network_pending.store(false, SeqCst);
+            self.looked.lock().unwrap().retain(|_, (f, _)| f.is_some());
+            self.noted.lock().unwrap().1 = None;
+
+            // Pick the best reachable relay FIRST so iroh's `network_change()` dials it right away.
+            let internet_ok = if !self.relays().is_empty() {
+                self.look_for_relay(Duration::from_secs(2)).await
+            } else {
+                false
+            };
+
+            if let Some(n) = self.net() {
+                n.ep.network_change().await;
+                if internet_ok {
+                    for _ in 0..10 {
+                        if Self::has_relay(&n) {
+                            break;
+                        }
+                        sleep(Duration::from_millis(250)).await;
+                    }
+                    if !Self::has_relay(&n)
+                        && !self.has_live_loads()
+                        && self.rebind_cooldown_ok(Duration::from_secs(35))
+                    {
+                        self.relay_lost_cycles.store(0, SeqCst);
+                        *self.last_rebind.lock().unwrap() = Some(std::time::SystemTime::now());
+                        if self.open_net().await.is_ok() {
+                            if let Some(fresh) = self.net() {
+                                for _ in 0..8 {
+                                    if Self::has_relay(&fresh) {
+                                        break;
+                                    }
+                                    sleep(Duration::from_millis(250)).await;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.open_net().await.ok();
+            }
+
+            if let Some(n) = self.net() {
+                if Self::has_relay(&n) {
+                    self.relay.lock().unwrap().1 = None;
+                    self.relay_up.store(true, SeqCst);
+                    self.publish_note_now(&n, true).await;
+                }
+            }
+
+            // Running sessions need a new direct way from here.
+            self.punched.lock().unwrap().clear();
+            let loaded: Vec<Connection> = self.loads.lock().unwrap().values().map(|l| l.0.clone()).collect();
+            for c in loaded {
+                tokio::spawn(self.clone().punch(c));
+            }
+            self.hurry();
+
+            if !self.network_pending.swap(false, SeqCst) {
+                break;
+            }
+        }
+    }
+
+    /// Periodic low-power health check invoked by Android Doze-safe alarms and Windows lock-screen
+    /// watchdog to keep the relay alive and the pkarr discovery note fresh across 10-12h idle periods.
+    async fn heartbeat(self: &Arc<Self>) -> Value {
+        if self.net().is_none() {
+            self.open_net().await.ok();
+        }
         if let Some(n) = self.net() {
-            n.ep.network_change().await;
-            let internet_ok = self.look_for_relay(Duration::from_millis(900)).await;
-            if internet_ok && !Self::has_relay(&n) {
-                sleep(Duration::from_millis(350)).await;
-                if !Self::has_relay(&n) {
-                    n.ep.network_change().await;
+            if !Self::has_relay(&n) {
+                self.on_network_changed().await;
+            } else {
+                let ok = self.publish_note_now(&n, false).await;
+                if !ok && !self.relays().is_empty() && self.look_for_relay(Duration::from_secs(2)).await {
+                    self.on_network_changed().await;
+                } else {
+                    self.hurry();
                 }
             }
         }
-        // Running sessions need a new direct way from here.
-        self.punched.lock().unwrap().clear();
-        let loaded: Vec<Connection> = self.loads.lock().unwrap().values().map(|l| l.0.clone()).collect();
-        for c in loaded {
-            tokio::spawn(self.clone().punch(c));
-        }
-        self.hurry();
+        let online = self.net().as_ref().map_or(false, Self::has_relay);
+        json!({ "ok": true, "online": online })
     }
 
     async fn close_net(&self) {
@@ -644,26 +778,27 @@ impl Engine {
         hints
     }
 
-    /// Tells the others where this device is, at first and whenever that changes.
+    /// Tells the others where this device is, at first and whenever that changes (wall-clock aware).
     fn tend_note(self: &Arc<Self>, net: &Net) {
         let id = canonical(&self.settings().id);
         let relay = net.ep.addr().relay_urls().next().cloned();
         if id.is_empty() || net.notes.is_none() || relay.is_none() {
             return;
         }
-        let (node, now) = (net.ep.id().to_string(), format!("{id} {relay:?}"));
+        let now_key = format!("{id} {relay:?}");
+        let now_wall = std::time::SystemTime::now();
         {
-            let mut n = self.noted.lock().unwrap();
-            if n.0 == now && n.1.map_or(false, |t| t.elapsed() < NOTE_AGAIN) {
+            let n = self.noted.lock().unwrap();
+            if n.0 == now_key
+                && n.1.map_or(false, |t| now_wall.duration_since(t).unwrap_or(Duration::ZERO) < NOTE_AGAIN)
+            {
                 return;
             }
-            *n = (now, Some(Instant::now()));
         }
-        let me = self.clone();
+        let (me, net) = (self.clone(), net.clone());
         tokio::spawn(async move {
-            let at = me.place(&id).await;
-            if me.write_note(&at, &node, relay).await.is_err() {
-                // Again in a quarter of a minute.
+            if !me.publish_note_now(&net, false).await {
+                // Retry after a brief pause if publish failed.
                 sleep(Duration::from_secs(15)).await;
                 me.noted.lock().unwrap().1 = None;
             }
@@ -925,6 +1060,43 @@ impl Engine {
                 return self.carry_app(c, s, r, tcp).await;
             }
             "punch" => return self.punched_by(c, call.v, s, r).await,
+            "power" => {
+                // Strict trust check: only previously authenticated (paired) devices may execute power actions.
+                let paired = self
+                    .book
+                    .lock()
+                    .unwrap()
+                    .by_node(&who)
+                    .map_or(false, |d| d.known);
+                if !paired {
+                    return wire::send(&mut s, &no("stranger")).await;
+                }
+                let action = call.v["action"].as_str().unwrap_or_default();
+                if !matches!(action, "lock" | "sleep" | "restart" | "shutdown") {
+                    return wire::send(&mut s, &no("invalid")).await;
+                }
+                if me.desk == 0 {
+                    return wire::send(&mut s, &no("not-sharing")).await;
+                }
+                let Ok(mut tcp) = TcpStream::connect(("127.0.0.1", me.desk)).await else {
+                    return wire::send(&mut s, &no("not-sharing")).await;
+                };
+                let line = json!({
+                    "k": me.desk_token,
+                    "power": action,
+                    "from": call.from,
+                    "node": who,
+                });
+                if wire::write_line(&mut tcp, &line).await.is_err() {
+                    return wire::send(&mut s, &no("failed")).await;
+                }
+                let reply = timeout(Duration::from_secs(5), wire::read_line(&mut tcp))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_else(|| no("failed"));
+                wire::send(&mut s, &reply).await?;
+            }
             "wake" if friend || self.is_member(&who) => {
                 let mut macs: Vec<String> = serde_json::from_value(call.v["macs"].take()).unwrap_or_default();
                 let target_id = call.v["id"].as_str().unwrap_or_default().to_owned();
@@ -1025,14 +1197,82 @@ impl Engine {
 
     // ---- remote control ----
 
+    /// Whether this target has known MAC addresses and is not an Android device (eligible for auto-wake on Connect).
+    fn can_auto_wake(&self, id: &str) -> bool {
+        let b = self.book.lock().unwrap();
+        let dev = b.device(id);
+        let is_android = dev.map_or(false, |d| d.card.os.eq_ignore_ascii_case("android"));
+        if is_android {
+            return false;
+        }
+        let node = dev.map(|d| d.node.clone()).unwrap_or_default();
+        if !b.macs_for(id, &node).is_empty() {
+            return true;
+        }
+        drop(b);
+        self.near_target_info(id, &node)
+            .map_or(false, |(_, macs)| !macs.is_empty())
+    }
+
+    /// Executes a remote power action (`lock`, `sleep`, `restart`, `shutdown`) on a paired device.
+    async fn power(self: &Arc<Self>, v: &Value) -> Value {
+        let id = v["id"].as_str().unwrap_or_default().trim().to_owned();
+        let action = v["action"].as_str().unwrap_or_default().trim().to_owned();
+        if id.is_empty() || !matches!(action.as_str(), "lock" | "sleep" | "restart" | "shutdown") {
+            return json!({ "error": "Failed" });
+        }
+        match self.ask_device(&id, "power", json!({ "action": action })).await {
+            Ok((_, _, _, reply)) if reply["ok"] == true => json!({ "ok": true }),
+            Ok((_, _, _, reply)) => {
+                let err = match reply["e"].as_str().unwrap_or_default() {
+                    "stranger" => "power-not-paired-tip",
+                    "unsupported" => "power-unsupported-tip",
+                    "not-sharing" => "not-sharing",
+                    _ => "Failed",
+                };
+                json!({ "error": err })
+            }
+            Err(e) => json!({ "error": e }),
+        }
+    }
+
     /// The app on this device wants to talk to another device.
+    /// If a wakeable PC is asleep/offline, automatically sends Wake-on-LAN (local or via same-LAN
+    /// helper) and retries briefly so connecting wakes it from sleep seamlessly.
     async fn enter(self: Arc<Self>, mut tcp: TcpStream) -> Option<()> {
         let v = wire::read_line(&mut tcp).await.ok()?;
         if v["k"] != self.entry.1.as_str() {
             return None;
         }
         let to = v["to"].as_str().unwrap_or_default().to_owned();
-        let (c, s, r, reply) = match self.ask_device(&to, "desk", json!({ "to": to })).await {
+        let mut connected = self.ask_device(&to, "desk", json!({ "to": to })).await;
+        if matches!(&connected, Err(e) if e == "offline") && self.can_auto_wake(&to) {
+            let wake_res = self.wake(&json!({ "id": to })).await;
+            if wake_res["ok"] == true {
+                let deadline = Instant::now() + Duration::from_secs(18);
+                while Instant::now() < deadline {
+                    sleep(Duration::from_millis(1200)).await;
+                    self.looked.lock().unwrap().remove(&canonical(&to));
+                    if let Some(t) = self.touch.lock().unwrap().get_mut(&canonical(&to)) {
+                        t.next = None;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    if let Ok(Ok(a)) = timeout(
+                        remaining.min(Duration::from_secs(5)),
+                        self.ask_device(&to, "desk", json!({ "to": to })),
+                    )
+                    .await
+                    {
+                        connected = Ok(a);
+                        break;
+                    }
+                }
+            }
+        }
+        let (c, s, r, reply) = match connected {
             Ok(a) => a,
             Err(e) => {
                 wire::write_line(&mut tcp, &no(&e)).await.ok();
@@ -2060,6 +2300,8 @@ impl Engine {
                 self.on_network_changed().await;
                 json!({ "ok": true })
             }
+            "heartbeat" => self.heartbeat().await,
+            "power" => self.power(&v).await,
             // Found on the home network. That says where the device is, and nothing else happens.
             "meet" => {
                 let (id, addrs, macs) = (canonical(&text("id")), list("addrs"), list("macs"));
