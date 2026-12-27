@@ -1,0 +1,1 @@
+{"algorithm":"ed25519","key_id":"byteconnect-2026","schema_version":1,"signature":"c2EDWWv1Bk4BPvlAZdZFO4xj97S3n7eUW+3Km25PKQIgFQE3061CQrLq+pAm1Jvcet9b7PCZZLG5YITmdTA/BQ=="}
