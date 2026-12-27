@@ -4,12 +4,17 @@ import 'dart:async';
 import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../consts.dart';
+import '../../models/platform_model.dart';
 import '../../models/rdp_model.dart';
 import '../../utils/multi_window_manager.dart';
 import 'dialog.dart';
 import 'glass.dart';
+import 'peer_card.dart' show PeerUiType, peerCardUiType;
+import 'peers_view.dart' show peerSearchText;
 import 'rdp_page.dart';
 import 'toolbar.dart' show mayUseMicrophone;
 
@@ -58,41 +63,105 @@ class _Empty extends StatelessWidget {
   }
 }
 
+RxString? _sort;
+RxString get rdpSort => _sort ??= () {
+      final saved = bind.getLocalFlutterOption(k: kOptionRdpSorting);
+      return (rdpSorts.contains(saved) ? saved : rdpSorts.first).obs;
+    }();
+
+/// The keys of the computers that are marked. Null while nobody marks any.
+final rdpMarked = Rxn<Set<String>>();
+
+List<RdpDevice> visibleRdp() =>
+    shownRdp(rdpDevices.all, peerSearchText.value, rdpSort.value);
+
+void deleteMarkedRdp() => deleteConfirmDialog(() async {
+      final keys = rdpMarked.value ?? const {};
+      rdpMarked.value = null;
+      await rdpDevices.removeAll(keys);
+    }, translate('Delete'));
+
 class _List extends StatelessWidget {
   final List<RdpDevice> all;
   const _List(this.all);
 
   @override
-  Widget build(BuildContext context) => ListView(
-        padding: EdgeInsets.only(right: isDesktop ? 12 : 0, bottom: 12),
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ElevatedButton.icon(
-                onPressed: () => editRdpDevice(),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: Text(translate('rdp-add'))),
-          ),
-          const SizedBox(height: 12),
-          LayoutBuilder(builder: (context, box) {
-            // As the cards of the other lists: they share the whole row.
-            const space = 12.0, least = 200.0;
-            final columns =
-                max(1, ((box.maxWidth + space) / (least + space)).floor());
-            final width =
-                ((box.maxWidth - space * (columns - 1)) / columns)
-                    .floorToDouble();
-            return Wrap(spacing: space, runSpacing: space, children: [
-              for (final d in all)
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, box) => Obx(() {
+          final type = peerCardUiType.value, marked = rdpMarked.value;
+          final shown = shownRdp(all, peerSearchText.value, rdpSort.value);
+          // As the cards of the other lists: they share the whole row.
+          final space = type == PeerUiType.list ? 8.0 : 12.0;
+          const least = 200.0;
+          final room = box.maxWidth - (isDesktop ? 12 : 0);
+          final columns = type == PeerUiType.list
+              ? 1
+              : max(1, ((room + space) / (least + space)).floor());
+          final width =
+              ((room - space * (columns - 1)) / columns).floorToDouble();
+          final card = type == PeerUiType.grid;
+          return SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Wrap(spacing: space, runSpacing: space, children: [
+              for (final d in shown)
                 SizedBox(
-                    key: ValueKey(d.key),
-                    width: width,
-                    height: 132,
-                    child: RdpCard(d)),
-            ]);
-          }),
-        ],
+                  key: ValueKey(d.key),
+                  width: width,
+                  height: card ? 132 : 56,
+                  child: _Markable(d.key, marked,
+                      child: card
+                          ? RdpCard(d)
+                          : RdpTile(d, mark: type == PeerUiType.list)),
+                ),
+            ]),
+          );
+        }),
       );
+}
+
+/// While computers are marked, a tap marks one and does not open it.
+class _Markable extends StatelessWidget {
+  final String id;
+  final Set<String>? marked;
+  final Widget child;
+  const _Markable(this.id, this.marked, {required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final all = marked;
+    if (all == null) return child;
+    final on = all.contains(id);
+    final g = Glass.of(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => rdpMarked.value =
+          on ? all.difference({id}) : {...all, id},
+      child: Stack(fit: StackFit.expand, children: [
+        AbsorbPointer(child: child),
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                    color: on ? g.accent : Colors.transparent, width: 2)),
+          ),
+        ),
+        Positioned(
+          right: 12,
+          top: 16,
+          child: Container(
+            decoration: BoxDecoration(color: g.solid, shape: BoxShape.circle),
+            child: Icon(
+                on
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 24,
+                color: on ? g.accent : g.textDim),
+          ),
+        ),
+      ]),
+    );
+  }
 }
 
 /// The ones that were opened before, for the list of recent sessions.
@@ -232,7 +301,8 @@ class RdpCard extends StatelessWidget {
 
 class RdpTile extends StatelessWidget {
   final RdpDevice d;
-  const RdpTile(this.d, {super.key});
+  final bool mark;
+  const RdpTile(this.d, {super.key, this.mark = true});
 
   @override
   Widget build(BuildContext context) {
@@ -250,7 +320,7 @@ class RdpTile extends StatelessWidget {
             child: Row(children: [
               Icon(Icons.desktop_windows_rounded, size: 24, color: g.accent),
               const SizedBox(width: 14),
-              Expanded(child: _Texts(d)),
+              Expanded(child: _Texts(d, mark: mark)),
               _Menu(d),
             ]),
           ),

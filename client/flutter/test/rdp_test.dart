@@ -121,6 +121,19 @@ void main() {
         (0x041f, 0x0409));
   });
 
+  test('saved computers are found and sorted', () {
+    final all = [
+      RdpDevice(key: '1', name: 'Work', host: 'pc-9', user: 'zoe'),
+      RdpDevice(key: '2', host: 'archive', user: 'Bob'),
+      RdpDevice(key: '3', name: 'home', host: 'pc-10', user: 'ann'),
+    ];
+    String keys(String search, String sort) =>
+        shownRdp(all, search, sort).map((d) => d.key).join();
+    expect([for (final s in rdpSorts) keys('', s)], ['123', '231', '231', '321']);
+    expect((keys('PC-', 'Default'), keys(' bob ', 'Name'), keys('x', 'Name')),
+        ('13', '2', ''));
+  });
+
   test('the size fits the screen and stays quick', () {
     final tablet = rdpScreen(const Size(1400, 876), 2);
     expect((tablet.width, tablet.height), (2560, 1602));

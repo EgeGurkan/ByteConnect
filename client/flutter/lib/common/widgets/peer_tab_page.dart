@@ -20,6 +20,7 @@ import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/lan_model.dart';
 import 'package:flutter_hbb/models/link_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/rdp_model.dart';
 
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -118,6 +119,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     if (tabIndex < entries.length) {
       if (tabIndex != gFFI.peerTabModel.currentTab) {
         gFFI.peerTabModel.setCurrentTabCachedPeers([]);
+        rdpMarked.value = null;
       }
       gFFI.peerTabModel.setCurrentTab(tabIndex);
       entries[tabIndex].load?.call(hint: false);
@@ -128,6 +130,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   Widget build(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     Widget selectionWrap(Widget widget) {
+      if (_isRdp(model) && rdpMarked.value != null) return _createRdpBar();
       return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
     }
 
@@ -290,15 +293,93 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   bool _isFav(PeerTabModel model) => model.currentTab == PeerTabIndex.fav.index;
 
+  bool _isRdp(PeerTabModel model) => model.currentTab == PeerTabIndex.rdp.index;
+
   bool _canAdd(PeerTabModel model) =>
-      _isFav(model) || model.currentTab == PeerTabIndex.group.index;
+      _isFav(model) ||
+      _isRdp(model) ||
+      model.currentTab == PeerTabIndex.group.index;
+
+  String _addLabel(PeerTabModel model) => translate(_isFav(model)
+      ? 'Add to Favorites'
+      : _isRdp(model)
+          ? 'rdp-add'
+          : 'Add device');
+
+  VoidCallback _add(PeerTabModel model) => _isFav(model)
+      ? showAddFavorites
+      : _isRdp(model)
+          ? editRdpDevice
+          : showAddDevice;
+
+  /// Marked RDP computers can only be deleted.
+  Widget _createRdpBar() => ListenableBuilder(
+        listenable: rdpDevices,
+        builder: (context, _) => Obx(() {
+          final marked = rdpMarked.value ?? const <String>{};
+          final all = {for (final d in visibleRdp()) d.key};
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              if (marked.isEmpty)
+                const SizedBox.shrink()
+              else
+                _hoverAction(
+                    context: context,
+                    toolTip: translate('Delete'),
+                    onTap: deleteMarkedRdp,
+                    child: const Icon(Icons.delete, color: Colors.red)),
+              Row(children: [
+                selectionCount(marked.length),
+                if (!marked.containsAll(all))
+                  _hoverAction(
+                          context: context,
+                          toolTip: translate('Select All'),
+                          onTap: () => rdpMarked.value = {...marked, ...all},
+                          child: const Icon(Icons.select_all))
+                      .marginOnly(left: 6),
+                _hoverAction(
+                        context: context,
+                        toolTip: translate('Close'),
+                        onTap: () => rdpMarked.value = null,
+                        child: const Icon(Icons.clear))
+                    .marginOnly(left: 6),
+              ]),
+            ],
+          );
+        }),
+      );
+
+  Widget _createRdpSelect() => ListenableBuilder(
+        listenable: rdpDevices,
+        builder: (context, _) {
+          final any = rdpDevices.all.isNotEmpty;
+          return Opacity(
+            opacity: any ? 1.0 : 0.35,
+            child: _hoverAction(
+              toolTip: translate('Select'),
+              context: context,
+              onTap: () {
+                if (any) rdpMarked.value = {};
+              },
+              child: SvgPicture.asset(
+                "assets/checkbox-outline.svg",
+                width: 18,
+                height: 18,
+                colorFilter:
+                    svgColor(Theme.of(context).textTheme.titleLarge?.color),
+              ),
+            ),
+          );
+        },
+      );
 
   bool _canSelect(PeerTabModel model) => true;
 
   Widget _createAddDevice(PeerTabModel model) => _hoverAction(
         context: context,
-        toolTip: translate(_isFav(model) ? 'Add to Favorites' : 'Add device'),
-        onTap: _isFav(model) ? showAddFavorites : showAddDevice,
+        toolTip: _addLabel(model),
+        onTap: _add(model),
         padding: const EdgeInsets.all(6),
         child: Icon(Icons.add_rounded,
             size: 20, color: Theme.of(context).textTheme.titleLarge?.color),
@@ -675,7 +756,15 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   List<Widget> _landscapeRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
-    if (model.currentTab == PeerTabIndex.rdp.index) return const [];
+    if (_isRdp(model)) {
+      return [
+        const PeerSearchBar(hint: 'Search').marginOnly(right: 2),
+        _createAddDevice(model),
+        _createRdpSelect(),
+        if (stateGlobal.isPortrait.isFalse) _createPeerViewTypeSwitch(context),
+        const PeerSortDropdown(isRdp: true),
+      ];
+    }
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
@@ -712,7 +801,6 @@ class _PeerTabPageState extends State<PeerTabPage>
   /// while tablets (>= 600dp) and PC keep all toolbar icons visible inline.
   List<Widget> _phoneRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
-    if (model.currentTab == PeerTabIndex.rdp.index) return const [];
     final isBridge = model.currentTab == PeerTabIndex.bridge.index;
     final showSearch =
         !isBridge && (_phoneSearchOpen.value || peerSearchText.value.isNotEmpty);
@@ -720,6 +808,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       if (showSearch)
         PeerSearchBar(
           initiallyOpen: true,
+          hint: _isRdp(model) ? 'Search' : 'Search ID',
           onClose: () => _phoneSearchOpen.value = false,
         ).marginOnly(right: 2),
       _phoneActionsDropdown(context, model),
@@ -840,20 +929,29 @@ class _PeerTabPageState extends State<PeerTabPage>
       if (_canAdd(model)) {
         items.add(actionItem(
           Icons.add_rounded,
-          translate(_isFav(model) ? 'Add to Favorites' : 'Add device'),
-          _isFav(model) ? showAddFavorites : showAddDevice,
+          _addLabel(model),
+          _add(model),
         ));
       }
-      items.add(actionItem(
-        Icons.refresh_rounded,
-        translate('Refresh'),
-        () {
-          if (model.currentTab < entries.length) {
-            entries[model.currentTab].load?.call();
-          }
-        },
-      ));
-      if (_canSelect(model)) {
+      if (!_isRdp(model)) {
+        items.add(actionItem(
+          Icons.refresh_rounded,
+          translate('Refresh'),
+          () {
+            if (model.currentTab < entries.length) {
+              entries[model.currentTab].load?.call();
+            }
+          },
+        ));
+      }
+      if (_isRdp(model)) {
+        items.add(actionItem(
+          Icons.check_box_outlined,
+          translate('Select'),
+          () => rdpMarked.value = {},
+          enabled: rdpDevices.all.isNotEmpty,
+        ));
+      } else if (_canSelect(model)) {
         final hasPeers = model.currentTabCachedPeers.isNotEmpty;
         items.add(actionItem(
           Icons.check_box_outlined,
@@ -889,11 +987,8 @@ class _PeerTabPageState extends State<PeerTabPage>
 
       items.add(const PopupMenuDivider(height: 10));
       items.add(_menuTitle(context, 'Sort by'));
-      final values =
-          isRecent ? PeerSortType.recentValues : PeerSortType.values;
-      final active = isRecent ? recentPeerSort : peerSort;
-      final optionKey =
-          isRecent ? kOptionRecentPeerSorting : kOptionPeerSorting;
+      final (values, active, optionKey) =
+          _sorting(isRecent: isRecent, isRdp: _isRdp(model));
       for (final e in values) {
         items.add(_menuChoice(context, e, active.value == e, onTap: () async {
           active.value = e;
@@ -942,7 +1037,12 @@ class _PeerTabPageState extends State<PeerTabPage>
 class PeerSearchBar extends StatefulWidget {
   final bool initiallyOpen;
   final VoidCallback? onClose;
-  const PeerSearchBar({Key? key, this.initiallyOpen = false, this.onClose})
+  final String hint;
+  const PeerSearchBar(
+      {Key? key,
+      this.initiallyOpen = false,
+      this.onClose,
+      this.hint = 'Search ID'})
       : super(key: key);
 
   @override
@@ -1031,7 +1131,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                           contentPadding:
                               const EdgeInsets.symmetric(vertical: 6),
                           hintText:
-                              focused.value ? null : translate("Search ID"),
+                              focused.value ? null : translate(widget.hint),
                           hintStyle: TextStyle(
                               fontSize: 14, color: Theme.of(context).hintColor),
                           filled: false,
@@ -1163,9 +1263,24 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
   }
 }
 
+/// What can be chosen, what is chosen, and where that is saved.
+(List<String>, RxString, String) _sorting(
+        {required bool isRecent, required bool isRdp}) =>
+    isRdp
+        ? (rdpSorts, rdpSort, kOptionRdpSorting)
+        : isRecent
+            ? (
+                PeerSortType.recentValues,
+                recentPeerSort,
+                kOptionRecentPeerSorting
+              )
+            : (PeerSortType.values, peerSort, kOptionPeerSorting);
+
 class PeerSortDropdown extends StatefulWidget {
   final bool isRecent;
-  const PeerSortDropdown({super.key, this.isRecent = false});
+  final bool isRdp;
+  const PeerSortDropdown(
+      {super.key, this.isRecent = false, this.isRdp = false});
 
   @override
   State<PeerSortDropdown> createState() => _PeerSortDropdownState();
@@ -1188,11 +1303,8 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
 
   @override
   Widget build(BuildContext context) {
-    final values =
-        widget.isRecent ? PeerSortType.recentValues : PeerSortType.values;
-    final active = widget.isRecent ? recentPeerSort : peerSort;
-    final optionKey =
-        widget.isRecent ? kOptionRecentPeerSorting : kOptionPeerSorting;
+    final (values, active, optionKey) =
+        _sorting(isRecent: widget.isRecent, isRdp: widget.isRdp);
     return Obx(() {
       final List<PopupMenuEntry> items = [
         _menuTitle(context, 'Sort by'),

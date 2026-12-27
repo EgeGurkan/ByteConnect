@@ -177,6 +177,7 @@ const String kOptionAccessibleDevicesPanelWidth =
 const String kOptionRemoteMenubarState = "remoteMenubarState";
 const String kOptionPeerSorting = "peer-sorting";
 const String kOptionRecentPeerSorting = "recent-peer-sorting";
+const String kOptionRdpSorting = "rdp-sorting";
 const String kOptionPeerTabIndex = "peer-tab-index";
 const String kOptionPeerTabOrder = "tab-order";
 const String kOptionPeerTabVisible = "peer-tab-visible";

@@ -129,7 +129,7 @@ Members can reach the network shares and open ports of your device as in a home 
 
 The *Remote Desktop (RDP)* tab connects to a Windows computer that does not have Byte Connect, such as the one at work. It needs Windows Pro, Enterprise or Server there, with Remote Desktop turned on.
 
-- Enter the address and your Windows account once. A saved computer opens with one tap and does not ask again.
+- Enter the address and your Windows account once. A saved computer opens with one tap and does not ask again. **+** at the top adds more of them; beside it they can be searched, sorted, shown in another way, or marked and deleted together.
 - If the computer is behind a VPN, turn that VPN on first. Android runs one VPN at a time, so leave the LAN rooms of Byte Connect meanwhile.
 - **Copied text and files** can be turned on or off for every computer. They work only if the remote computer allows it too; many companies turn it off.
 - On Windows, Alt+Tab, Alt+F4, the Windows key and Alt+Esc go to the remote computer while its window has the keyboard, and files can be dropped into the window. On a tablet they go there as in [any session](#during-a-session).

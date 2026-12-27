@@ -235,8 +235,10 @@ class RdpDevices with ChangeNotifier {
     await _write(list);
   }
 
-  Future<void> remove(String key) =>
-      _write(all.where((d) => d.key != key).toList());
+  Future<void> remove(String key) => removeAll({key});
+
+  Future<void> removeAll(Set<String> keys) =>
+      _write(all.where((d) => !keys.contains(d.key)).toList());
 
   /// Nothing happens for a computer that the user did not save.
   Future<void> change(String key, void Function(RdpDevice) what) async {
@@ -255,6 +257,27 @@ class RdpDevices with ChangeNotifier {
 }
 
 final rdpDevices = RdpDevices();
+
+/// How the saved computers can be sorted. The first one is the order in which they were added.
+const rdpSorts = ['Default', 'Name', 'rdp-address', 'Username'];
+
+/// The ones that the user looks for, in the chosen order.
+List<RdpDevice> shownRdp(List<RdpDevice> all, String search, String sort) {
+  final s = search.trim().toLowerCase();
+  final list = all
+      .where((d) => '${d.name}\n${d.host}\n${d.user}'.toLowerCase().contains(s))
+      .toList();
+  final String Function(RdpDevice)? by = switch (sort) {
+    'Name' => (d) => d.title,
+    'rdp-address' => (d) => d.host,
+    'Username' => (d) => d.user,
+    _ => null,
+  };
+  if (by != null) {
+    list.sort((a, b) => by(a).toLowerCase().compareTo(by(b).toLowerCase()));
+  }
+  return list;
+}
 
 /// How the remote computer wants the pointer to look.
 class RdpPointer {
