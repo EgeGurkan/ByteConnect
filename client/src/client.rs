@@ -2294,6 +2294,30 @@ impl ClientClipboardHandler {
     }
 }
 
+/// Somebody used the sound switch for this device.
+const SOUND_CHOSEN: &str = "speaker-chosen";
+/// The other device stays silent while its sound plays here.
+const QUIET_SPEAKER: &str = "quiet-speaker";
+
+/// Whose microphone is on during a session. Nothing of it is saved.
+pub const MIC_OFF: u8 = 0;
+pub const MIC_HERE: u8 = 1;
+pub const MIC_THERE: u8 = 2;
+pub const MIC_BOTH: u8 = 3;
+
+/// Where the sound of the other device plays: whether it does not come here, and whether it is silent there.
+fn speaker_choice(name: &str, muted: bool) -> Option<(bool, bool)> {
+    match name {
+        "speaker-both" => Some((false, false)),
+        "speaker-off" => Some((true, true)),
+        "speaker-here" => Some((false, true)),
+        "speaker-there" => Some((true, false)),
+        // One key for both ways.
+        "disable-audio" => Some((!muted, false)),
+        _ => None,
+    }
+}
+
 /// Audio handler for the [`Client`].
 #[derive(Default)]
 pub struct AudioHandler {
@@ -2994,6 +3018,7 @@ pub struct LoginConfigHandler {
     pub remember: bool,
     login_method: login_method::LoginMethod,
     config: PeerConfig,
+    pub microphone: u8,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
     /// lock. `port_forward_mux` says whether a mapping probes for the tunnel;
@@ -3117,12 +3142,17 @@ impl LoginConfigHandler {
         }
         let mut config = self.load_config();
         self.remember = !config.password.is_empty();
-        // Every session starts as the settings say. The switch in a session counts for that one.
+        // Until somebody used the switch for this device, it is as the settings say.
         let sound = Default::default();
-        if config.disable_audio != sound {
+        let mut changed = false;
+        if !config.options.contains_key(SOUND_CHOSEN) {
+            changed = config.options.remove(QUIET_SPEAKER).is_some() || config.disable_audio != sound;
             config.disable_audio = sound;
+        }
+        if changed {
             config.store(&self.id);
         }
+        self.microphone = MIC_OFF;
         self.config = config;
 
         let conn_token = conn_token
@@ -3394,14 +3424,17 @@ impl LoginConfigHandler {
                 BoolOption::No
             })
             .into();
-        } else if name == "disable-audio" {
-            config.disable_audio.v = !config.disable_audio.v;
-            option.disable_audio = (if config.disable_audio.v {
-                BoolOption::Yes
+        } else if let Some((muted, quiet)) = speaker_choice(&name, config.disable_audio.v) {
+            let answer = |on| if on { BoolOption::Yes } else { BoolOption::No }.into();
+            config.disable_audio.v = muted;
+            config.options.insert(SOUND_CHOSEN.to_owned(), "Y".to_owned());
+            if quiet {
+                config.options.insert(QUIET_SPEAKER.to_owned(), "Y".to_owned());
             } else {
-                BoolOption::No
-            })
-            .into();
+                config.options.remove(QUIET_SPEAKER);
+            }
+            option.disable_audio = answer(muted);
+            option.quiet_speaker = answer(quiet);
         } else if name == "pause-wallpaper-now" || name == "resume-wallpaper-now" {
             // For this session only, because the connection is slow. Nothing is saved.
             option.pause_wallpaper = (if name == "pause-wallpaper-now" {
@@ -3611,6 +3644,9 @@ impl LoginConfigHandler {
         if self.conn_type == ConnType::DEFAULT_CONN && self.get_toggle_option("pause-wallpaper") {
             msg.pause_wallpaper = BoolOption::Yes.into();
         }
+        if self.conn_type == ConnType::DEFAULT_CONN && self.get_toggle_option(QUIET_SPEAKER) {
+            msg.quiet_speaker = BoolOption::Yes.into();
+        }
         if !view_only && self.get_toggle_option(keys::OPTION_ENABLE_FILE_COPY_PASTE) {
             msg.enable_file_transfer = BoolOption::Yes.into();
         }
@@ -3663,7 +3699,11 @@ impl LoginConfigHandler {
     // `get_toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
-        if name == "show-remote-cursor" {
+        if name == "mic-here" {
+            self.microphone == MIC_HERE
+        } else if name == "mic-there" {
+            self.microphone == MIC_THERE
+        } else if name == "show-remote-cursor" {
             self.config.show_remote_cursor.v
         } else if name == "lock-after-session-end" {
             self.config.lock_after_session_end.v
@@ -5239,7 +5279,7 @@ pub enum Data {
     RecordScreen(bool),
     ElevateDirect,
     ElevateWithLogon(String, String),
-    NewVoiceCall,
+    NewVoiceCall(u8),
     CloseVoiceCall,
     ContinueInsecureConnection,
     ResetDecoder(Option<usize>),
@@ -6152,6 +6192,23 @@ mod kx_tests {
         let (seen, decrypted) = handshake(KX_VERSION_LATEST, Some(0)).await;
         assert_eq!(seen.picked, 1);
         assert!(!seen.decrypted && !decrypted);
+    }
+}
+
+#[cfg(test)]
+mod speaker_tests {
+    use super::speaker_choice;
+
+    #[test]
+    fn one_choice_says_where_the_sound_plays() {
+        assert_eq!(speaker_choice("speaker-both", true), Some((false, false)));
+        assert_eq!(speaker_choice("speaker-off", false), Some((true, true)));
+        assert_eq!(speaker_choice("speaker-here", true), Some((false, true)));
+        assert_eq!(speaker_choice("speaker-there", false), Some((true, false)));
+        // The shortcut turns it off here and on again.
+        assert_eq!(speaker_choice("disable-audio", false), Some((true, false)));
+        assert_eq!(speaker_choice("disable-audio", true), Some((false, false)));
+        assert_eq!(speaker_choice("quiet-speaker", true), None);
     }
 }
 

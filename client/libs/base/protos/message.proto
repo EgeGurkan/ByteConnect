@@ -708,6 +708,8 @@ message OptionMessage {
   BoolOption show_my_cursor = 19;
   // Byte Connect: a plain desktop while the session lasts.
   BoolOption pause_wallpaper = 120;
+  // Byte Connect: the sound comes out on the other side only.
+  BoolOption quiet_speaker = 121;
 }
 
 message TestDelay {
@@ -889,6 +891,10 @@ message VoiceCallRequest {
   int64 req_timestamp = 1;
   // Indicates whether the request is a connect action or a disconnect action.
   bool is_connect = 2;
+  // Only the microphone of the side that asks.
+  bool only_mine = 3;
+  // Only the microphone of the side that is asked.
+  bool only_yours = 4;
 }
 
 message VoiceCallResponse {

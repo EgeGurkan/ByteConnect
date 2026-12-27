@@ -16,30 +16,13 @@ List<int> fpsChoices(int remote) => [
         if (f <= 30 || f <= (remote > 0 ? remote + 2 : 120)) f
     ];
 
-/// As fast as the other screen, but not more than this one can show.
-int automaticFps(int remote, int here) {
-  if (remote <= 0) return 30;
-  final most = here >= 30 ? min(remote, here) : remote;
-  return most.clamp(30, 240);
-}
+/// Smooth enough for everything but games, and light for both devices and the line. More is a choice.
+const kAutomaticFps = 30;
 
 /// The number to ask for. A choice that this screen does not have counts as automatic.
-int wantedFps(String? option, int remote, int here) {
+int wantedFps(String? option, int remote) {
   final f = int.tryParse(option ?? '') ?? 0;
-  return fpsChoices(remote).contains(f) ? f : automaticFps(remote, here);
-}
-
-/// How a size is called in shops.
-String sizeName(int width, int height) {
-  final size = '${width}x$height';
-  final name = const {
-    '1280x720': '720p',
-    '1920x1080': '1080p',
-    '2560x1440': '2K',
-    '3840x2160': '4K',
-    '7680x4320': '8K',
-  }[size];
-  return name == null ? size : '$name ($size)';
+  return fpsChoices(remote).contains(f) ? f : kAutomaticFps;
 }
 
 /// Notices a connection that cannot carry the picture: the answers wait behind it, again and again.

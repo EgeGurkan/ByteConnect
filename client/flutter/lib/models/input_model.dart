@@ -866,6 +866,15 @@ class InputModel {
     if (isAndroid && e.logicalKey == LogicalKeyboardKey.goBack) {
       return KeyEventResult.ignored;
     }
+    // So do the sound keys: how loud it is over there is chosen over there.
+    if (isAndroid &&
+        const [
+          LogicalKeyboardKey.audioVolumeUp,
+          LogicalKeyboardKey.audioVolumeDown,
+          LogicalKeyboardKey.audioVolumeMute
+        ].contains(e.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
     if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
     if (isViewOnly) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;

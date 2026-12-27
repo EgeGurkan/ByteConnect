@@ -96,11 +96,17 @@ void main() {
         user: r'FIRMA\ali',
         secret: 'x',
         files: false,
-        trusted: 'ab',
+        speaker: 'there',
+        microphone: 'here',
         layout: 0x1041f);
     final again = readRdpDevices(jsonEncode([d])).single;
     expect(again.toJson(), d.toJson());
     expect((again.title, again.files, again.text), ('pc-042', false, true));
+    // Not one of the places.
+    final other = readRdpDevices(
+            '[{"key":"a","host":"b","speaker":"headset|x","microphone":1}]')
+        .single;
+    expect((other.speaker, other.microphone), ('here', 'off'));
     for (final bad in [
       '',
       'x',
@@ -121,6 +127,16 @@ void main() {
     expect(tablet.scale, 175);
     final pc = rdpScreen(const Size(1280, 720), 1);
     expect((pc.width, pc.height, pc.scale), (1280, 720, 100));
+    // A bigger choice gives more room, and the size of the text can be chosen, too.
+    double room(int h) {
+      final r = rdpScreen(const Size(1400, 876), 2, h);
+      return r.width * 100 / r.scale;
+    }
+
+    expect([for (final h in RdpDevice.screens.skip(1)) room(h)],
+        [1920, 1920, 2048, 2048, 2560]);
+    final laptop = rdpScreen(const Size(1400, 876), 2, 1200, 150);
+    expect((laptop.width, laptop.height, laptop.scale), (1920, 1200, 150));
   });
 
   test('a place in the window is a place in the picture', () {

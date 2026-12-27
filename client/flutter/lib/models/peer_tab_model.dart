@@ -61,8 +61,8 @@ class PeerTabModel with ChangeNotifier {
         return list;
       }();
 
-  /// The devices of the user stand before those that only happen to be near.
-  static const defaultOrder = [0, 1, 4, 2, 3, 5, 6];
+  /// Recent, favorites, nearby, my devices, RDP, LAN bridge. The address book does not show.
+  static const defaultOrder = [0, 1, 2, 4, 6, 5, 3];
   final List<int> orders = defaultOrder.toList(growable: false);
   List<int> get visibleEnabledOrderedIndexs =>
       orders.where((e) => isVisibleEnabled[e]).toList();
@@ -79,10 +79,13 @@ class PeerTabModel with ChangeNotifier {
 
   static const _oldTabOrder = 'peer-tab-order';
 
-  /// An order from the time when the nearby devices came first, and that nobody changed since. The
-  /// address book does not show, so its place says nothing.
-  static bool isFormerDefault(List<dynamic> order) =>
-      order.where((i) => i != PeerTabIndex.ab.index).join() == '01245';
+  /// An order that was the usual one before, and that nobody changed since. The address book does not
+  /// show, so its place says nothing.
+  static bool isFormerDefault(List<dynamic> order) => const {
+        '01245',
+        '01425',
+        '014256'
+      }.contains(order.where((i) => i != PeerTabIndex.ab.index).join());
 
   PeerTabModel(this.parent) {
     // visible
@@ -112,7 +115,7 @@ class PeerTabModel with ChangeNotifier {
       if (old) option = bind.getLocalFlutterOption(k: _oldTabOrder);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        final former = old && isFormerDefault(decodeList);
+        final former = isFormerDefault(decodeList);
         while (decodeList.length >= 5 && decodeList.length < maxTabCount) {
           decodeList.add(decodeList.length);
         }

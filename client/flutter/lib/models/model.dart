@@ -3975,12 +3975,6 @@ class QualityMonitorModel with ChangeNotifier {
     return pi.tryGetDisplayIfNotAllDisplay()?.refreshRate ?? 0;
   }
 
-  int get _fpsHere =>
-      ui.PlatformDispatcher.instance.views.firstOrNull?.display.refreshRate
-          .round() ??
-      0;
-  int get automatic => automaticFps(remoteFps, _fpsHere);
-
   /// A new connection. The other side knows nothing of the one before.
   void onSession() {
     _slow.reset();
@@ -3995,7 +3989,7 @@ class QualityMonitorModel with ChangeNotifier {
     try {
       final option =
           await bind.sessionGetOption(sessionId: ffi.sessionId, arg: kOptionFps);
-      final fps = wantedFps(option, remoteFps, _fpsHere);
+      final fps = wantedFps(option, remoteFps);
       if (fps == _askedFps) return;
       _askedFps = fps;
       await bind.sessionSetCustomFps(sessionId: ffi.sessionId, fps: fps);

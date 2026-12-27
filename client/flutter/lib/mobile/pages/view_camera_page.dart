@@ -194,10 +194,8 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
 
     return WillPopScope(
-      onWillPop: () async {
-        clientClose(sessionId, gFFI);
-        return false;
-      },
+      // A swipe from the edge does not end it, the menu does.
+      onWillPop: () async => false,
       child: Scaffold(
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
           floatingActionButtonLocation: keyboardIsVisible

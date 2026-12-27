@@ -268,7 +268,12 @@ void setPrivacyModeDialog(
                     visualDensity: VisualDensity.compact,
                     title: value.child,
                     value: value.value,
-                    onChanged: value.onChanged,
+                    onChanged: value.onChanged == null
+                        ? null
+                        : (v) {
+                            close();
+                            value.onChanged?.call(v);
+                          },
                   ))
               .toList()),
     );

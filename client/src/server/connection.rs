@@ -14,6 +14,8 @@ use crate::clipboard_file::*;
 use crate::keyboard::client::map_key_to_control_key;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use super::wallpaper;
+#[cfg(target_os = "windows")]
+use super::speaker;
 #[cfg(windows)]
 use crate::portable_service::client as portable_client;
 use crate::{
@@ -438,6 +440,12 @@ pub struct Connection<'a> {
     // by peer
     disable_audio: bool,
     // by peer
+    quiet_speaker: bool,
+    /// The voice of the other side plays here, and nothing goes back.
+    peer_speaks: bool,
+    /// A call that only wants to hear what is said here.
+    only_we_speak: bool,
+    // by peer
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     enable_file_transfer: bool,
     // by peer
@@ -689,6 +697,9 @@ impl Connection<'_> {
             caller,
             proven: None,
             disable_audio: false,
+            quiet_speaker: false,
+            peer_speaks: false,
+            only_we_speak: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
             disable_clipboard: false,
@@ -1071,7 +1082,7 @@ impl Connection<'_> {
                             log::debug!("Close the voice call from the ipc.");
                             conn.close_voice_call().await;
                             // Notify the peer that we closed the voice call.
-                            let msg = new_voice_call_request(false);
+                            let msg = new_voice_call_request(false, crate::client::MIC_OFF);
                             conn.send(msg).await;
                         }
                         ipc::Data::ReadJobInitResult { id, file_num, include_hidden, conn_id, result } => {
@@ -2540,7 +2551,11 @@ impl Connection<'_> {
 
     fn audio_enabled(&self) -> bool {
         // A device that controls itself would play its own sound and record it again, forever.
-        self.audio && (!self.disable_audio || self.voice_calling) && self.lr.my_id != Config::get_id()
+        // The voice that plays here would be recorded with the sound and go back, too.
+        self.audio
+            && !self.peer_speaks
+            && (!self.disable_audio || self.voice_calling)
+            && self.lr.my_id != Config::get_id()
     }
 
     /// Sound for this connection, or none. A camera has it during a call only.
@@ -2549,6 +2564,21 @@ impl Connection<'_> {
         if let Some(s) = self.server.upgrade() {
             s.write().unwrap().subscribe(super::audio_service::NAME, self.inner.clone(), on);
         }
+        self.quiet_speaker_now();
+    }
+
+    /// Not without the permission for sound, and not while somebody talks through this speaker.
+    fn quiet_speaker_now(&self) {
+        #[cfg(target_os = "windows")]
+        super::speaker::quiet(
+            self.inner.id(),
+            self.quiet_speaker
+                && self.audio
+                && self.is_remote()
+                && self.lr.my_id != Config::get_id()
+                && !self.peer_speaks
+                && (!self.voice_calling || self.only_we_speak),
+        );
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -4322,7 +4352,7 @@ impl Connection<'_> {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if self.voice_calling {
+                        if self.voice_calling || self.peer_speaks {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
                             self.audio_sender = Some(start_audio_thread());
@@ -4423,7 +4453,7 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if self.voice_calling {
+                    if self.voice_calling || self.peer_speaks {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
@@ -4437,7 +4467,10 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
-                    if request.is_connect {
+                    if request.is_connect && request.only_mine {
+                        self.let_peer_speak(request.req_timestamp).await;
+                    } else if request.is_connect {
+                        self.only_we_speak = request.only_yours;
                         self.voice_call_request_timestamp = Some(
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
@@ -5286,7 +5319,21 @@ impl Connection<'_> {
         }
     }
 
+    /// Nothing is recorded here for this one, so nobody has to agree: it is sound that plays, as any other
+    /// that somebody with control of this device can play.
+    async fn let_peer_speak(&mut self, asked_at: i64) {
+        self.peer_speaks = self.audio && self.is_remote();
+        self.send(new_voice_call_response(asked_at, self.peer_speaks)).await;
+        self.sub_audio();
+    }
+
     pub async fn close_voice_call(&mut self) {
+        if std::mem::take(&mut self.peer_speaks) {
+            self.audio_sender = None;
+            self.sub_audio();
+            return;
+        }
+        self.only_we_speak = false;
         crate::audio_service::set_voice_call_input_device(None, true);
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
@@ -5368,6 +5415,12 @@ impl Connection<'_> {
             if q != BoolOption::NotSet {
                 self.disable_audio = q == BoolOption::Yes;
                 self.sub_audio();
+            }
+        }
+        if let Ok(q) = o.quiet_speaker.enum_value() {
+            if q != BoolOption::NotSet {
+                self.quiet_speaker = q == BoolOption::Yes;
+                self.quiet_speaker_now();
             }
         }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -6454,6 +6507,7 @@ impl Connection<'_> {
             && Self::is_bool_option_not_set(option.terminal_persistent)
             && Self::is_bool_option_not_set(option.show_my_cursor)
             && Self::is_bool_option_not_set(option.pause_wallpaper)
+            && Self::is_bool_option_not_set(option.quiet_speaker)
     }
 
     fn is_connection_housekeeping_message(msg: &Message) -> bool {
@@ -6596,7 +6650,8 @@ impl Connection<'_> {
             && Self::is_bool_option_not_set(option.disable_camera)
             && Self::is_bool_option_not_set(option.terminal_persistent)
             && Self::is_bool_option_not_set(option.show_my_cursor)
-            && Self::is_bool_option_not_set(option.pause_wallpaper))
+            && Self::is_bool_option_not_set(option.pause_wallpaper)
+            && Self::is_bool_option_not_set(option.quiet_speaker))
     }
 
     fn option_has_non_terminal_login_field(option: &OptionMessage) -> bool {
@@ -6617,6 +6672,7 @@ impl Connection<'_> {
             || !Self::is_bool_option_not_set(option.disable_camera)
             || !Self::is_bool_option_not_set(option.show_my_cursor)
             || !Self::is_bool_option_not_set(option.pause_wallpaper)
+            || !Self::is_bool_option_not_set(option.quiet_speaker)
     }
 
     fn option_has_any_field(option: &OptionMessage) -> bool {
@@ -7232,6 +7288,8 @@ extern "C" fn connection_shutdown_hook() {
     // Please make sure there is no print in the call stack
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     wallpaper::give_back();
+    #[cfg(target_os = "windows")]
+    speaker::give_back();
 }
 
 #[cfg(target_os = "macos")]
@@ -7532,6 +7590,8 @@ mod raii {
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             wallpaper::want(self.0, false);
+            #[cfg(target_os = "windows")]
+            speaker::quiet(self.0, false);
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()

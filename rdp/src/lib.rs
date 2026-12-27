@@ -15,6 +15,8 @@ use std::{
 mod clip;
 #[cfg(windows)]
 mod grab;
+#[cfg(target_os = "android")]
+mod h264;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -181,6 +183,20 @@ pub unsafe extern "C" fn byterdp_picture(id: i32, to: *mut u8, room: usize) -> u
     unsafe { std::ptr::copy_nonoverlapping(p.pixels.as_ptr(), to, n) };
     p.new = false;
     n
+}
+
+/// The sound library asks Android for the devices, and needs to know the app for that.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_carriez_flutter_1hbb_RdpSound_init(env: jni::JNIEnv, _: jni::objects::JClass, app: jni::objects::JObject) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let (Ok(vm), Ok(app)) = (env.get_java_vm(), env.new_global_ref(app)) {
+            // It has to stay valid as long as the app runs.
+            let app = std::mem::ManuallyDrop::new(app);
+            unsafe { ndk_context::initialize_android_context(vm.get_java_vm_pointer() as _, app.as_raw() as _) };
+        }
+    });
 }
 
 /// The sound library looks for this function in the C library of Windows. Here that one is built in.

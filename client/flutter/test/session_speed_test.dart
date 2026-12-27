@@ -15,29 +15,16 @@ void main() {
     expect(fpsChoices(24), [15, 30]);
   });
 
-  test('automatic is the speed of the other screen, and 30 without an answer', () {
-    expect(automaticFps(60, 120), 60);
-    expect(automaticFps(144, 60), 60);
-    expect(automaticFps(144, 0), 144);
-    expect(automaticFps(0, 120), 30);
-    expect(automaticFps(24, 60), 30);
-    expect(automaticFps(360, 0), 240);
-  });
-
   test('a choice counts as long as the screen has it', () {
-    expect(wantedFps('15', 60, 60), 15);
-    expect(wantedFps('240', 60, 60), 60);
-    expect(wantedFps('', 60, 60), 60);
-    expect(wantedFps(null, 0, 60), 30);
-    expect(wantedFps('120', 0, 60), 120);
+    expect(wantedFps('15', 60), 15);
+    expect(wantedFps('60', 60), 60);
+    expect(wantedFps('120', 0), 120);
+    // Automatic is 30, however fast the screens are.
+    expect(wantedFps('240', 60), 30);
+    expect(wantedFps('', 240), 30);
+    expect(wantedFps(null, 0), 30);
   });
 
-  test('sizes have their names', () {
-    expect(sizeName(1920, 1080), '1080p (1920x1080)');
-    expect(sizeName(2560, 1440), '2K (2560x1440)');
-    expect(sizeName(3840, 2160), '4K (3840x2160)');
-    expect(sizeName(1366, 768), '1366x768');
-  });
 
   test('a slow connection is noticed, a far or a shaky one is not', () {
     int? after(Iterable<int> delays) {
@@ -76,9 +63,9 @@ void main() {
     const window = Size(1400, 876);
     expect(rdpScreen(window, 2, 0).width, 2560);
     final hd = rdpScreen(window, 2, 1080);
-    expect((hd.width, hd.height, hd.scale), (1920, 1080, 125));
+    expect((hd.width, hd.height, hd.scale), (1920, 1080, 100));
     final uhd = rdpScreen(window, 2, 2160);
-    expect((uhd.width, uhd.height, uhd.scale), (3840, 2160, 250));
+    expect((uhd.width, uhd.height, uhd.scale), (3840, 2160, 150));
     final d = RdpDevice.fromJson(
         {'key': 'a', 'host': 'b', 'screen': 1440, 'plain': true, 'used': 5})!;
     expect((d.screen, d.plain, d.used), (1440, true, 5));

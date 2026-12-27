@@ -111,16 +111,19 @@ class RdpDevice {
   String secret;
   bool text;
   bool files;
-  bool sound;
 
-  /// The certificate that the user said yes to.
-  String trusted;
+  /// Where the sound plays, and whose microphone is on: one of [places].
+  String speaker;
+  String microphone;
 
   /// As Windows numbers it. 0 is the one of this device.
   int layout;
 
   /// The height to ask for: 1080, 1440 or 2160. 0 is the one of the window.
   int screen;
+
+  /// How big text and buttons are over there, in percent. 0 goes with the size.
+  int scale;
 
   /// Without the picture behind the windows, also on a fast connection.
   bool plain;
@@ -131,7 +134,11 @@ class RdpDevice {
   /// When it was opened last, 0 when never.
   int used;
 
-  static const screens = [0, 1080, 1440, 2160];
+  /// Nowhere, on this device, on the remote computer.
+  static const places = ['off', 'here', 'there'];
+
+  static const screens = [0, 1080, 1200, 1440, 1600, 2160];
+  static const scales = [0, 100, 125, 150, 175, 200];
 
   RdpDevice(
       {required this.key,
@@ -141,10 +148,11 @@ class RdpDevice {
       this.secret = '',
       this.text = true,
       this.files = true,
-      this.sound = true,
-      this.trusted = '',
+      this.speaker = 'here',
+      this.microphone = 'off',
       this.layout = 0,
       this.screen = 0,
+      this.scale = 0,
       this.plain = false,
       this.awake = true,
       this.used = 0});
@@ -155,6 +163,7 @@ class RdpDevice {
   static RdpDevice? fromJson(dynamic j) {
     if (j is! Map) return null;
     String text(String k) => j[k] is String ? j[k] as String : '';
+    String place(String k, String or) => places.contains(j[k]) ? j[k] : or;
     if (text('key').isEmpty || text('host').isEmpty) return null;
     return RdpDevice(
         key: text('key'),
@@ -164,10 +173,11 @@ class RdpDevice {
         secret: text('secret'),
         text: j['text'] != false,
         files: j['files'] != false,
-        sound: j['sound'] != false,
-        trusted: text('trusted'),
+        speaker: place('speaker', 'here'),
+        microphone: place('microphone', 'off'),
         layout: j['layout'] is int ? j['layout'] as int : 0,
         screen: screens.contains(j['screen']) ? j['screen'] as int : 0,
+        scale: scales.contains(j['scale']) ? j['scale'] as int : 0,
         plain: j['plain'] == true,
         awake: j['awake'] != false,
         used: j['used'] is int ? j['used'] as int : 0);
@@ -181,10 +191,11 @@ class RdpDevice {
         'secret': secret,
         'text': text,
         'files': files,
-        'sound': sound,
-        'trusted': trusted,
+        'speaker': speaker,
+        'microphone': microphone,
         'layout': layout,
         'screen': screen,
+        'scale': scale,
         'plain': plain,
         'awake': awake,
         'used': used,
@@ -228,17 +239,15 @@ class RdpDevices with ChangeNotifier {
       _write(all.where((d) => d.key != key).toList());
 
   /// Nothing happens for a computer that the user did not save.
-  Future<void> trust(String key, String print) async {
+  Future<void> change(String key, void Function(RdpDevice) what) async {
     final d = find(key);
-    if (d != null) await save(d..trusted = print);
+    if (d == null) return;
+    what(d);
+    await save(d);
   }
 
-  Future<void> touch(String key) async {
-    final d = find(key);
-    if (d != null) {
-      await save(d..used = DateTime.now().millisecondsSinceEpoch);
-    }
-  }
+  Future<void> touch(String key) =>
+      change(key, (d) => d.used = DateTime.now().millisecondsSinceEpoch);
 
   /// Opened before, the last one first.
   List<RdpDevice> get recent => all.where((d) => d.used > 0).toList()
@@ -255,7 +264,7 @@ class RdpPointer {
   const RdpPointer({this.picture, this.hot = Offset.zero, this.hidden = false});
 }
 
-enum RdpState { connecting, connected, again, question, closed }
+enum RdpState { connecting, connected, again, closed }
 
 /// One session, from the first try to its end.
 class RdpSession with ChangeNotifier {
@@ -269,9 +278,8 @@ class RdpSession with ChangeNotifier {
   String why = '';
   String detail = '';
 
-  /// The certificate that waits for a yes, and whether another one was there before.
-  String certificate = '';
-  bool certificateChanged = false;
+  /// It connects again only because the user chose something else.
+  bool applying = false;
 
   final picture = ValueNotifier<ui.Image?>(null);
   final pointer = ValueNotifier<RdpPointer>(const RdpPointer());
@@ -341,6 +349,15 @@ class RdpSession with ChangeNotifier {
     start();
   }
 
+  /// Where the sound plays is chosen with the connection. What runs over there goes on.
+  void reconnect() {
+    if (_wanted == null || _gone) return;
+    _since ??= DateTime.now();
+    _tries = 0;
+    applying = true;
+    start();
+  }
+
   /// True when the session ran and only the way to it broke. Anything that the remote computer said itself
   /// stays an end: a wrong password again and again would lock the account.
   bool _again(String why) {
@@ -371,15 +388,15 @@ class RdpSession with ChangeNotifier {
     if (engine == null) return _end('missing', '');
     _close();
     state = _since == null ? RdpState.connecting : RdpState.again;
-    why = detail = certificate = '';
+    why = detail = '';
     final r = engine.call('open', {
       'host': device.host,
       'user': device.user,
       'password': _password,
       'text': device.text,
       'files': device.files,
-      'sound': device.sound,
-      'trusted': device.trusted,
+      'speaker': device.speaker,
+      'microphone': device.microphone,
       'plain': plain || device.plain,
       'layout': device.layout != 0
           ? device.layout
@@ -404,6 +421,7 @@ class RdpSession with ChangeNotifier {
     _guard?.cancel();
     _guard = null;
     state = RdpState.closed;
+    applying = false;
     this.why = why;
     this.detail = detail;
     progress = null;
@@ -432,6 +450,7 @@ class RdpSession with ChangeNotifier {
     switch (n['e']) {
       case 'connected':
         state = RdpState.connected;
+        applying = false;
         _since = DateTime.now();
         _fit();
         _guard ??= Timer.periodic(const Duration(seconds: 20),
@@ -439,11 +458,6 @@ class RdpSession with ChangeNotifier {
         return true;
       case 'again':
         state = RdpState.again;
-        return true;
-      case 'certificate':
-        certificate = n['print'] as String? ?? '';
-        certificateChanged = n['changed'] == true;
-        state = RdpState.question;
         return true;
       case 'closed':
         final why = n['why'] as String? ?? 'failed';
@@ -574,6 +588,26 @@ class RdpSession with ChangeNotifier {
     if (Platform.isWindows) _ask('grab', {'on': on});
   }
 
+  /// Programs over there notice it for sure only with a new connection.
+  void rescale(int width, int height, int scale) {
+    _wanted = (width: width, height: height, scale: scale);
+    if (isOpen) reconnect();
+  }
+
+  Timer? _sure;
+
+  /// The user wants exactly this size. A computer that does not change it while the session runs gets it with
+  /// a new connection.
+  void choose(int width, int height, int scale) {
+    resize(width, height, scale);
+    _sure?.cancel();
+    _sure = Timer(const Duration(seconds: 4), () {
+      if (isOpen && (_width != width & ~1 || _height != height & ~1)) {
+        reconnect();
+      }
+    });
+  }
+
   void resize(int width, int height, int scale) {
     _wanted = (width: width, height: height, scale: scale);
     _fit();
@@ -604,6 +638,7 @@ class RdpSession with ChangeNotifier {
 
   void _close() {
     _waiting?.cancel();
+    _sure?.cancel();
     _guard?.cancel();
     _guard = null;
     final id = _id;

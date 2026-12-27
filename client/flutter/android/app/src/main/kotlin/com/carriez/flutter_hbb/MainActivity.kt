@@ -147,6 +147,14 @@ class MainActivity : FlutterActivity() {
     private val keys = SessionKeys()
     private val screenTurn = ScreenTurn(this)
 
+    /** The swipe from the left or right edge belongs to the session, so Android does not show its arrow. */
+    private fun updateEdges() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val all = window.decorView
+        all.systemGestureExclusionRects =
+            if (sessionKeys) listOf(android.graphics.Rect(0, 0, all.width, all.height)) else emptyList()
+    }
+
     private fun updateKeyTarget() {
         val before = keyTarget
         if (sessionKeys && resumed) keyTarget = this else if (keyTarget === this) keyTarget = null
@@ -155,6 +163,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        FunctionRow.stop()
         resumed = false
         updateKeyTarget()
         super.onPause()
@@ -184,12 +193,15 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
-            // Android can drop modifier-first input when the native view has no focus.
+        if (FunctionRow.take(event)) return true
+        val inSession = keyTarget === this
+        val key = if (inSession) keys.repair(event) else event
+        if (key.action == KeyEvent.ACTION_DOWN && currentFocus == null &&
+            (inSession || KeyEvent.isModifierKey(key.keyCode))) {
+            // Android drops keys while the native view has no focus, which it loses with a touch.
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
         }
-        return super.dispatchKeyEvent(if (keyTarget === this) keys.repair(event) else event)
+        return super.dispatchKeyEvent(key)
     }
 
     private fun requestMediaProjection() {
@@ -326,6 +338,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The sound keys are for what a session plays, also while it is quiet over there.
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        FunctionRow.load(this)
+        // Turned, or in a window of another size.
+        window.decorView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) updateEdges()
+        }
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)
@@ -507,11 +526,23 @@ class MainActivity : FlutterActivity() {
                     result.success("")
                 }
                 "lan_start" -> startLanBridge(call.arguments as? Boolean ?: false, result)
+                "rdp_sound" -> result.success(RdpSound.prepare(this))
+                "function_row_next" -> FunctionRow.next { result.success(it) }
+                "function_row_stop" -> {
+                    FunctionRow.stop()
+                    result.success(true)
+                }
+                "function_row_learn" -> {
+                    val row = call.argument<Map<String, Int>>("row") ?: emptyMap()
+                    FunctionRow.learn(this, call.argument<String>("keyboard") ?: "", row.mapKeys { it.key.toInt() })
+                    result.success(true)
+                }
                 "rdp_seal" -> result.success(RdpSecrets.seal(call.arguments as? String ?: ""))
                 "rdp_unseal" -> result.success(RdpSecrets.unseal(call.arguments as? String ?: ""))
                 "session_keys" -> {
                     sessionKeys = call.arguments as? Boolean ?: false
                     updateKeyTarget()
+                    updateEdges()
                     result.success(true)
                 }
                 "screen_turn" -> result.success(screenTurn.set(call.arguments as? String))

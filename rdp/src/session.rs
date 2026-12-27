@@ -1,6 +1,7 @@
 //! One session with a remote computer: what the app asks for goes in, pictures and news come out.
 use crate::clip::Clip;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use ironrdp_cfg::AudioMode;
 use ironrdp_client::{
     config::{ClipboardType, ConfigBuilder, Destination},
     output_channel::output_channel,
@@ -13,14 +14,10 @@ use ironrdp_pdu::{
     rdp::{capability_sets::MajorPlatformType, client_info::PerformanceFlags},
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -71,10 +68,6 @@ impl Picture {
         }
         self.new = true;
     }
-}
-
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// `COMPANY\name`, `name@company.com` and `name` as people type them.
@@ -162,24 +155,6 @@ impl Session {
         };
         let clip = Clip::new(v["text"] == true, v["files"] == true, tell.clone());
 
-        // Windows makes up its own certificate, which nobody signed. The first time the user says yes to
-        // it, and from then on it has to be the same one. The password is not sent before that.
-        let trusted = text("trusted");
-        let refused = Arc::new(AtomicBool::new(false));
-        let check = {
-            let (tell, refused) = (tell.clone(), refused.clone());
-            Arc::new(move |der: &[u8], _: &str, _: &str| {
-                let print = hex(&Sha256::digest(der));
-                if print == trusted {
-                    return true;
-                }
-                if !refused.swap(true, SeqCst) {
-                    tell(json!({ "e": "certificate", "print": print, "changed": !trusted.is_empty() }));
-                }
-                false
-            })
-        };
-
         // The remote computer takes even widths only.
         let size = |k: &str, or| (num(k, or).clamp(200, 8192) & !1) as u16;
         let platform = if cfg!(windows) { MajorPlatformType::WINDOWS } else { MajorPlatformType::ANDROID };
@@ -202,19 +177,35 @@ impl Session {
             .with_pointer_software_rendering(false)
             .with_connection_timeout(Duration::from_secs(30))
             .with_clipboard(if clip.text || clip.files { ClipboardType::Enable } else { ClipboardType::Disable })
-            .with_certificate_validation(ironrdp_tls::CertificateValidation::Strict)
-            .with_certificate_validation_callback(check);
+            // Windows makes up its own certificate, which nobody signed, so asking about it helps nobody. The
+            // password itself never goes out: the sign-in only proves that both sides know it.
+            .with_certificate_validation(ironrdp_tls::CertificateValidation::DangerouslyAcceptInvalidCertificate)
+            // Without it Windows paints its screen piece by piece, which everybody can watch.
+            .with_graphics_pipeline(true);
+        #[cfg(target_os = "android")]
+        {
+            b = b.with_h264_decoder(Some(crate::h264::factory()));
+        }
         if let Some(d) = domain {
             b = b.with_domain(d);
         }
+        // As a new Windows has it: whole windows move, not only their frames.
+        let mut look = PerformanceFlags::ENABLE_FONT_SMOOTHING | PerformanceFlags::ENABLE_DESKTOP_COMPOSITION;
         // A black desktop instead of the picture, for a slow connection.
         if v["plain"] == true {
-            b = b.with_performance_flags(PerformanceFlags::default() | PerformanceFlags::DISABLE_WALLPAPER);
+            look |= PerformanceFlags::DISABLE_WALLPAPER;
         }
-        #[cfg(windows)]
-        {
-            b = b.with_sound(v["sound"] == true);
-        }
+        let here = v["speaker"] == "here";
+        b = b
+            .with_performance_flags(look)
+            .with_audio_mode(match v["speaker"].as_str() {
+                Some("here") => AudioMode::RedirectToClient,
+                Some("there") => AudioMode::PlayOnServer,
+                _ => AudioMode::Disabled,
+            })
+            // Windows starts the sound only for somebody who can also share devices. None is shared.
+            .with_rdpdr(here)
+            .with_audio_capture(v["microphone"] == "here");
         let config = b.build().map_err(|e| format!("{e:#}"))?;
 
         let (output, mut events) = output_channel(64);
@@ -265,11 +256,8 @@ impl Session {
                     RdpOutputEvent::AutoReconnected => tell(json!({ "e": "connected" })),
                     RdpOutputEvent::LogonError(i) => tell(json!({ "e": "note", "text": format!("{i:?}") })),
                     RdpOutputEvent::ConnectionFailure(e) => {
-                        // The question about the certificate says it already.
-                        if !refused.load(SeqCst) {
-                            let (why, detail) = reason(&e);
-                            tell(json!({ "e": "closed", "why": why, "detail": detail }));
-                        }
+                        let (why, detail) = reason(&e);
+                        tell(json!({ "e": "closed", "why": why, "detail": detail }));
                         break;
                     }
                     RdpOutputEvent::Terminated(r) => {

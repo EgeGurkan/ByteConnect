@@ -52,9 +52,9 @@ class _PeerTabPageState extends State<PeerTabPage>
     with SingleTickerProviderStateMixin {
   final List<_TabEntry> entries = [
     _TabEntry(
-        RecentWithRdp(RecentPeersView(
+        RecentPeersView(
           menuPadding: _menuPadding(),
-        )), ({dynamic hint}) {
+        ), ({dynamic hint}) {
       if (hint == null) _refreshRecent();
     }),
     _TabEntry(

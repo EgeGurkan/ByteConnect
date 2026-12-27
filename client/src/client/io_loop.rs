@@ -5,7 +5,7 @@ use crate::{audio_service, clipboard::CLIPBOARD_INTERVAL, ConnInner, CLIENT_SERV
 use crate::{
     client::{
         self, new_voice_call_request, Client, Data, Interface, MediaData, MediaSender,
-        QualityStatus, MILLI1, SEC30,
+        QualityStatus, MIC_BOTH, MIC_OFF, MIC_THERE, MILLI1, SEC30,
     },
     common::get_default_sound_input,
     ui_session_interface::{InvokeUiSession, Session},
@@ -444,6 +444,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
+                self.handler.lc.write().unwrap().microphone = MIC_OFF;
                 // Stop client audio server.
                 if let Some(s) = self.stop_voice_call_sender.take() {
                     s.send(()).ok();
@@ -1386,8 +1387,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 allow_err!(peer.send(&msg).await);
                 self.elevation_requested = true;
             }
-            Data::NewVoiceCall => {
-                let msg = new_voice_call_request(true);
+            Data::NewVoiceCall(who) => {
+                self.handler.lc.write().unwrap().microphone = who;
+                let msg = new_voice_call_request(true, who);
                 // Save the voice call request timestamp for the further validation.
                 self.voice_call_request_timestamp = Some(
                     NonZeroI64::new(msg.voice_call_request().req_timestamp)
@@ -1398,7 +1400,9 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::CloseVoiceCall => {
                 self.stop_voice_call();
-                let msg = new_voice_call_request(false);
+                self.voice_call_request_timestamp = None;
+                self.handler.lc.write().unwrap().microphone = MIC_OFF;
+                let msg = new_voice_call_request(false, MIC_OFF);
                 self.handler
                     .on_voice_call_closed("Closed manually by the peer");
                 allow_err!(peer.send(&msg).await);
@@ -2579,9 +2583,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 Some(message::Union::AudioFrame(frame)) => {
                     // Whoever calls wants to hear the other side, also in a session without sound.
-                    if self.stop_voice_call_sender.is_some()
-                        || !self.handler.lc.read().unwrap().disable_audio.v
-                    {
+                    let (who, muted) = {
+                        let lc = self.handler.lc.read().unwrap();
+                        (lc.microphone, lc.disable_audio.v)
+                    };
+                    if !muted || who == MIC_THERE || who == MIC_BOTH && self.stop_voice_call_sender.is_some() {
                         self.audio_sender
                             .send(MediaData::AudioFrame(Box::new(frame)))
                             .ok();
@@ -2643,8 +2649,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         // TODO: maybe we will do a voice call from the peer in the future.
                     } else {
                         log::debug!("The remote has requested to close the voice call");
-                        if let Some(sender) = self.stop_voice_call_sender.take() {
-                            allow_err!(sender.send(()));
+                        self.stop_voice_call();
+                        let who = std::mem::take(&mut self.handler.lc.write().unwrap().microphone);
+                        if who != MIC_OFF {
                             self.handler.on_voice_call_closed("");
                         }
                     }
@@ -2658,8 +2665,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             if response.accepted {
                                 // The peer accepted the voice call.
                                 self.handler.on_voice_call_started();
-                                self.stop_voice_call_sender = self.start_voice_call();
+                                if self.handler.lc.read().unwrap().microphone != MIC_THERE {
+                                    self.stop_voice_call_sender = self.start_voice_call();
+                                }
                             } else {
+                                self.handler.lc.write().unwrap().microphone = MIC_OFF;
                                 // The peer refused the voice call.
                                 self.handler.on_voice_call_closed("");
                             }
@@ -2837,8 +2847,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnSucceeded => {
-                self.handler
-                    .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
                 self.update_privacy_mode(impl_key, true);
             }
             back_notification::PrivacyModeState::PrvOnFailedDenied => {
@@ -2861,8 +2869,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOffSucceeded => {
-                self.handler
-                    .msgbox("custom-nocancel", "Privacy mode", "Exit privacy mode", "");
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOffByPeer => {

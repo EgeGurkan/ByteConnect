@@ -80,6 +80,8 @@ pub mod portable_service;
 mod service;
 mod video_qos;
 pub mod video_service;
+#[cfg(target_os = "windows")]
+mod speaker;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod wallpaper;
 

@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/session_files.dart';
+import 'package:flutter_hbb/models/chat_model.dart' show VoiceCallStatus;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/session_speed.dart';
@@ -927,7 +928,7 @@ Future<List<TRadioMenu<String>>> toolbarFps(
 
   return [
     TRadioMenu<String>(
-        child: Text('${translate('Auto')} (${quality.automatic} FPS)'),
+        child: Text('${translate('Auto')} ($kAutomaticFps FPS)'),
         value: '',
         groupValue: chosen,
         onChanged: onChanged),
@@ -1139,20 +1140,6 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         ffi.qualityMonitorModel.checkShowQualityMonitor(sessionId);
       },
       child: Text(translate('Show quality monitor'))));
-  // mute
-  if (isDefaultConn && perms['audio'] != false) {
-    final option = 'disable-audio';
-    final value =
-        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-    v.add(TToggleMenu(
-        value: value,
-        actionId: kShortcutActionToggleMute,
-        onChanged: (value) {
-          if (value == null) return;
-          bind.sessionToggleOption(sessionId: sessionId, value: option);
-        },
-        child: Text(translate('Mute'))));
-  }
   // wallpaper
   if (isDefaultConn && pi.platform == kPeerPlatformWindows) {
     final option = 'pause-wallpaper';
@@ -1308,9 +1295,87 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         },
         child: Text(translate('View Mode'))));
   }
-  return _registerToggleMenuShortcuts(ffi, v,
+  _registerToggleMenuShortcuts(ffi, v,
       ownedActionIds: _kToolbarDisplayToggleActionIds);
+  if (isDefaultConn && perms['audio'] != false) {
+    ffi.shortcutModel.register(
+        kShortcutActionToggleMute,
+        () => bind.sessionToggleOption(
+            sessionId: sessionId, value: 'disable-audio'));
+  }
+  return v;
 }
+
+/// Where the sound of the other device plays: on both at first. The choice is remembered for that device.
+List<TRadioMenu<String>> toolbarSpeaker(FFI ffi) {
+  if (ffi.connType != ConnType.defaultConn ||
+      ffi.ffiModel.permissions['audio'] == false) {
+    return [];
+  }
+  final sessionId = ffi.sessionId;
+  bool has(String o) =>
+      bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: o);
+  // Only Windows can be silent and still send its sound.
+  final canBeQuiet = ffi.ffiModel.pi.platform == kPeerPlatformWindows;
+  final quiet = canBeQuiet && has('quiet-speaker');
+  final now = has('disable-audio')
+      ? (quiet ? 'speaker-off' : 'speaker-there')
+      : (quiet ? 'speaker-here' : 'speaker-both');
+  return [
+    for (final v in [
+      if (canBeQuiet) ...['speaker-off', 'speaker-here'],
+      'speaker-there',
+      'speaker-both'
+    ])
+      TRadioMenu<String>(
+          child: Text(translate(v)),
+          value: v,
+          groupValue: now,
+          onChanged: (v) {
+            if (v == null) return;
+            bind.sessionToggleOption(sessionId: sessionId, value: v);
+          })
+  ];
+}
+
+/// Whose microphone is on. Always off in the beginning.
+List<TRadioMenu<String>> toolbarMicrophone(FFI ffi) {
+  if (ffi.connType != ConnType.defaultConn ||
+      ffi.ffiModel.permissions['audio'] == false ||
+      isWeb ||
+      isIOS) {
+    return [];
+  }
+  final sessionId = ffi.sessionId;
+  bool has(String o) =>
+      bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: o);
+  final now = has('mic-here')
+      ? 'mic-here'
+      : has('mic-there')
+          ? 'mic-there'
+          // Both are on in a call from the chat menu.
+          : ffi.chatModel.voiceCallStatus.value == VoiceCallStatus.notStarted
+              ? 'mic-off'
+              : '';
+  return [
+    for (final v in ['mic-off', 'mic-here', 'mic-there'])
+      TRadioMenu<String>(
+          child: Text(translate(v)),
+          value: v,
+          groupValue: now,
+          onChanged: (v) async {
+            if (v == null) return;
+            if (v == 'mic-here' && !await mayUseMicrophone()) return;
+            await bind.sessionToggleOption(sessionId: sessionId, value: v);
+            if (v == 'mic-there') showToast(translate('mic-there-wait'));
+          })
+  ];
+}
+
+Future<bool> mayUseMicrophone() async =>
+    !isAndroid ||
+    await AndroidPermissionManager.check(kRecordAudio) ||
+    await AndroidPermissionManager.request(kRecordAudio);
 
 var togglePrivacyModeTime = DateTime.now().subtract(const Duration(hours: 1));
 

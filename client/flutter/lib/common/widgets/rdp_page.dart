@@ -18,6 +18,7 @@ import '../../models/rdp_model.dart';
 import '../../utils/android_documents.dart';
 import 'glass.dart';
 import 'rdp_view.dart';
+import 'toolbar.dart' show mayUseMicrophone;
 
 /// What to tell the user when a session did not work.
 String rdpWhy(String why) => const {
@@ -38,25 +39,63 @@ String rdpWhy(String why) => const {
 /// The size to ask for: every point of the screen, as long as that stays quick, and how much bigger the
 /// remote computer has to draw so that it is readable.
 ({int width, int height, int scale}) rdpScreen(Size window, double ratio,
-    [int chosen = 0]) {
+    [int chosen = 0, int scale = 0]) {
   if (chosen > 0) {
-    // Everything stays as big on this screen as it would be without the choice.
-    final scale = window.height > 0 ? chosen / window.height : 1.0;
+    // More points are more room, as on a monitor of that size.
     return (
-      width: chosen * 16 ~/ 9,
+      width: rdpWidth(chosen),
       height: chosen,
-      scale: ((scale * 4).round() * 25).clamp(100, 300)
+      scale: scale > 0
+          ? scale
+          : chosen <= 1200
+              ? 100
+              : chosen <= 1600
+                  ? 125
+                  : 150
     );
   }
   const longest = 2560.0;
   final real = window * ratio;
   final f = real.longestSide > longest ? longest / real.longestSide : 1.0;
+  // Android draws for fingers. A Windows desktop needs more room than that.
+  final size = ratio * f * (isAndroid ? 0.8 : 1);
   return (
     width: (real.width * f).round(),
     height: (real.height * f).round(),
-    scale: ((ratio * f * 4).round() * 25).clamp(100, 300)
+    scale: scale > 0 ? scale : ((size * 4).round() * 25).clamp(100, 300)
   );
 }
+
+/// Laptops often have 16:10, monitors 16:9.
+int rdpWidth(int height) => const {1200, 1600}.contains(height)
+    ? height * 16 ~/ 10
+    : height * 16 ~/ 9;
+
+List<(int, String)> rdpScaleChoices() => [
+      for (final v in RdpDevice.scales)
+        (v, v == 0 ? translate('Auto') : '%$v')
+    ];
+
+/// 0 is the size of the window.
+List<(int, String)> rdpScreenChoices() => [
+      for (final h in RdpDevice.screens)
+        (
+          h,
+          h == 0
+              ? translate('rdp-screen-auto')
+              : '${rdpWidth(h)}x$h'
+        )
+    ];
+
+String rdpSoundOf(RdpDevice d, bool out) => out ? d.speaker : d.microphone;
+
+void setRdpSound(RdpDevice d, bool out, String v) =>
+    out ? d.speaker = v : d.microphone = v;
+
+List<(String, String)> rdpSoundChoices(bool out) => [
+      for (final v in RdpDevice.places)
+        (v, translate(out ? 'rdp-speaker-$v' : 'mic-$v'))
+    ];
 
 /// A session with a computer over RDP, on the whole screen of a phone or in a window of its own.
 class RdpPage extends StatefulWidget {
@@ -98,7 +137,6 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   Timer? _looking;
   String? _clipboard;
   Directory? _files;
-  bool _asking = false;
   RdpState? _shown;
 
   @override
@@ -201,9 +239,11 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
             timeout: const Duration(seconds: 6));
       }
     }
+    await _prepareSound();
+    if (!mounted) return;
     final ratio = MediaQuery.of(context).devicePixelRatio;
     if (_window.isEmpty) _window = MediaQuery.of(context).size;
-    final r = rdpScreen(_window, ratio, widget.device.screen);
+    final r = _size(ratio);
     _s.open(width: r.width, height: r.height, scale: r.scale);
   }
 
@@ -215,7 +255,7 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     _resizing?.cancel();
     _resizing = Timer(const Duration(milliseconds: 500), () {
       if (!mounted) return;
-      final r = rdpScreen(size, MediaQuery.of(context).devicePixelRatio);
+      final r = _size();
       _s.resize(r.width, r.height, r.scale);
     });
   }
@@ -225,7 +265,6 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     setState(() {});
     if (_shown == _s.state) return;
     _shown = _s.state;
-    if (_s.state == RdpState.question) unawaited(_askCertificate());
     if (_s.state == RdpState.connected) {
       if (!_keyboard) _focus.requestFocus();
       _s.grab(_focus.hasFocus);
@@ -233,52 +272,70 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     }
   }
 
-  /// Windows signs its certificate itself, so nobody else can say whether it is the right one.
-  Future<void> _askCertificate() async {
-    if (_asking) return;
-    _asking = true;
-    final print = _s.certificate;
-    final short = [
-      for (var i = 0; i + 4 <= 32 && i + 4 <= print.length; i += 4)
-        print.substring(i, i + 4).toUpperCase()
-    ].join(' ');
-    final changed = _s.certificateChanged;
-    final yes = await showDialog<bool>(
+  // ---- what can be chosen while it runs ----
+  // The sound only for this session: the next one starts again with what was saved for the computer.
+
+  Future<void> _prepareSound() async {
+    if (!isAndroid) return;
+    final d = widget.device;
+    await gFFI.invokeMethod('rdp_sound').catchError((_) => false);
+    if (d.microphone == 'here' && !await mayUseMicrophone()) {
+      d.microphone = 'off';
+    }
+  }
+
+  Future<void> _choose<T>(String title, T now, List<(T, String)> all,
+      Future<void> Function(T) set) async {
+    final v = await showDialog<(T,)>(
       context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: Text(translate(
-            changed ? 'rdp-certificate-changed' : 'rdp-certificate')),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(translate(changed
-                    ? 'rdp-certificate-changed-tip'
-                    : 'rdp-certificate-tip')),
-                const SizedBox(height: 12),
-                SelectableText('${widget.device.host}\n$short',
-                    style: const TextStyle(fontFamily: 'monospace')),
-              ]),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(translate('Cancel'))),
-          TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(translate('Connect'))),
+      builder: (context) => SimpleDialog(
+        title: Text(translate(title)),
+        children: [
+          for (final (value, label) in all)
+            RadioListTile<T>(
+                value: value,
+                groupValue: now,
+                title: Text(label),
+                onChanged: (_) => Navigator.pop(context, (value,)),
+                toggleable: true),
         ],
       ),
     );
-    _asking = false;
     if (!mounted) return;
-    if (yes != true) return widget.onClose();
-    widget.device.trusted = print;
-    await rdpDevices.trust(widget.device.key, print);
-    _open();
+    if (!_keyboard) _focus.requestFocus();
+    if (v != null && v.$1 != now) await set(v.$1);
+  }
+
+  void _chooseScreen() => _choose(
+          'Resolution', widget.device.screen, rdpScreenChoices(), (v) async {
+        widget.device.screen = v;
+        unawaited(rdpDevices.change(widget.device.key, (d) => d.screen = v));
+        final r = _size();
+        _s.choose(r.width, r.height, r.scale);
+      });
+
+  ({int width, int height, int scale}) _size([double? ratio]) => rdpScreen(
+      _window,
+      ratio ?? MediaQuery.of(context).devicePixelRatio,
+      widget.device.screen,
+      widget.device.scale);
+
+  void _chooseScale() => _choose(
+          'rdp-scale', widget.device.scale, rdpScaleChoices(), (v) async {
+        widget.device.scale = v;
+        unawaited(rdpDevices.change(widget.device.key, (d) => d.scale = v));
+        final r = _size();
+        _s.rescale(r.width, r.height, r.scale);
+      });
+
+  void _chooseSound(bool out) {
+    final d = widget.device;
+    _choose(out ? 'rdp-speaker' : 'rdp-microphone', rdpSoundOf(d, out),
+        rdpSoundChoices(out), (v) async {
+      if (!out && v == 'here' && !await mayUseMicrophone()) return;
+      setRdpSound(d, out, v);
+      if (mounted) _s.reconnect();
+    });
   }
 
   // ---- clipboard ----
@@ -536,6 +593,18 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
           () => _tap([rdpCtrl, rdpAlt, rdpDelete])
         ),
         (Icons.grid_view_rounded, 'rdp-start-menu', () => _tap([rdpWin])),
+        (Icons.aspect_ratio_rounded, 'Resolution', _chooseScreen),
+        (Icons.format_size_rounded, 'rdp-scale', _chooseScale),
+        (
+          Icons.volume_up_rounded,
+          'rdp-speaker',
+          () => _chooseSound(true)
+        ),
+        (
+          Icons.mic_rounded,
+          'rdp-microphone',
+          () => _chooseSound(false)
+        ),
         (Icons.link_off_rounded, 'Disconnect', widget.onClose),
       ];
 
@@ -581,42 +650,60 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     return Center(
       child: Container(
         margin: const EdgeInsets.all(24),
-        padding: const EdgeInsets.all(22),
-        constraints: const BoxConstraints(maxWidth: 420),
+        padding: const EdgeInsets.fromLTRB(26, 22, 22, 18),
+        constraints: BoxConstraints(minWidth: 290, maxWidth: closed ? 400 : 290),
         decoration: BoxDecoration(
             color: g.solid,
             borderRadius: BorderRadius.circular(kGlassRadius),
             border: Border.all(color: g.hairline)),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (!closed) ...[
-            const CircularProgressIndicator(),
-            const SizedBox(height: 16),
-          ],
-          Text(widget.device.title,
-              style: TextStyle(
-                  fontSize: 16, fontWeight: FontWeight.w600, color: g.text)),
-          const SizedBox(height: 8),
-          Text(
-              translate(closed
-                  ? why
-                  : _s.state == RdpState.again
-                      ? 'rdp-again'
-                      : 'Connecting...'),
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, height: 1.4, color: g.textDim)),
-          if (closed && _s.detail.isNotEmpty && why == 'rdp-failed') ...[
-            const SizedBox(height: 8),
-            SelectableText(_s.detail,
-                style: TextStyle(fontSize: 12, color: g.textDim)),
-          ],
-          const SizedBox(height: 16),
-          Wrap(spacing: 10, children: [
-            OutlinedButton(
-                onPressed: widget.onClose, child: Text(translate('Close'))),
-            if (closed)
-              ElevatedButton(
-                  onPressed: _open, child: Text(translate('Reconnect'))),
+          Row(children: [
+            if (!closed) ...[
+              const SizedBox(
+                  width: 32, height: 32, child: CircularProgressIndicator()),
+              const SizedBox(width: 22),
+            ],
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.device.title,
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: g.text)),
+                    const SizedBox(height: 4),
+                    Text(
+                        translate(closed
+                            ? why
+                            : _s.applying
+                                ? 'rdp-applying'
+                                : _s.state == RdpState.again
+                                    ? 'rdp-again'
+                                    : 'Connecting...'),
+                        style: TextStyle(
+                            fontSize: 14, height: 1.4, color: g.textDim)),
+                    if (closed &&
+                        _s.detail.isNotEmpty &&
+                        why == 'rdp-failed') ...[
+                      const SizedBox(height: 8),
+                      SelectableText(_s.detail,
+                          style: TextStyle(fontSize: 12, color: g.textDim)),
+                    ],
+                  ]),
+            ),
           ]),
+          const SizedBox(height: 14),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(spacing: 10, children: [
+              OutlinedButton(
+                  onPressed: widget.onClose, child: Text(translate('Close'))),
+              if (closed)
+                ElevatedButton(
+                    onPressed: _open, child: Text(translate('Reconnect'))),
+            ]),
+          ),
         ]),
       ),
     );
@@ -678,7 +765,7 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
             .addPostFrameCallback((_) => _onSize(box.biggest));
         return Stack(fit: StackFit.expand, children: [
           RdpView(session: _s, focus: _focus, last: _last),
-          if (!open && _s.state != RdpState.question) _message(g),
+          if (!open) _message(g),
           if (open && isDesktop) _bar(),
           if (open && !isDesktop && !_keyboard)
             SessionButtons(
@@ -728,11 +815,10 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       canPop: false,
       onPopInvokedWithResult: (did, _) {
         if (did) return;
+        // A swipe from the edge happens while working, so it does nothing in a session.
         if (_keyboard) {
           _closeKeyboard();
-        } else if (open) {
-          _menu();
-        } else {
+        } else if (!open) {
           widget.onClose();
         }
       },

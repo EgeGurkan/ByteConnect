@@ -1,6 +1,7 @@
 //! Shows the screen of this computer over RDP and takes the mouse and the keyboard, to try a session without
 //! another computer: `cargo run --example this_computer -- 0.0.0.0:3390 name password`
 //! With `look` behind it, it only says what it gets. A session on this computer itself needs that.
+//! `h264` and `clear` behind it: the screen goes out the new way, as Windows does it, and the speed is said.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -23,9 +24,11 @@ async fn main() {
         .with_display_handler(here::Eyes)
         .with_cliprdr_factory(Some(Box::new(clip::Clip::default())))
         .with_sound_factory(Some(Box::new(tone::Tone::default())))
+        .with_rdpeai_factory(Some(Box::new(ear::Ear::default())))
+        .with_gfx_factory(["h264", "clear"].iter().find(|m| a.iter().any(|x| x == *m)).map(|m| Box::new(new::New(m)) as Box<dyn GfxServerFactory>))
         .build();
     s.set_credentials(Some(Credentials { username: a[2].clone(), password: a[3].clone(), domain: None }));
-    here::LOOK.store(a.get(4).map_or(false, |x| x == "look"), std::sync::atomic::Ordering::SeqCst);
+    here::LOOK.store(a.iter().any(|x| x == "look"), std::sync::atomic::Ordering::SeqCst);
     println!("ready");
     s.run().await.unwrap();
 }
@@ -38,11 +41,11 @@ mod here {
 
     pub static LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    fn size() -> (i32, i32) {
+    pub fn size() -> (i32, i32) {
         unsafe { (GetSystemMetrics(SM_CXSCREEN) & !1, GetSystemMetrics(SM_CYSCREEN) & !1) }
     }
 
-    fn picture() -> Vec<u8> {
+    pub fn picture() -> Vec<u8> {
         let (w, h) = size();
         let mut b = vec![0u8; (w * h * 4) as usize];
         unsafe {
@@ -64,6 +67,15 @@ mod here {
     pub struct Eyes;
     /// When the next picture is due. A sound in between stops the waiting, but does not start it anew.
     struct Updates(tokio::time::Instant);
+    /// The pictures go another way.
+    struct Nothing;
+
+    #[async_trait::async_trait]
+    impl RdpServerDisplayUpdates for Nothing {
+        async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+            std::future::pending().await
+        }
+    }
 
     #[async_trait::async_trait]
     impl RdpServerDisplayUpdates for Updates {
@@ -84,8 +96,12 @@ mod here {
             let (w, h) = size();
             DesktopSize { width: w as u16, height: h as u16 }
         }
-        async fn updates(&mut self, _: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+        async fn updates(&mut self, c: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
             println!("somebody connected");
+            if let Some(h) = c.gfx_handle {
+                crate::new::start(h);
+                return Ok(Box::new(Nothing));
+            }
             Ok(Box::new(Updates(tokio::time::Instant::now())))
         }
     }
@@ -150,6 +166,126 @@ mod here {
     }
 }
 
+/// The screen as video or as pieces that changed.
+#[cfg(windows)]
+mod new {
+    use ironrdp_egfx::{encode::*, pdu::*, server::GraphicsPipelineHandler};
+    use ironrdp_pdu::geometry::ExclusiveRectangle;
+    use ironrdp_server::*;
+    use std::{sync::{atomic::{AtomicU32, Ordering::SeqCst}, Mutex}, time::{Duration, Instant}};
+    use tokio::sync::mpsc::UnboundedSender;
+
+    static SENDER: Mutex<Option<(UnboundedSender<ServerEvent>, &str)>> = Mutex::new(None);
+    static DONE: AtomicU32 = AtomicU32::new(0);
+
+    pub struct New(pub &'static str);
+    struct Told;
+
+    impl ServerEventSender for New {
+        fn set_sender(&mut self, s: UnboundedSender<ServerEvent>) {
+            *SENDER.lock().unwrap() = Some((s, self.0));
+        }
+    }
+
+    impl GfxServerFactory for New {
+        fn build_gfx_handler(&self, _: GfxContext) -> Box<dyn GraphicsPipelineHandler> {
+            Box::new(Told)
+        }
+    }
+
+    impl GraphicsPipelineHandler for Told {
+        fn capabilities_advertise(&mut self, _: &CapabilitiesAdvertisePdu) {}
+        fn on_ready(&mut self, c: &CapabilitySet) {
+            println!("new way: {c:?}");
+        }
+        fn on_frame_ack(&mut self, _: u32, _: u32, _: u32) {
+            DONE.fetch_add(1, SeqCst);
+        }
+    }
+
+    pub fn start(h: GfxServerHandle) {
+        let (to, how) = SENDER.lock().unwrap().clone().unwrap();
+        std::thread::spawn(move || {
+            let (w, hh) = crate::here::size();
+            let (w16, h16) = (w as u16, hh as u16);
+            while !h.lock().unwrap().is_ready() {
+                if to.is_closed() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let send = |h: &GfxServerHandle| {
+                let mut s = h.lock().unwrap();
+                let Some(channel) = s.channel_id() else { return false };
+                let all = s.drain_output();
+                let Ok(messages) = ironrdp_dvc::encode_dvc_messages(channel, all, ironrdp_svc::ChannelFlags::SHOW_PROTOCOL) else { return false };
+                to.send(ServerEvent::Egfx(EgfxServerMessage::SendMessages { messages })).is_ok()
+            };
+            let surface = {
+                let mut s = h.lock().unwrap();
+                s.resize(w16, h16);
+                let id = s.create_surface(w16, h16).unwrap();
+                s.map_surface_to_output(id, 0, 0);
+                id
+            };
+            send(&h);
+            let how = if how == "h264" && !h.lock().unwrap().supports_avc420() { "clear" } else { how };
+            println!("sends {how}");
+            let mut video = OpenH264Encoder::new().unwrap();
+            let mut pieces = ironrdp_graphics::clearcodec::ClearCodecEncoder::new();
+            let (begin, mut said, mut old) = (Instant::now(), Instant::now(), vec![]);
+            let mut sent = 0;
+            loop {
+                if said.elapsed() >= Duration::from_secs(2) {
+                    println!("{sent} sent, {} shown in {} ms", DONE.swap(0, SeqCst), said.elapsed().as_millis());
+                    (said, sent) = (Instant::now(), 0);
+                }
+                if h.lock().unwrap().should_backpressure() {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                let time = begin.elapsed().as_millis() as u32;
+                let mut p = crate::here::picture();
+                if how == "h264" {
+                    p.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                    let Ok(data) = video.encode(EncodeFrame { data: &p, width: w as u32, height: hh as u32 }) else { continue };
+                    if data.is_empty() {
+                        continue;
+                    }
+                    if h.lock().unwrap().try_send_avc420_frame(surface, &data, &[Avc420Region::full_frame(w16, h16, 22)], time).is_ok() {
+                        sent += 1;
+                    }
+                } else {
+                    let band = w as usize * 4 * 64;
+                    let mut any = false;
+                    for (i, b) in p.chunks(band).enumerate() {
+                        if old.get(i * band..i * band + b.len()) == Some(b) {
+                            continue;
+                        }
+                        let rows = (b.len() / (w as usize * 4)) as u16;
+                        let top = i as u16 * 64;
+                        let data = pieces.encode(b, w16, rows);
+                        let to = ExclusiveRectangle { left: 0, top, right: w16, bottom: top + rows };
+                        while h.lock().unwrap().send_clearcodec_frame(surface, to.clone(), data.clone(), time).is_none() {
+                            if !send(&h) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        any = true;
+                    }
+                    sent += any as u32;
+                    old = p;
+                }
+                if !send(&h) {
+                    println!("gone");
+                    return;
+                }
+            }
+        });
+    }
+}
+
 /// A quiet tone.
 #[cfg(windows)]
 mod tone {
@@ -205,6 +341,57 @@ mod tone {
         fn stop(&mut self) {
             if let Some(t) = self.1.lock().unwrap().take() {
                 t.abort();
+            }
+        }
+    }
+}
+
+/// Takes the microphone of the other side and says how loud it is.
+#[cfg(windows)]
+mod ear {
+    use ironrdp_rdpsnd::pdu::{AudioFormat, WaveFormat};
+    use ironrdp_server::*;
+    use tokio::sync::mpsc::UnboundedSender;
+
+    #[derive(Clone, Default)]
+    pub struct Ear(Option<UnboundedSender<ServerEvent>>, usize, i16);
+
+    fn pcm() -> AudioFormat {
+        AudioFormat { format: WaveFormat::PCM, n_channels: 1, n_samples_per_sec: 44100, n_avg_bytes_per_sec: 88200, n_block_align: 2, bits_per_sample: 16, data: None }
+    }
+
+    impl ServerEventSender for Ear {
+        fn set_sender(&mut self, s: UnboundedSender<ServerEvent>) {
+            self.0 = Some(s);
+        }
+    }
+
+    impl RdpeaiServerFactory for Ear {
+        fn build_backend(&self) -> Box<dyn RdpeaiServerBackend> {
+            Box::new(self.clone())
+        }
+    }
+
+    impl RdpeaiServerBackend for Ear {
+        fn supported_formats(&self) -> &[AudioFormat] {
+            static ALL: std::sync::OnceLock<Vec<AudioFormat>> = std::sync::OnceLock::new();
+            ALL.get_or_init(|| vec![pcm()])
+        }
+        fn on_formats_negotiated(&mut self, f: &[AudioFormat]) {
+            println!("microphone: {} formats", f.len());
+            if let (Some(s), false) = (&self.0, f.is_empty()) {
+                s.send(ServerEvent::Rdpeai(RdpeaiServerMessage::Open { frames_per_packet: 882, initial_format: 0, capture_format: pcm() })).ok();
+            }
+        }
+        fn on_open_reply(&mut self, r: i32) {
+            println!("microphone opens: {r}");
+        }
+        fn on_audio_data(&mut self, _: &AudioFormat, d: &[u8]) {
+            self.1 += d.len();
+            self.2 = d.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).saturating_abs()).fold(self.2, i16::max);
+            if self.1 > 88200 {
+                println!("microphone: {} bytes, loudest {}", self.1, self.2);
+                (self.1, self.2) = (0, 0);
             }
         }
     }

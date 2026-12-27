@@ -18,6 +18,7 @@ import 'package:settings_ui/settings_ui.dart';
 import '../../common.dart';
 import '../../common/widgets/device_name.dart';
 import '../../common/widgets/dialog.dart';
+import '../../common/widgets/function_row.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
@@ -952,6 +953,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   if (mounted) setState(() {});
                 });
               },
+            ),
+          if (isAndroid)
+            SettingsTile.navigation(
+              leading: const Icon(Icons.keyboard_command_key_rounded),
+              title: Text(translate('function-row')),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onPressed: (context) => showDialog<void>(
+                  context: context, builder: (_) => const FunctionRowDialog()),
             ),
           if (!bind.isDisableAccount())
             SettingsTile.switchTile(

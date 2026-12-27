@@ -1,16 +1,17 @@
 // Saved computers that are reached over RDP, such as the one at work behind a VPN.
 
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
 import '../../models/rdp_model.dart';
-import '../../models/session_speed.dart';
 import '../../utils/multi_window_manager.dart';
 import 'dialog.dart';
 import 'glass.dart';
 import 'rdp_page.dart';
+import 'toolbar.dart' show mayUseMicrophone;
 
 class RdpDevicesView extends StatelessWidget {
   const RdpDevicesView({super.key});
@@ -21,55 +22,6 @@ class RdpDevicesView extends StatelessWidget {
         builder: (context, _) {
           final all = rdpDevices.all;
           return all.isEmpty ? const _Empty() : _List(all);
-        },
-      );
-}
-
-/// The ones that were opened before, above the other recent sessions.
-class RecentWithRdp extends StatelessWidget {
-  final Widget recent;
-  const RecentWithRdp(this.recent, {super.key});
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([rdpDevices, gFFI.recentPeersModel]),
-        child: recent,
-        builder: (context, child) {
-          final all = isWindows || isAndroid
-              ? rdpDevices.recent.take(6).toList()
-              : const <RdpDevice>[];
-          final none = gFFI.recentPeersModel.peers.isEmpty;
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (all.isNotEmpty)
-              Flexible(
-                flex: none ? 1 : 0,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxHeight: none ? double.infinity : 208),
-                  child: LayoutBuilder(builder: (context, box) {
-                    const gap = 10.0;
-                    final columns = (box.maxWidth / 320).floor().clamp(1, 3);
-                    return SingleChildScrollView(
-                      padding: EdgeInsets.only(
-                          right: isDesktop ? 12 : 0, bottom: gap),
-                      child: Wrap(spacing: gap, runSpacing: gap, children: [
-                        for (final d in all)
-                          SizedBox(
-                              key: ValueKey(d.key),
-                              width: ((box.maxWidth -
-                                          (isDesktop ? 12 : 0) -
-                                          gap * (columns - 1)) /
-                                      columns)
-                                  .floorToDouble(),
-                              child: _Tile(d)),
-                      ]),
-                    );
-                  }),
-                ),
-              ),
-            // "No sessions yet" would not be true.
-            if (all.isEmpty || !none) Expanded(child: child!),
-          ]);
         },
       );
 }
@@ -121,18 +73,166 @@ class _List extends StatelessWidget {
                 icon: const Icon(Icons.add_rounded, size: 18),
                 label: Text(translate('rdp-add'))),
           ),
-          for (final d in all)
-            Padding(
-                key: ValueKey(d.key),
-                padding: const EdgeInsets.only(top: 10),
-                child: _Tile(d)),
+          const SizedBox(height: 12),
+          LayoutBuilder(builder: (context, box) {
+            // As the cards of the other lists: they share the whole row.
+            const space = 12.0, least = 200.0;
+            final columns =
+                max(1, ((box.maxWidth + space) / (least + space)).floor());
+            final width =
+                ((box.maxWidth - space * (columns - 1)) / columns)
+                    .floorToDouble();
+            return Wrap(spacing: space, runSpacing: space, children: [
+              for (final d in all)
+                SizedBox(
+                    key: ValueKey(d.key),
+                    width: width,
+                    height: 132,
+                    child: RdpCard(d)),
+            ]);
+          }),
         ],
       );
 }
 
-class _Tile extends StatelessWidget {
+/// The ones that were opened before, for the list of recent sessions.
+List<RdpDevice> recentRdp(String search) {
+  if (!isWindows && !isAndroid) return const [];
+  final s = search.trim().toLowerCase();
+  return rdpDevices.recent
+      .where((d) => '${d.name}\n${d.host}'.toLowerCase().contains(s))
+      .take(6)
+      .toList();
+}
+
+class _Mark extends StatelessWidget {
+  const _Mark();
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+          color: g.accent.withOpacity(0.16),
+          borderRadius: BorderRadius.circular(5)),
+      child: Text('MRDP',
+          style: TextStyle(
+              fontSize: 11, fontWeight: FontWeight.w700, color: g.accent)),
+    );
+  }
+}
+
+class _Menu extends StatelessWidget {
   final RdpDevice d;
-  const _Tile(this.d);
+  const _Menu(this.d);
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<String>(
+        tooltip: translate('More'),
+        icon: Icon(Icons.more_vert_rounded, color: Glass.of(context).textDim),
+        padding: EdgeInsets.zero,
+        onSelected: (what) => what == 'edit' ? editRdpDevice(d) : _remove(),
+        itemBuilder: (_) => [
+          PopupMenuItem(value: 'edit', child: Text(translate('Edit'))),
+          PopupMenuItem(value: 'remove', child: Text(translate('Delete'))),
+        ],
+      );
+
+  void _remove() => deleteConfirmDialog(() async {
+        await rdpDevices.remove(d.key);
+      }, '${translate('Delete')}: ${d.title}');
+}
+
+class _Texts extends StatelessWidget {
+  final RdpDevice d;
+  final bool mark;
+  const _Texts(this.d, {this.mark = true});
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Flexible(
+              child: Text(d.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 15,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                      color: g.text)),
+            ),
+            if (mark) ...const [SizedBox(width: 8), _Mark()],
+          ]),
+          const SizedBox(height: 3),
+          Text(d.name.isEmpty ? d.user : '${d.host} · ${d.user}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, height: 1.2, color: g.textDim)),
+        ]);
+  }
+}
+
+/// As big as the cards of the other devices beside it.
+class RdpCard extends StatelessWidget {
+  final RdpDevice d;
+  const RdpCard(this.d, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    final radius = concentricRadius(
+        outerRadius: kGlassRadius,
+        padding: 16,
+        outerBorder: 1,
+        ownRadius: kGlassRadius);
+    final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: BorderSide(color: g.hairline));
+    return Material(
+      color: g.tile,
+      shape: shape,
+      child: InkWell(
+        customBorder: shape,
+        onTap: () => connectRdp(d),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 8, 13),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                    color: g.accent,
+                    borderRadius: BorderRadius.circular(concentricRadius(
+                        outerRadius: radius,
+                        padding: 14,
+                        outerBorder: 1,
+                        ownRadius: 11))),
+                child: const Icon(Icons.desktop_windows_rounded,
+                    size: 24, color: Colors.white),
+              ),
+              const Spacer(),
+              const Padding(padding: EdgeInsets.only(top: 6), child: _Mark()),
+              SizedBox(width: 32, height: 32, child: _Menu(d)),
+            ]),
+            const Spacer(),
+            _Texts(d, mark: false),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class RdpTile extends StatelessWidget {
+  final RdpDevice d;
+  const RdpTile(this.d, {super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -143,68 +243,22 @@ class _Tile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => connectRdp(d),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-          child: Row(children: [
-            Icon(Icons.desktop_windows_rounded, size: 24, color: g.accent),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Flexible(
-                        child: Text(d.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                                color: g.text)),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 1),
-                        decoration: BoxDecoration(
-                            color: g.accent.withOpacity(0.16),
-                            borderRadius: BorderRadius.circular(5)),
-                        child: Text('MRDP',
-                            style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: g.accent)),
-                      ),
-                    ]),
-                    const SizedBox(height: 2),
-                    Text(d.name.isEmpty ? d.user : '${d.host} · ${d.user}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: g.textDim)),
-                  ]),
-            ),
-            PopupMenuButton<String>(
-              tooltip: translate('More'),
-              icon: Icon(Icons.more_vert_rounded, color: g.textDim),
-              onSelected: (what) =>
-                  what == 'edit' ? editRdpDevice(d) : _remove(d),
-              itemBuilder: (_) => [
-                PopupMenuItem(value: 'edit', child: Text(translate('Edit'))),
-                PopupMenuItem(
-                    value: 'remove', child: Text(translate('Delete'))),
-              ],
-            ),
-          ]),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 56),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+            child: Row(children: [
+              Icon(Icons.desktop_windows_rounded, size: 24, color: g.accent),
+              const SizedBox(width: 14),
+              Expanded(child: _Texts(d)),
+              _Menu(d),
+            ]),
+          ),
         ),
       ),
     );
   }
-
-  void _remove(RdpDevice d) => deleteConfirmDialog(() async {
-        await rdpDevices.remove(d.key);
-      }, '${translate('Delete')}: ${d.title}');
 }
-
 /// Opens a saved computer. Only a password that was not saved is asked for.
 Future<void> connectRdp(RdpDevice shown) async {
   // On Windows the window of a session saves too, and the list on the screen does not hear of it.
@@ -249,135 +303,176 @@ void _start(RdpDevice d, String password) {
 }
 
 /// A new computer, or what was chosen for a saved one.
-void editRdpDevice([RdpDevice? old]) {
-  final d = (old == null ? null : rdpDevices.find(old.key)) ??
-      RdpDevice(key: RdpDevice.newKey());
-  final host = TextEditingController(text: d.host);
-  final user = TextEditingController(text: d.user);
-  final name = TextEditingController(text: d.name);
-  final password = TextEditingController();
-  var save = true, remember = old == null || d.secret.isNotEmpty;
-  String? hostError, userError;
+Future<void> editRdpDevice([RdpDevice? old]) async {
+  final context = globalKey.currentContext;
+  if (context == null) return;
+  // A dialog of the app itself lies above the lists that open in it, so this one is a page of Flutter.
+  await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => RdpEditor(old));
+}
 
-  gFFI.dialogManager.show((setState, close, context) {
-    submit() async {
-      setState(() {
-        hostError =
-            host.text.trim().isEmpty ? translate('rdp-bad-address') : null;
-        userError = user.text.trim().isEmpty ? translate('rdp-no-user') : null;
-      });
-      if (hostError != null || userError != null) return;
-      // Another computer has another certificate, and maybe another password.
-      final moved = host.text.trim() != d.host || user.text.trim() != d.user;
-      if (host.text.trim() != d.host) d.trusted = '';
-      d
-        ..host = host.text.trim()
-        ..user = user.text.trim()
-        ..name = name.text.trim();
-      if (!remember || moved && password.text.isEmpty) d.secret = '';
-      if (remember && password.text.isNotEmpty) {
-        d.secret = await RdpSecrets.seal(password.text);
-      }
-      close();
-      if (save) await rdpDevices.save(d);
-      if (old != null) return;
-      password.text.isEmpty ? connectRdp(d) : _start(d, password.text);
+class RdpEditor extends StatefulWidget {
+  final RdpDevice? old;
+  const RdpEditor(this.old, {super.key});
+
+  @override
+  State<RdpEditor> createState() => _RdpEditorState();
+}
+
+class _RdpEditorState extends State<RdpEditor> {
+  bool get _isNew => widget.old == null;
+  late final RdpDevice d =
+      (_isNew ? null : rdpDevices.find(widget.old!.key)) ??
+          RdpDevice(key: RdpDevice.newKey());
+  late final _name = TextEditingController(text: d.name);
+  late final _host = TextEditingController(text: d.host);
+  late final _user = TextEditingController(text: d.user);
+  final _password = TextEditingController();
+  late bool _remember = _isNew || d.secret.isNotEmpty;
+  bool _save = true, _busy = false;
+  String? _hostError, _userError;
+
+  @override
+  void dispose() {
+    for (final c in [_name, _host, _user, _password]) {
+      c.dispose();
     }
+    super.dispose();
+  }
 
-    Widget option(String label, bool value, void Function(bool) set) =>
-        CheckboxListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          value: value,
-          onChanged: (v) => setState(() => set(v == true)),
-          title: Text(translate(label), style: const TextStyle(fontSize: 14)),
-        );
+  Future<void> _submit({required bool connect}) async {
+    final host = _host.text.trim(), user = _user.text.trim();
+    setState(() {
+      _hostError = host.isEmpty ? translate('rdp-bad-address') : null;
+      _userError = user.isEmpty ? translate('rdp-no-user') : null;
+    });
+    if (_hostError != null || _userError != null || _busy) return;
+    _busy = true;
+    // Another computer has maybe another password.
+    final moved = host != d.host || user != d.user;
+    final password = _password.text;
+    d
+      ..host = host
+      ..user = user
+      ..name = _name.text.trim();
+    if (!_remember || moved && password.isEmpty) d.secret = '';
+    if (_remember && password.isNotEmpty) {
+      d.secret = await RdpSecrets.seal(password);
+    }
+    if (_save || !connect) await rdpDevices.save(d);
+    if (!mounted) return;
+    Navigator.pop(context);
+    if (!connect) return;
+    password.isEmpty ? await connectRdp(d) : _start(d, password);
+  }
 
+  Widget _option(String label, bool value, void Function(bool) set) =>
+      CheckboxListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        controlAffinity: ListTileControlAffinity.leading,
+        value: value,
+        onChanged: (v) => setState(() => set(v == true)),
+        title: Text(translate(label), style: const TextStyle(fontSize: 14)),
+      );
+
+  Widget _choice<T>(
+          String label, T value, List<(T, String)> all, void Function(T) set) =>
+      Row(children: [
+        Expanded(
+            flex: 2,
+            child:
+                Text(translate(label), style: const TextStyle(fontSize: 14))),
+        Expanded(
+          flex: 3,
+          child: DropdownButton<(T,)>(
+            isExpanded: true,
+            value: (value,),
+            onChanged: (v) {
+              if (v != null) set(v.$1);
+            },
+            items: [
+              for (final (v, name) in all)
+                DropdownMenuItem(
+                    value: (v,),
+                    child: Text(name,
+                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+        ),
+      ]);
+
+  Future<void> _setSound(bool out, String v) async {
+    if (!out && v == 'here' && !await mayUseMicrophone()) return;
+    if (mounted) setState(() => setRdpSound(d, out, v));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    void close() => Navigator.pop(context);
     return CustomAlertDialog(
-      title: Text(translate(old == null ? 'rdp-add' : 'Edit')),
+      title: Text(translate(_isNew ? 'rdp-add' : 'Edit')),
       contentBoxConstraints: const BoxConstraints(maxWidth: 440),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          DialogTextField(title: translate('Name'), controller: _name),
           DialogTextField(
               title: translate('rdp-address'),
               hintText: 'pc-042 / 10.20.30.40',
-              controller: host,
-              errorText: hostError),
+              controller: _host,
+              errorText: _hostError),
           DialogTextField(
               title: translate(DialogTextField.kUsernameTitle),
               hintText: r'SIRKET\ad.soyad',
-              controller: user,
-              errorText: userError),
+              controller: _user,
+              errorText: _userError),
           PasswordWidget(
-              controller: password,
+              controller: _password,
               autoFocus: false,
-              hintText: old != null && d.secret.isNotEmpty
+              hintText: !_isNew && d.secret.isNotEmpty
                   ? translate('rdp-password-kept')
                   : null),
           const SizedBox(height: 8),
-          option('Remember password', remember, (v) => remember = v),
-          option('rdp-share-text', d.text, (v) => d.text = v),
-          option('rdp-share-files', d.files, (v) => d.files = v),
-          if (isWindows) option('rdp-sound', d.sound, (v) => d.sound = v),
-          option('rdp-plain', d.plain, (v) => d.plain = v),
-          option('rdp-awake', d.awake, (v) => d.awake = v),
-          if (old == null) option('rdp-save', save, (v) => save = v),
+          _option('Remember password', _remember, (v) => _remember = v),
+          _option('rdp-share-text', d.text, (v) => d.text = v),
+          _option('rdp-share-files', d.files, (v) => d.files = v),
+          _option('rdp-plain', d.plain, (v) => d.plain = v),
+          _option('rdp-awake', d.awake, (v) => d.awake = v),
+          if (_isNew) _option('rdp-save', _save, (v) => _save = v),
           const SizedBox(height: 4),
-          DialogTextField(title: translate('Name'), controller: name),
-          const SizedBox(height: 8),
-          Row(children: [
-            Expanded(
-                child: Text(translate('rdp-keyboard'),
-                    style: const TextStyle(fontSize: 14))),
-            DropdownButton<int>(
-              value: rdpLayouts.containsKey(d.layout) ? d.layout : 0,
-              onChanged: (v) => setState(() => d.layout = v ?? 0),
-              items: [
-                for (final MapEntry(key: number, value: label)
-                    in rdpLayouts.entries)
-                  DropdownMenuItem(
-                      value: number, child: Text(translate(label))),
+          _choice(
+              'rdp-keyboard',
+              rdpLayouts.containsKey(d.layout) ? d.layout : 0,
+              [
+                for (final e in rdpLayouts.entries) (e.key, translate(e.value))
               ],
-            ),
-          ]),
-          Row(children: [
-            Expanded(
-                child: Text(translate('Resolution'),
-                    style: const TextStyle(fontSize: 14))),
-            DropdownButton<int>(
-              value: d.screen,
-              onChanged: (v) => setState(() => d.screen = v ?? 0),
-              items: [
-                for (final h in RdpDevice.screens)
-                  DropdownMenuItem(
-                      value: h,
-                      child: Text(h == 0
-                          ? translate('rdp-screen-auto')
-                          : sizeName(h * 16 ~/ 9, h))),
-              ],
-            ),
-          ]),
-          const SizedBox(height: 6),
-          Text('${translate('rdp-share-tip')} ${translate('rdp-fps-tip')}',
-              style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.4,
-                  color: Glass.of(context).textDim)),
+              (v) => setState(() => d.layout = v)),
+          _choice('Resolution', d.screen, rdpScreenChoices(),
+              (v) => setState(() => d.screen = v)),
+          _choice('rdp-scale', d.scale, rdpScaleChoices(),
+              (v) => setState(() => d.scale = v)),
+          for (final out in [true, false])
+            _choice(out ? 'rdp-speaker' : 'rdp-microphone', rdpSoundOf(d, out),
+                rdpSoundChoices(out), (v) => _setSound(out, v)),
         ],
       ),
       actions: [
         dialogButton('Cancel', onPressed: close, isOutline: true),
-        dialogButton(old == null ? 'Connect' : 'Save', onPressed: submit),
+        if (_isNew)
+          dialogButton('Add',
+              onPressed: () => _submit(connect: false), isOutline: true),
+        dialogButton(_isNew ? 'Connect' : 'Save',
+            onPressed: () => _submit(connect: _isNew)),
       ],
-      onSubmit: submit,
+      onSubmit: () => _submit(connect: _isNew),
       onCancel: close,
     );
-  });
+  }
 }
-
 /// As Windows numbers them.
 const rdpLayouts = <int, String>{
   0: 'rdp-keyboard-auto',

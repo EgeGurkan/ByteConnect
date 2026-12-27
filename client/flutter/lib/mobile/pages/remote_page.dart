@@ -21,7 +21,6 @@ import '../../common/widgets/remote_input.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
-import '../../models/session_speed.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
@@ -633,11 +632,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     return WillPopScope(
       onWillPop: () async {
-        if (_showPcKeyboard) {
-          _closePcKeyboard();
-        } else {
-          clientClose(sessionId, gFFI);
-        }
+        // A swipe from the edge happens while working. The menu ends the session.
+        if (_showPcKeyboard) _closePcKeyboard();
         return false;
       },
       child: Scaffold(
@@ -1712,6 +1708,24 @@ void showOptions(
     }
 
     var popupDialogMenus = List<Widget>.empty(growable: true);
+    for (final (title, all) in [
+      ('rdp-speaker', toolbarSpeaker(gFFI)),
+      ('rdp-microphone', toolbarMicrophone(gFFI)),
+    ]) {
+      if (all.isEmpty) continue;
+      popupDialogMenus.add(ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: Text(translate(title)),
+        subtitle:
+            all.where((e) => e.value == e.groupValue).firstOrNull?.child,
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () {
+          close();
+          _chooseOne(title, all);
+        },
+      ));
+    }
     final resolution = getResolutionMenu(gFFI, id);
     if (resolution != null) {
       popupDialogMenus.add(ListTile(
@@ -1748,6 +1762,23 @@ void showOptions(
               popupDialogMenus +
               toggles +
               [privacyModeWidget]),
+    );
+  }, clickMaskDismiss: true, backDismiss: true).then((value) {
+    _disableAndroidSoftKeyboard();
+  });
+}
+
+void _chooseOne(String title, List<TRadioMenu<String>> all) {
+  gFFI.dialogManager.show((setState, close, context) {
+    return CustomAlertDialog(
+      title: Text(translate(title)),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        for (final e in all)
+          getRadio<String>(e.child, e.value, e.groupValue, (v) {
+            close();
+            e.onChanged?.call(v);
+          })
+      ]),
     );
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();
@@ -1793,7 +1824,7 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
       ffi.dialogManager.show((setState, close, context) {
         final children = resolutions
             .map((e) => getRadio<String>(
-                  Text(sizeName(e.width, e.height)),
+                  Text('${e.width}x${e.height}'),
                   '${e.width}x${e.height}',
                   '${display.width}x${display.height}',
                   (value) {

@@ -4,8 +4,10 @@ use ironrdp_cliprdr::{
     backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
     pdu::*,
 };
+use ironrdp_egfx::{encode::*, pdu::{Avc420Region, CapabilitiesAdvertisePdu, CapabilitySet as Way}, server::GraphicsPipelineHandler};
+use ironrdp_pdu::geometry::ExclusiveRectangle;
 use ironrdp_server::{
-    BitmapUpdate, CliprdrServerFactory, Credentials, DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseEvent, PixelFormat,
+    BitmapUpdate, EgfxServerMessage, GfxContext, GfxServerFactory, GfxServerHandle, CliprdrServerFactory, Credentials, DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseEvent, PixelFormat,
     RdpServer, RdpServerDisplay, RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerEventSender, ServerResult, TlsIdentityCtx,
 };
 use serde_json::{json, Value};
@@ -24,6 +26,9 @@ struct Seen {
     files: Vec<FileDescriptor>,
     piece: Vec<u8>,
     to_client: Option<UnboundedSender<ServerEvent>>,
+    screen: Option<UnboundedSender<ServerEvent>>,
+    /// The size that was asked for while the session runs.
+    size: Option<(u16, u16)>,
 }
 
 /// The remote computer. Its screen is red, and on its clipboard is what the test puts there.
@@ -31,6 +36,8 @@ struct Seen {
 struct There {
     seen: Arc<Mutex<Seen>>,
     file: Arc<Vec<u8>>,
+    /// How the screen comes, when not the old way.
+    video: Option<&'static str>,
 }
 
 impl RdpServerInputHandler for There {
@@ -43,7 +50,7 @@ impl RdpServerInputHandler for There {
 }
 
 /// Another shade each time, because what did not change is not sent.
-struct Red(u8);
+struct Red(u8, There, (u16, u16));
 
 #[async_trait::async_trait]
 impl RdpServerDisplayUpdates for Red {
@@ -52,19 +59,88 @@ impl RdpServerDisplayUpdates for Red {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         self.0 = self.0 % 8 + 1;
-        let (w, h) = (NonZeroU16::new(800).unwrap(), NonZeroU16::new(600).unwrap());
-        let data: Vec<u8> = [0, 0, 255 - self.0, 255].repeat(800 * 600);
-        Ok(Some(DisplayUpdate::Bitmap(BitmapUpdate { x: 0, y: 0, width: w, height: h, format: PixelFormat::BgrA32, data: data.into(), stride: NonZeroUsize::new(3200).unwrap() })))
+        let (w, h) = self.1.now();
+        if (w, h) != self.2 {
+            self.2 = (w, h);
+            return Ok(Some(DisplayUpdate::Resize(DesktopSize { width: w, height: h })));
+        }
+        let data: Vec<u8> = [0, 0, 255 - self.0, 255].repeat(w as usize * h as usize);
+        let stride = NonZeroUsize::new(w as usize * 4).unwrap();
+        let (w, h) = (NonZeroU16::new(w).unwrap(), NonZeroU16::new(h).unwrap());
+        Ok(Some(DisplayUpdate::Bitmap(BitmapUpdate { x: 0, y: 0, width: w, height: h, format: PixelFormat::BgrA32, data: data.into(), stride })))
+    }
+}
+
+struct Nothing;
+
+#[async_trait::async_trait]
+impl RdpServerDisplayUpdates for Nothing {
+    async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+        std::future::pending().await
+    }
+}
+
+/// Windows sends its screen this way: as video, or as pieces that lose nothing.
+struct NewWay(There);
+impl ServerEventSender for NewWay {
+    fn set_sender(&mut self, s: UnboundedSender<ServerEvent>) {
+        self.0.seen.lock().unwrap().screen = Some(s);
+    }
+}
+impl GfxServerFactory for NewWay {
+    fn build_gfx_handler(&self, _: GfxContext) -> Box<dyn GraphicsPipelineHandler> {
+        Box::new(Told)
+    }
+}
+struct Told;
+impl GraphicsPipelineHandler for Told {
+    fn capabilities_advertise(&mut self, _: &CapabilitiesAdvertisePdu) {}
+    fn on_ready(&mut self, _: &Way) {}
+}
+
+impl There {
+    fn now(&self) -> (u16, u16) {
+        self.seen.lock().unwrap().size.unwrap_or((800, 600))
+    }
+
+    fn send_new_way(&self, h: GfxServerHandle, how: &str) {
+        until("the new way", || h.lock().unwrap().is_ready());
+        let mut s = h.lock().unwrap();
+        s.resize(800, 600);
+        let id = s.create_surface(800, 600).unwrap();
+        s.map_surface_to_output(id, 0, 0);
+        if how == "video" {
+            assert!(s.supports_avc420());
+            let red = [255, 0, 0, 255].repeat(800 * 600);
+            let data = OpenH264Encoder::new().unwrap().encode(EncodeFrame { data: &red, width: 800, height: 600 }).unwrap();
+            s.try_send_avc420_frame(id, &data, &[Avc420Region::full_frame(800, 600, 22)], 0).unwrap();
+        } else {
+            let data = ironrdp_graphics::clearcodec::ClearCodecEncoder::new().encode(&[0, 0, 255, 255].repeat(800 * 600), 800, 600);
+            s.send_clearcodec_frame(id, ExclusiveRectangle { left: 0, top: 0, right: 800, bottom: 600 }, data, 0).unwrap();
+        }
+        let (channel, all) = (s.channel_id().unwrap(), s.drain_output());
+        let messages = ironrdp_dvc::encode_dvc_messages(channel, all, ironrdp_svc::ChannelFlags::SHOW_PROTOCOL).unwrap();
+        self.seen.lock().unwrap().screen.as_ref().unwrap().send(ServerEvent::Egfx(EgfxServerMessage::SendMessages { messages })).unwrap();
     }
 }
 
 #[async_trait::async_trait]
 impl RdpServerDisplay for There {
     async fn size(&mut self) -> DesktopSize {
-        DesktopSize { width: 800, height: 600 }
+        let (width, height) = self.now();
+        DesktopSize { width, height }
     }
-    async fn updates(&mut self, _: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
-        Ok(Box::new(Red(0)))
+    fn request_layout(&mut self, l: ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout) {
+        let (w, h) = l.monitors()[0].dimensions();
+        self.seen.lock().unwrap().size = Some((w as u16, h as u16));
+    }
+    async fn updates(&mut self, c: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+        if let (Some(h), Some(how)) = (c.gfx_handle, self.video) {
+            let me = self.clone();
+            std::thread::spawn(move || me.send_new_way(h, how));
+            return Ok(Box::new(Nothing));
+        }
+        Ok(Box::new(Red(0, self.clone(), self.now())))
     }
 }
 
@@ -142,7 +218,11 @@ fn folder(name: &str) -> PathBuf {
 
 /// Returns its address. It ends with the test.
 fn computer(name: &str, file: Vec<u8>) -> (String, There) {
-    let there = There { seen: Default::default(), file: Arc::new(file) };
+    computer_with(name, file, None)
+}
+
+fn computer_with(name: &str, file: Vec<u8>, video: Option<&'static str>) -> (String, There) {
+    let there = There { seen: Default::default(), file: Arc::new(file), video };
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let d = folder(&format!("key-{name}"));
     let c = rcgen::generate_simple_self_signed(vec!["made-up".into()]).unwrap();
@@ -158,7 +238,8 @@ fn computer(name: &str, file: Vec<u8>) -> (String, There) {
                 .with_hybrid(id.make_acceptor().unwrap(), id.pub_key.clone())
                 .with_input_handler(t.clone())
                 .with_display_handler(t.clone())
-                .with_cliprdr_factory(Some(Box::new(TheirClip(t))))
+                .with_cliprdr_factory(Some(Box::new(TheirClip(t.clone()))))
+                .with_gfx_factory(video.map(|_| Box::new(NewWay(t)) as Box<dyn GfxServerFactory>))
                 .build();
             s.set_credentials(Some(Credentials { username: "ali".into(), password: "parola".into(), domain: None }));
             s.run().await.ok();
@@ -200,19 +281,14 @@ impl App {
         }
     }
 
-    /// The user looks at the certificate and says yes.
-    fn trusted(host: &str, more: Value) -> Self {
-        let mut a = Self::open(json!({ "host": host }));
-        let c = a.wait("certificate");
-        assert_eq!((c["changed"].clone(), c["print"].as_str().unwrap().len()), (json!(false), 64));
-        a.ask("close", json!({}));
-        let mut v = json!({ "host": host, "trusted": c["print"] });
+    fn at(host: &str, more: Value) -> Self {
+        let mut v = json!({ "host": host });
         v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         Self::open(v)
     }
 }
 
-fn until(what: &str, f: impl Fn() -> bool) {
+fn until(what: &str, mut f: impl FnMut() -> bool) {
     let t = Instant::now();
     while !f() {
         assert!(t.elapsed() < Duration::from_secs(15), "never: {what}");
@@ -223,7 +299,7 @@ fn until(what: &str, f: impl Fn() -> bool) {
 #[test]
 fn a_session_shows_the_picture_and_takes_keys() {
     let (host, there) = computer("whole", vec![]);
-    let mut a = App::trusted(&host, json!({}));
+    let mut a = App::at(&host, json!({}));
     a.wait("connected");
     until("the picture", || a.ask("news", json!({}))["picture"] == true);
     let mut b = vec![0; 800 * 600 * 4];
@@ -256,13 +332,42 @@ fn a_session_shows_the_picture_and_takes_keys() {
 }
 
 #[test]
-fn a_wrong_password_and_another_certificate_are_said() {
+fn the_size_changes_while_the_session_runs() {
+    let (host, there) = computer("size", vec![]);
+    let mut a = App::at(&host, json!({}));
+    a.wait("connected");
+    until("the first picture", || a.ask("news", json!({}))["width"] == 800);
+    a.ask("resize", json!({ "width": 1920, "height": 1080, "scale": 150 }));
+    until("the size over there", || there.now() == (1920, 1080));
+    until("the new picture", || {
+        let n = a.ask("news", json!({}));
+        n["width"] == 1920 && n["height"] == 1080
+    });
+}
+
+/// Without it Windows paints piece by piece.
+#[test]
+fn the_screen_comes_the_new_way() {
+    for how in ["video", "pieces"] {
+        let (host, _t) = computer_with(how, vec![], Some(how));
+        let mut a = App::at(&host, json!({}));
+        a.wait("connected");
+        let mut b = vec![0; 800 * 600 * 4];
+        until(how, || {
+            unsafe { crate::byterdp_picture(a.id.as_i64().unwrap() as i32, b.as_mut_ptr(), b.len()) };
+            let p = &b[(300 * 800 + 400) * 4..][..4];
+            p[2] > 235 && p[0] < 20 && p[1] < 20
+        });
+        a.ask("close", json!({}));
+    }
+}
+
+#[test]
+fn a_wrong_password_and_a_wrong_address_are_said() {
     let (host, _t) = computer("wrong", vec![]);
-    let mut a = App::trusted(&host, json!({ "password": "yanlis" }));
+    let mut a = App::at(&host, json!({ "password": "yanlis" }));
     let c = a.wait("closed");
     assert_eq!(c["why"], "wrong-password", "{c}");
-    let mut a = App::open(json!({ "host": host, "trusted": "0".repeat(64) }));
-    assert_eq!(a.wait("certificate")["changed"], true);
     let mut a = App::open(json!({ "host": "127.0.0.1:1" }));
     let c = a.wait("closed");
     assert_eq!(c["why"], "unreachable", "{c}");
@@ -277,7 +382,7 @@ fn a_wrong_password_and_another_certificate_are_said() {
 fn text_and_files_go_both_ways() {
     let file: Vec<u8> = (0..700_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
     let (host, there) = computer("copy", file.clone());
-    let mut a = App::trusted(&host, json!({}));
+    let mut a = App::at(&host, json!({}));
     a.wait("connected");
     until("the clipboard is ready", || {
         a.ask("put-text", json!({ "text": "yerel\nşöyle" }));
@@ -311,7 +416,7 @@ fn text_and_files_go_both_ways() {
 #[test]
 fn what_the_user_switched_off_does_not_pass() {
     let (host, there) = computer("off", vec![1; 10]);
-    let mut a = App::trusted(&host, json!({ "text": false, "files": false }));
+    let mut a = App::at(&host, json!({ "text": false, "files": false }));
     a.wait("connected");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(a.ask("put-text", json!({ "text": "x" }))["ok"], false);

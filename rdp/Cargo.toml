@@ -11,9 +11,11 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 base64 = "0.22"
-ironrdp-client = { version = "0.3", features = ["rustls", "clipboard"] }
+ironrdp-cfg = "0.5"
+ironrdp-client = { version = "0.3", features = ["rustls", "clipboard", "sound", "rdpdr"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-connector = "0.14"
+ironrdp-egfx = "0.6"
 ironrdp-core = "0.3"
 ironrdp-input = "0.10"
 ironrdp-pdu = "0.12"
@@ -23,10 +25,12 @@ sha2 = "0.10"
 smallvec = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
-# Sound needs a C library that does not build for Android with these tools.
 [target.'cfg(windows)'.dependencies]
-ironrdp-client = { version = "0.3", features = ["sound"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
 
 # A made-up remote computer.
 [dev-dependencies]
@@ -34,7 +38,12 @@ async-trait = "0.1"
 bytes = "1"
 # Without its own picture formats, which Windows does not have.
 ironrdp-rdpsnd = "0.12"
-ironrdp-server = { version = "0.15", default-features = false, features = ["helper", "rustls-aws-lc-rs"] }
+ironrdp-displaycontrol = "0.12"
+ironrdp-dvc = "0.11"
+ironrdp-svc = "0.11"
+ironrdp-egfx = { version = "0.6", features = ["openh264-bundled"] }
+ironrdp-graphics = "0.12"
+ironrdp-server = { version = "0.15", default-features = false, features = ["egfx", "helper", "rustls-aws-lc-rs"] }
 rcgen = "0.14"
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 

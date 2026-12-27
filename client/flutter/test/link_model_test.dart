@@ -64,14 +64,24 @@ void main() {
     expect(renewIdText('ofis-pc'), 'back-to-random-id');
   });
 
-  test('the devices come before the nearby ones, unless somebody moved them', () {
+  test('the lists have their order, unless somebody moved them', () {
     final order = PeerTabModel.defaultOrder;
     expect(order.toSet().length, PeerTabModel.maxTabCount);
-    expect(order.indexOf(PeerTabIndex.group.index),
-        lessThan(order.indexOf(PeerTabIndex.lan.index)));
+    expect([
+      for (final i in order) PeerTabIndex.values[i]
+    ], [
+      PeerTabIndex.recent,
+      PeerTabIndex.fav,
+      PeerTabIndex.lan,
+      PeerTabIndex.group,
+      PeerTabIndex.rdp,
+      PeerTabIndex.bridge,
+      PeerTabIndex.ab
+    ]);
     for (final old in [
       [0, 1, 2, 3, 4, 5],
-      [0, 1, 2, 4, 3, 5]
+      [0, 1, 2, 4, 3, 5],
+      [0, 1, 4, 2, 3, 5, 6]
     ]) {
       expect(PeerTabModel.isFormerDefault(old), true);
     }

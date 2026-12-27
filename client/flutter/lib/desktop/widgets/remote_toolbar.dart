@@ -20,7 +20,6 @@ import 'package:window_size/window_size.dart' as window_size;
 import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
-import '../../models/session_speed.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
@@ -1771,6 +1770,8 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         imageQuality(),
         fps(),
         codec(),
+        oneOf('rdp-speaker', toolbarSpeaker(ffi)),
+        oneOf('rdp-microphone', toolbarMicrophone(ffi)),
         if (ffi.connType == ConnType.defaultConn)
           _ResolutionsMenu(
             id: widget.id,
@@ -2006,6 +2007,22 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                     ffi: ffi))
                 .toList(),
           ));
+
+  Widget oneOf(String title, List<TRadioMenu<String>> all) => all.isEmpty
+      ? const Offstage()
+      : _SubmenuButton(
+          ffi: widget.ffi,
+          child: Text(translate(title)),
+          menuChildren: [
+            for (final e in all)
+              RdoMenuButton<String>(
+                  value: e.value,
+                  groupValue: e.groupValue,
+                  onChanged: e.onChanged,
+                  child: e.child,
+                  ffi: ffi)
+          ],
+        );
 
   codec() {
     return futureBuilder(
@@ -2531,7 +2548,7 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
           groupValue: _groupValue,
           onChanged: (String? value) => _onChanged(value),
           ffi: widget.ffi,
-          child: Text(sizeName(e.width, e.height))))
+          child: Text('${e.width}x${e.height}')))
       .toList();
 
   Resolution? _getBestFitResolution() {

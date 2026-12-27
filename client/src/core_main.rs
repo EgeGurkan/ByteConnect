@@ -739,6 +739,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             // call connection manager to establish connections
             // meanwhile, return true to call flutter window to show control panel
             crate::ui_interface::start_option_status_sync();
+        } else if args[0] == "--privacy-window" {
+            #[cfg(windows)]
+            if let Some(parent) = args.get(1).and_then(|p| p.parse().ok()) {
+                crate::privacy_mode::win_curtain::run(parent);
+            }
+            return None;
         } else if args[0] == "--whiteboard" {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

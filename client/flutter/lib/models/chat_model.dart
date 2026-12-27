@@ -615,7 +615,10 @@ class ChatModel with ChangeNotifier {
 
   void onVoiceCallStarted() {
     _voiceCallStatus.value = VoiceCallStatus.connected;
-    if (isAndroid) {
+    // Only the other microphone, so this one stays off.
+    if (isAndroid &&
+        !bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: 'mic-there')) {
       parent.target?.invokeMethod("on_voice_call_started");
     }
   }

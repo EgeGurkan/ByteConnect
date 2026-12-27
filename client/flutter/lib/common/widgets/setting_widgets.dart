@@ -274,11 +274,8 @@ Future<void> setOtherDefaultSettingOption(String key, String value) {
           : kTerminalClipboardWriteDenied,
     );
   }
-  // These are on until somebody switches them off.
-  if (value.isEmpty &&
-      [kOptionEnableFileCopyPaste, kOptionDisableAudio].contains(key)) {
-    value = 'N';
-  }
+  // It is on until somebody switches it off.
+  if (value.isEmpty && key == kOptionEnableFileCopyPaste) value = 'N';
   return bind.mainSetUserDefaultOption(key: key, value: value);
 }
 

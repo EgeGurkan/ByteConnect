@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/icon.png" alt="Byte Connect icon" width="112" height="112"><br>
   <strong>Byte Connect</strong><br>
-  Remote control, file transfer, messages and virtual LAN rooms for <b>Windows</b> and <b>Android</b>. No account, no server of your own.
+  Remote control, Remote Desktop (RDP), file transfer, messages and virtual LAN rooms for <b>Windows</b> and <b>Android</b>. No account, no server of your own.
 </p>
 
 <p align="center">
@@ -132,13 +132,13 @@ The *Remote Desktop (RDP)* tab connects to a Windows computer that does not have
 - Enter the address and your Windows account once. A saved computer opens with one tap and does not ask again.
 - If the computer is behind a VPN, turn that VPN on first. Android runs one VPN at a time, so leave the LAN rooms of Byte Connect meanwhile.
 - **Copied text and files** can be turned on or off for every computer. They work only if the remote computer allows it too; many companies turn it off.
-- On Windows, Alt+Tab, Alt+F4, the Windows key and Alt+Esc go to the remote computer while its window has the keyboard, and files can be dropped into the window. On a tablet, Alt+Tab works as in [any session](#during-a-session).
-- The remote sound plays on Windows only.
-- The size of the picture follows the window, or is 1080p, 2K or 4K. The FPS are up to the remote Windows, usually 30.
+- On Windows, Alt+Tab, Alt+F4, the Windows key and Alt+Esc go to the remote computer while its window has the keyboard, and files can be dropped into the window. On a tablet they go there as in [any session](#during-a-session).
+- **Speaker and microphone** are chosen for every computer: off, this device or the remote device. The menu of the session changes them for that session, which takes a few seconds. The sound plays on this device and the microphone is off until you choose something else. RDP itself cannot play the sound on both. On Android, RDP needs version 8 or later.
+- The size of the picture follows the window, or is one from 1920x1080 to 3840x2160. More points give more room; *Size of Text and Icons* makes them bigger or smaller. Both can be changed in the menu of the session and are remembered for that computer. The FPS are up to the remote Windows, usually 30.
 - On a slow connection the desktop picture stays away, and the app says so.
 - While a session is open, neither side goes to sleep or locks its screen by itself. For the remote computer the pointer moves one point aside and back when nothing happened for a minute; it can be turned off for every computer. A company may have its own rules about locking.
 - Computers that you opened stand in *Recent Sessions* too, marked **MRDP**.
-- The first time, the app shows the identity (certificate) of the computer and asks before it sends the password. Later it warns only when the identity changed.
+- The app does not ask about the identity (certificate) of the computer, because Windows makes up its own. Use RDP only in networks that you trust or through a VPN.
 
 The connection goes directly to the address that you enter, not through the relays. Ask your company whether other RDP programs are allowed.
 
@@ -156,15 +156,19 @@ Devices that know each other, and members of the same room, can write to each ot
 
 ## During a session
 
-- Sound and microphone are off at the start.
-- **FPS:** the display menu offers 15, 30, 60, 120 and 240 FPS, as far as the screen of the other device can show them. *Automatic* takes the speed of that screen, but not more than your own can show, and 30 FPS when the other device does not say (older versions and phones).
-- **Resolution:** the same menu changes the resolution of the other screen, with 1080p, 2K and 4K where it has them.
+- **Speaker:** the sound plays on both devices until you choose *Mute (Both Devices)*, *On This Device* or *On the Remote Device*; the choice is remembered for every device. Only the speaker of a Windows computer can be silent while its sound plays here. The sound keys of a phone or tablet change its own volume only.
+- **Microphone:** off at the start of every session. *Only This Device* plays your voice through the speaker of the other device; meanwhile its own sound does not come here, or you would hear yourself. *Only the Remote Device* lets you hear the room over there, after somebody there accepted it.
+- **Privacy mode** for Windows computers has two ways. *Black Screen* (Windows 10 2004 or newer) turns the screens black for whoever sits in front of them and locks the mouse and keyboard there, while you see and control everything as usual; Ctrl+P on that keyboard ends it. *Virtual Display* moves the session to a screen that exists only for you.
+- **FPS:** the display menu offers 15, 30, 60, 120 and 240 FPS, as far as the screen of the other device can show them. *Automatic* is 30 FPS. The picture quality beside it changes only how much detail is sent, not the FPS or the resolution.
+- **Resolution:** the same menu changes the resolution of the other screen, to any size that it supports. The choice is remembered for that device, and the screen gets its own size back when the session ends.
 - **Awake:** as long as a session is open, neither device goes to sleep or locks its screen by itself, also when the window is minimized. Turn it off under *Settings*, for each direction.
 - **Slow connection:** the picture becomes simpler first, then the FPS go down. The desktop picture of a Windows computer turns black for that session, and the app says so.
+- **View Only** shows the other screen without sending your mouse and keyboard. **Lock Panning and Zoom** keeps the picture in its place on a touch screen.
 - The session menu can restart, shut down or put the other computer to sleep.
 - On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
-- The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged.
-- **Alt+Tab** of a keyboard on a tablet reaches the other device when Byte Connect is turned on under *Accessibility*. Only this combination is taken over, and only during a session.
+- The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged. The back swipe of Android from the edge does nothing during a session, so it cannot end one by accident.
+- **Esc, Alt+Tab, Alt+F4 and the Windows key** of a keyboard on a tablet reach the other device when Byte Connect is turned on under *Accessibility*. Only Esc and what is pressed together with Alt or the Windows key is taken over, and only during a session.
+- **Alt+F4 with media keys:** some keyboards send "darker" where F4 is printed. Byte Connect knows the Samsung Book Cover Keyboard; for others open *Settings > Teach the F Keys* once and press them.
 - **Rotate** in the display window (the screen icon of the menu) turns the phone or tablet and keeps it that way until you unlock it or the session ends. A tablet with Android 12 or later asks once for *Modify system settings* for this, and gets its own rotation setting back afterwards.
 - To let others control a phone, start *Share Screen* and allow *Input Control* (the accessibility setting of Android). Android shows *Restricted setting* for apps from outside the Play Store: open *Settings › Apps › Byte Connect › ⋮ › Allow restricted settings*.
 

@@ -1,4 +1,4 @@
-﻿param([string]$Out = '')
+param([string]$Out = '')
 . "$PSScriptRoot\env.ps1"
 if (-not $Out) { $Out = "$Root\dist\ByteConnect.apk" }
 $d = $Root; $c = "$d\client"
@@ -19,9 +19,11 @@ New-Item -ItemType Directory -Force $legal | Out-Null
 Copy-Item "$d\LICENSE" "$legal\LICENSE.txt"; Copy-Item "$d\NOTICE.md" $legal; Copy-Item "$d\licenses" $legal -Recurse
 Set-Location -LiteralPath "$c\flutter"
 $env:GRADLE_OPTS = '-Dorg.gradle.jvmargs=-Xmx4g'
+# One from before must not pass for the new one.
+$apk = "$c\flutter\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk"
+Remove-Item $apk -ErrorAction SilentlyContinue
 flutter build apk --release --target-platform android-arm64 --split-per-abi 2>&1 | ForEach-Object { "$_" } |
   Where-Object { $_ -notmatch 'available\)$' } | Select-Object -Last 60 | ForEach-Object { if ($_.Length -gt 400) { $_.Substring(0, 400) } else { $_ } }
-$apk = "$c\flutter\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk"
 if (Test-Path $apk) {
   Copy-Item $apk $Out -Force
   $bt = "$env:ANDROID_HOME\build-tools\35.0.0"

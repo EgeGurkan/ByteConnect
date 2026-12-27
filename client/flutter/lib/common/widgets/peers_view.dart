@@ -18,7 +18,9 @@ import 'package:window_manager/window_manager.dart';
 import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../../models/rdp_model.dart';
 import 'peer_card.dart';
+import 'rdp_devices.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
@@ -137,6 +139,7 @@ class _PeersViewState extends State<_PeersView>
   void initState() {
     windowManager.addListener(this);
     WidgetsBinding.instance.addObserver(this);
+    rdpDevices.addListener(_onRdp);
     super.initState();
   }
 
@@ -144,8 +147,13 @@ class _PeersViewState extends State<_PeersView>
   void dispose() {
     windowManager.removeListener(this);
     WidgetsBinding.instance.removeObserver(this);
+    rdpDevices.removeListener(_onRdp);
     _exit = true;
     super.dispose();
+  }
+
+  void _onRdp() {
+    if (mounted && widget.peerTabIndex == PeerTabIndex.recent) setState(() {});
   }
 
   @override
@@ -203,7 +211,7 @@ class _PeersViewState extends State<_PeersView>
     return ChangeNotifierProvider<Peers>.value(
       value: widget.peers,
       child: Consumer<Peers>(builder: (context, peers, child) {
-        if (peers.peers.isEmpty) {
+        if (peers.peers.isEmpty && _rdp('').isEmpty) {
           gFFI.peerTabModel.setCurrentTabCachedPeers([]);
           return Center(
             child: Column(
@@ -238,6 +246,10 @@ class _PeersViewState extends State<_PeersView>
     );
   }
 
+  /// The RDP computers that belong into this list.
+  List<RdpDevice> _rdp(String search) =>
+      widget.peerTabIndex == PeerTabIndex.recent ? recentRdp(search) : const [];
+
   onVisibilityChanged(VisibilityInfo info) {
     final peerId = _peerId((info.key as ValueKey).value);
     if (info.visibleFraction > 0.00001) {
@@ -260,7 +272,26 @@ class _PeersViewState extends State<_PeersView>
             var peers = snapshot.data!;
             if (peers.length > 1000) peers = peers.sublist(0, 1000);
             gFFI.peerTabModel.setCurrentTabCachedPeers(peers);
-            buildOnePeer(Peer peer, bool isPortrait, {double width = 212}) {
+            final rdp = _rdp(filters[0].value);
+            final count = rdp.length + peers.length;
+            Widget buildRdp(RdpDevice d, bool isPortrait, double width) =>
+                isPortrait
+                    ? RdpTile(d, key: ValueKey('rdp-${d.key}'))
+                    : Obx(() => SizedBox(
+                        key: ValueKey('rdp-${d.key}'),
+                        width: peerCardUiType.value == PeerUiType.list
+                            ? null
+                            : width,
+                        height:
+                            peerCardUiType.value == PeerUiType.grid ? 132 : 56,
+                        child: peerCardUiType.value == PeerUiType.grid
+                            ? RdpCard(d)
+                            : RdpTile(d)));
+            buildOnePeer(int index, bool isPortrait, {double width = 212}) {
+              if (index < rdp.length) {
+                return buildRdp(rdp[index], isPortrait, width);
+              }
+              final peer = peers[index - rdp.length];
               final visibilityChild = VisibilityDetector(
                 key: ValueKey(_cardId(peer.id)),
                 onVisibilityChanged: onVisibilityChanged,
@@ -288,18 +319,18 @@ class _PeersViewState extends State<_PeersView>
             // Simple demo can reproduce this issue.
             final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
                 ? ListView.builder(
-                    itemCount: peers.length,
+                    itemCount: count,
                     itemBuilder: (BuildContext context, int index) {
-                      return buildOnePeer(peers[index], true).marginOnly(
+                      return buildOnePeer(index, true).marginOnly(
                           top: index == 0 ? 0 : space / 2, bottom: space / 2);
                     },
                   )
                 : peerCardUiType.value == PeerUiType.list
                     ? ListView.builder(
                         controller: _scrollController,
-                        itemCount: peers.length,
+                        itemCount: count,
                         itemBuilder: (BuildContext context, int index) {
-                          return buildOnePeer(peers[index], false).marginOnly(
+                          return buildOnePeer(index, false).marginOnly(
                               right: space,
                               top: index == 0 ? 0 : space / 2,
                               bottom: space / 2);
@@ -318,9 +349,9 @@ class _PeersViewState extends State<_PeersView>
                             gridDelegate: SliverGridDelegateWithWrapping(
                                 mainAxisSpacing: space / 2,
                                 crossAxisSpacing: space),
-                            itemCount: peers.length,
+                            itemCount: count,
                             itemBuilder: (BuildContext context, int index) {
-                              return buildOnePeer(peers[index], false,
+                              return buildOnePeer(index, false,
                                   width: width);
                             });
                       }));

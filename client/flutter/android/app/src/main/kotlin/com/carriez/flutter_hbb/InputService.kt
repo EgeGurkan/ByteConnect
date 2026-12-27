@@ -907,25 +907,25 @@ class InputService : AccessibilityService() {
         val info = AccessibilityServiceInfo()
         info.flags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS or FLAG_REPORT_VIEW_IDS
         if (Build.VERSION.SDK_INT >= 33) info.flags = info.flags or FLAG_INPUT_METHOD_EDITOR
-        if (MainActivity.keyTarget != null) {
+        if (MainActivity.keyTarget != null || FunctionRow.isLearning) {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         }
+        shortcuts.clear()
         setServiceInfo(info)
     }
 
-    private var tabTaken = false
+    private val shortcuts = SessionShortcuts()
 
-    /** Android would open its list of apps with Alt+Tab. All other keys go their usual way. */
+    /** Android would go home with the Windows key, close this app with Alt+F4 and so on. */
     override fun onKeyEvent(event: KeyEventAndroid): Boolean {
-        if (event.keyCode != KeyEventAndroid.KEYCODE_TAB) return false
-        val target = MainActivity.keyTarget
-        if (event.action == KeyEventAndroid.ACTION_DOWN && event.repeatCount == 0) {
-            tabTaken = target != null && event.isAltPressed
+        if (FunctionRow.isLearning) {
+            val copy = KeyEventAndroid(event)
+            return FunctionRow.take(copy)
         }
-        if (!tabTaken) return false
-        if (event.action == KeyEventAndroid.ACTION_UP) tabTaken = false
+        val target = MainActivity.keyTarget ?: return false
+        if (!shortcuts.take(event)) return false
         val copy = KeyEventAndroid(event)
-        target?.runOnUiThread { target.dispatchKeyEvent(copy) }
+        target.runOnUiThread { target.dispatchKeyEvent(copy) }
         return true
     }
 

@@ -956,7 +956,7 @@ class _CmControlPanel extends StatelessWidget {
                       color: Colors.white,
                       size: 14,
                     ),
-                    text: "Audio input",
+                    text: "Audio Input",
                     textColor: Colors.white),
               ),
               Expanded(

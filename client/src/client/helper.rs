@@ -14,8 +14,10 @@ pub struct QualityStatus {
 }
 
 #[inline]
-pub fn new_voice_call_request(is_connect: bool) -> Message {
+pub fn new_voice_call_request(is_connect: bool, microphone: u8) -> Message {
     let mut req = VoiceCallRequest::new();
+    req.only_mine = microphone == super::MIC_HERE;
+    req.only_yours = microphone == super::MIC_THERE;
     req.is_connect = is_connect;
     req.req_timestamp = get_time();
     let mut msg = Message::new();

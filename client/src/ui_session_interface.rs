@@ -51,6 +51,7 @@ use crate::client::{
 use crate::common::GrabState;
 use crate::keyboard;
 use crate::{client::Data, client::Interface};
+use crate::client::{MIC_BOTH, MIC_HERE, MIC_OFF, MIC_THERE};
 
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 #[path = "platform/mobile_wheel.rs"]
@@ -391,6 +392,14 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_option(&self, name: String) {
+        if let Some(who) = match name.as_str() {
+            "mic-off" => Some(MIC_OFF),
+            "mic-here" => Some(MIC_HERE),
+            "mic-there" => Some(MIC_THERE),
+            _ => None,
+        } {
+            return self.choose_microphone(who);
+        }
         let msg = self.lc.write().unwrap().toggle_option(name.clone());
         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
         if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
@@ -1621,9 +1630,22 @@ impl<T: InvokeUiSession> Session<T> {
 
     #[inline]
     pub fn request_voice_call(&self) {
-        #[cfg(target_os = "linux")]
-        std::thread::spawn(crate::ipc::start_pa);
-        self.send(Data::NewVoiceCall);
+        self.choose_microphone(MIC_BOTH);
+    }
+
+    fn choose_microphone(&self, who: u8) {
+        let now = self.lc.read().unwrap().microphone;
+        if now == who {
+            return;
+        }
+        if now != MIC_OFF {
+            self.close_voice_call();
+        }
+        if who != MIC_OFF {
+            #[cfg(target_os = "linux")]
+            std::thread::spawn(crate::ipc::start_pa);
+            self.send(Data::NewVoiceCall(who));
+        }
     }
 
     #[inline]
