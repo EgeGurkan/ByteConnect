@@ -422,6 +422,11 @@ class _DesktopTabState extends State<DesktopTab>
   _saveFrame({bool? flush}) async {
     try {
       if (tabType == DesktopTabType.main) {
+        // The small window of the installation is not the one that comes after it.
+        if (controller.state.value.tabs
+            .any((t) => t.key == kTabLabelInstallPage)) {
+          return;
+        }
         await saveWindowPosition(WindowType.Main, flush: flush);
       } else if (kWindowType != null && kWindowId != null) {
         await saveWindowPosition(kWindowType!,

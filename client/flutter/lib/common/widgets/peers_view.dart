@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:math';
 
 import 'package:dynamic_layouts/dynamic_layouts.dart';
 import 'package:flutter/foundation.dart';
@@ -337,14 +336,8 @@ class _PeersViewState extends State<_PeersView>
                         },
                       )
                     : LayoutBuilder(builder: (context, constraints) {
-                        // The cards share the whole row, so no gap is left at its end.
-                        const minWidth = 200.0;
-                        final room = constraints.maxWidth - space;
-                        final columns = max(
-                            1, ((room + space) / (minWidth + space)).floor());
-                        final width =
-                            ((room - space * (columns - 1)) / columns)
-                                .floorToDouble();
+                        final width = cardWidth(
+                            constraints.maxWidth - space, space, count);
                         return DynamicGridView.builder(
                             gridDelegate: SliverGridDelegateWithWrapping(
                                 mainAxisSpacing: space / 2,

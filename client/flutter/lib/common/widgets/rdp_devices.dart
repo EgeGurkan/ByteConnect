@@ -1,7 +1,6 @@
 // Saved computers that are reached over RDP, such as the one at work behind a VPN.
 
 import 'dart:async';
-import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -13,7 +12,7 @@ import '../../models/rdp_model.dart';
 import '../../utils/multi_window_manager.dart';
 import 'dialog.dart';
 import 'glass.dart';
-import 'peer_card.dart' show PeerUiType, peerCardUiType;
+import 'peer_card.dart' show PeerUiType, cardWidth, peerCardUiType;
 import 'peers_view.dart' show peerSearchText;
 import 'rdp_page.dart';
 import 'toolbar.dart' show mayUseMicrophone;
@@ -92,13 +91,10 @@ class _List extends StatelessWidget {
           final shown = shownRdp(all, peerSearchText.value, rdpSort.value);
           // As the cards of the other lists: they share the whole row.
           final space = type == PeerUiType.list ? 8.0 : 12.0;
-          const least = 200.0;
           final room = box.maxWidth - (isDesktop ? 12 : 0);
-          final columns = type == PeerUiType.list
-              ? 1
-              : max(1, ((room + space) / (least + space)).floor());
-          final width =
-              ((room - space * (columns - 1)) / columns).floorToDouble();
+          final width = type == PeerUiType.list
+              ? room.floorToDouble()
+              : cardWidth(room, space, shown.length);
           final card = type == PeerUiType.grid;
           return SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 12),

@@ -33,6 +33,17 @@ enum PeerUiType { grid, tile, list }
 
 final peerCardUiType = PeerUiType.grid.obs;
 
+/// The width of a card in a row with this much room. Cards that fill the row share it, so no gap is left at
+/// its end. Fewer cards keep one size: they would grow and shrink all the time while a window is resized.
+double cardWidth(double room, double space, int count) {
+  const least = 200.0, usual = 220.0;
+  final columns = math.max(1, ((room + space) / (least + space)).floor());
+  final shared = (room - space * (columns - 1)) / columns;
+  if (count <= 0 || count >= columns) return shared.floorToDouble();
+  // All of them still fit beside each other.
+  return math.min(usual, (room - space * (count - 1)) / count).floorToDouble();
+}
+
 bool? hideUsernameOnCard;
 
 class _PeerCard extends StatefulWidget {

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/desktop/widgets/install_directory_confirmation.dart';
@@ -25,7 +26,7 @@ class _InstallPageState extends State<InstallPage> {
 
   _InstallPageState() {
     Get.put<DesktopTabController>(tabController);
-    const label = "install";
+    const label = kTabLabelInstallPage;
     tabController.add(TabInfo(
         key: label,
         label: label,

@@ -2038,6 +2038,10 @@ Future<bool> restoreWindowPosition(WindowType type,
   pos ??= bind.getLocalFlutterOption(k: windowFramePrefix + type.name);
 
   var lpos = LastWindowPosition.loadFromString(pos);
+  // Older versions saved the size of their installation window as the one of the app.
+  if (type == WindowType.Main && lpos?.width == 800 && lpos?.height == 600) {
+    lpos = null;
+  }
   if (lpos == null) {
     debugPrint("No window position saved, trying to center the window.");
     switch (type) {
