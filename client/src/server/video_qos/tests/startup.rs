@@ -22,7 +22,7 @@ fn reply(qos: &mut VideoQoS, delay: u32) {
 fn clean_startup_reaches_the_cap_without_waiting_for_slow_growth() {
     println!("| cap | base RTT ms | ABR | replies to cap | FPS after each reply |");
     println!("|---|---|---|---|---|");
-    for (cap, budget) in [(3, 1), (15, 1), (30, 2), (60, 4), (120, 6)] {
+    for (cap, budget) in [(3, 1), (15, 1), (30, 2), (60, 4), (120, 6), (240, 8)] {
         for base in [10, 150, 300, 600] {
             for abr in [false, true] {
                 let mut qos = session(cap, abr);
@@ -66,7 +66,7 @@ fn an_unclean_startup_reply_disables_faster_growth() {
 #[test]
 fn constrained_startup_does_not_leave_a_large_queue() {
     use super::sim::{self, EncoderModel};
-    for cap in [30, 60, 120] {
+    for cap in [30, 60, 120, 240] {
         for encoder in [EncoderModel::Cbr, EncoderModel::FixedRate] {
             for seed in sim::SEEDS {
                 let mut sc = sim::scenarios()

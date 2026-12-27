@@ -176,6 +176,10 @@ class MainActivity : FlutterActivity() {
     /** A window over this one, such as the list of apps, gets the key-up of what is held here. */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        // Android draws a frame around the whole app as soon as somebody uses a keyboard.
+        if (hasFocus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
+        }
         if (!hasFocus) keys.clear()
     }
 
@@ -503,6 +507,8 @@ class MainActivity : FlutterActivity() {
                     result.success("")
                 }
                 "lan_start" -> startLanBridge(call.arguments as? Boolean ?: false, result)
+                "rdp_seal" -> result.success(RdpSecrets.seal(call.arguments as? String ?: ""))
+                "rdp_unseal" -> result.success(RdpSecrets.unseal(call.arguments as? String ?: ""))
                 "session_keys" -> {
                     sessionKeys = call.arguments as? Boolean ?: false
                     updateKeyTarget()

@@ -174,7 +174,8 @@ customImageQualitySetting() {
           : (v) {
               bind.mainSetUserDefaultOption(key: fpsKey, value: v.toString());
             },
-      showFps: true,
+      // Every session has a menu for it.
+      showFps: false,
       showMoreQuality: true);
 }
 

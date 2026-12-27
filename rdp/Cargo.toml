@@ -1,0 +1,55 @@
+[package]
+name = "byteconnect-rdp"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "The Remote Desktop (RDP) sessions of Byte Connect, built on IronRDP (MIT/Apache-2.0)"
+
+[lib]
+name = "byterdp"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+base64 = "0.22"
+ironrdp-client = { version = "0.3", features = ["rustls", "clipboard"] }
+ironrdp-cliprdr = "0.10"
+ironrdp-connector = "0.14"
+ironrdp-core = "0.3"
+ironrdp-input = "0.10"
+ironrdp-pdu = "0.12"
+ironrdp-tls = "0.3"
+serde_json = "1"
+sha2 = "0.10"
+smallvec = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+
+# Sound needs a C library that does not build for Android with these tools.
+[target.'cfg(windows)'.dependencies]
+ironrdp-client = { version = "0.3", features = ["sound"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+# A made-up remote computer.
+[dev-dependencies]
+async-trait = "0.1"
+bytes = "1"
+# Without its own picture formats, which Windows does not have.
+ironrdp-rdpsnd = "0.12"
+ironrdp-server = { version = "0.15", default-features = false, features = ["helper", "rustls-aws-lc-rs"] }
+rcgen = "0.14"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
+
+# The app must survive a fault in here, so a panic does not end the process.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Every picture passes here.
+[profile.release.package.ironrdp-graphics]
+opt-level = 3
+[profile.release.package.ironrdp-session]
+opt-level = 3
+[profile.release.package.ironrdp-egfx]
+opt-level = 3
+[profile.release.package.ironrdp-bulk]
+opt-level = 3

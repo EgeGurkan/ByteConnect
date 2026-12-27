@@ -205,6 +205,7 @@ class MainService : Service() {
         synchronized(connectedPeers) {
             connectedPeers[id] = watchesScreen
             sessionLocks.hold(true)
+            keepScreenOn()
         }
     }
 
@@ -212,7 +213,21 @@ class MainService : Service() {
         synchronized(connectedPeers) {
             connectedPeers.remove(id)
             if (connectedPeers.isEmpty()) sessionLocks.hold(false)
+            keepScreenOn()
         }
+    }
+
+    // The floating window does it too, but only where Android allows one. A locked phone shows nothing.
+    @Suppress("DEPRECATION")
+    private val screenLock by lazy {
+        powerManager.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "byteconnect:watched")
+            .apply { setReferenceCounted(false) }
+    }
+
+    private fun keepScreenOn() {
+        val on = connectedPeers.containsValue(true) && FFI.getLocalOption("keep-screen-on").lowercase() != "never"
+        if (on && !screenLock.isHeld) screenLock.acquire()
+        if (!on && screenLock.isHeld) screenLock.release()
     }
 
     private fun isScreenWatched() = synchronized(connectedPeers) { connectedPeers.containsValue(true) }
@@ -358,6 +373,7 @@ class MainService : Service() {
         NetworkMonitor.stopHeartbeat(this)
         unregisterReceiver(unlockReceiver)
         sessionLocks.hold(false)
+        if (screenLock.isHeld) screenLock.release()
         checkMediaPermission()
         stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()

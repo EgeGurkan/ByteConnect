@@ -28,6 +28,20 @@ fn bitrate_reduction_precedes_ordinary_fps_reduction() {
 }
 
 #[test]
+fn a_slow_connection_keeps_fifteen_frames_while_the_picture_can_get_poorer() {
+    let mut qos = abr_session();
+    qos.user_custom_fps(1, 240);
+    for _ in 0..12 {
+        qos.user_network_delay(1, 500);
+        assert!(qos.fps() >= SLOW_FPS, "{}", qos.fps());
+    }
+    // A viewer who wants less gets less.
+    qos.user_custom_fps(1, 10);
+    qos.user_network_delay(1, 700);
+    assert_eq!(qos.fps(), 10);
+}
+
+#[test]
 fn unavailable_abr_or_minimum_bitrate_does_not_prevent_fps_reduction() {
     for mode in ["disabled", "unsupported", "minimum"] {
         let mut qos = abr_session();

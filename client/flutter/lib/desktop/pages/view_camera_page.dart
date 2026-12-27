@@ -198,7 +198,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   @override
   void onWindowMinimize() {
     super.onWindowMinimize();
-    WakelockManager.disable(_uniqueKey);
+    // The session goes on, so this computer stays awake. Its sleep would end it.
   }
 
   @override

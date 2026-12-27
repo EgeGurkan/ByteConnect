@@ -26,6 +26,7 @@ Byte Connect is built on the source code of [RustDesk](https://github.com/rustde
 - [How devices find each other](#how-devices-find-each-other)
 - [ID and password](#id-and-password)
 - [LAN Bridge: virtual LAN rooms](#lan-bridge-virtual-lan-rooms)
+- [Remote Desktop (RDP)](#remote-desktop-rdp)
 - [Messages](#messages)
 - [Staying reachable](#staying-reachable)
 - [During a session](#during-a-session)
@@ -124,6 +125,23 @@ Computers and phones in a room see each other at `10.201.x.y` as if they were in
 
 Members can reach the network shares and open ports of your device as in a home network. They **cannot** control it, lock it or shut it down without a session that you allowed. Do not share a room with people you do not know.
 
+## Remote Desktop (RDP)
+
+The *Remote Desktop (RDP)* tab connects to a Windows computer that does not have Byte Connect, such as the one at work. It needs Windows Pro, Enterprise or Server there, with Remote Desktop turned on.
+
+- Enter the address and your Windows account once. A saved computer opens with one tap and does not ask again.
+- If the computer is behind a VPN, turn that VPN on first. Android runs one VPN at a time, so leave the LAN rooms of Byte Connect meanwhile.
+- **Copied text and files** can be turned on or off for every computer. They work only if the remote computer allows it too; many companies turn it off.
+- On Windows, Alt+Tab, Alt+F4, the Windows key and Alt+Esc go to the remote computer while its window has the keyboard, and files can be dropped into the window. On a tablet, Alt+Tab works as in [any session](#during-a-session).
+- The remote sound plays on Windows only.
+- The size of the picture follows the window, or is 1080p, 2K or 4K. The FPS are up to the remote Windows, usually 30.
+- On a slow connection the desktop picture stays away, and the app says so.
+- While a session is open, neither side goes to sleep or locks its screen by itself. For the remote computer the pointer moves one point aside and back when nothing happened for a minute; it can be turned off for every computer. A company may have its own rules about locking.
+- Computers that you opened stand in *Recent Sessions* too, marked **MRDP**.
+- The first time, the app shows the identity (certificate) of the computer and asks before it sends the password. Later it warns only when the identity changed.
+
+The connection goes directly to the address that you enter, not through the relays. Ask your company whether other RDP programs are allowed.
+
 ## Messages
 
 Devices that know each other, and members of the same room, can write to each other. Messages are encrypted from device to device and stored nowhere else. If the other device is off, the message waits on yours. Up to 1000 messages of the last 60 days are kept.
@@ -139,6 +157,10 @@ Devices that know each other, and members of the same room, can write to each ot
 ## During a session
 
 - Sound and microphone are off at the start.
+- **FPS:** the display menu offers 15, 30, 60, 120 and 240 FPS, as far as the screen of the other device can show them. *Automatic* takes the speed of that screen, but not more than your own can show, and 30 FPS when the other device does not say (older versions and phones).
+- **Resolution:** the same menu changes the resolution of the other screen, with 1080p, 2K and 4K where it has them.
+- **Awake:** as long as a session is open, neither device goes to sleep or locks its screen by itself, also when the window is minimized. Turn it off under *Settings*, for each direction.
+- **Slow connection:** the picture becomes simpler first, then the FPS go down. The desktop picture of a Windows computer turns black for that session, and the app says so.
 - The session menu can restart, shut down or put the other computer to sleep.
 - On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
 - The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged.
@@ -155,6 +177,7 @@ Devices that know each other, and members of the same room, can write to each ot
 - A device that is not known here gets only a few connections and little memory, so it cannot keep the others out. It does not learn your ID either.
 - When only certain IDs are allowed, an ID of a device that connected before counts for that very device only. After such a device was set up again, delete its old entry once.
 - On Android, a link of a web page or another app connects to a device only after you said yes.
+- Passwords of saved RDP computers are encrypted by Windows (DPAPI) or by the Android Keystore and can be read on that device only.
 - Every device has its own secret key, created on the first start and stored encrypted.
 - Logs are off by default, and Android cloud backup is disabled for the app.
 
@@ -179,11 +202,12 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 | `client/` | The app, based on RustDesk (Rust, Flutter) |
 | `link/` | Connections between the devices, built on iroh |
 | `lan/` | Network of the LAN rooms, built on EasyTier |
+| `rdp/` | Remote Desktop sessions, built on IronRDP |
 | `scripts/` | Build and release scripts (Windows) |
 | `licenses/` | Licenses of the bundled components and libraries |
 | `third_party/` | Changes to the Flutter SDK, and the Windows drivers for the build (`windows/`, not in this repository) |
 
-**Tools:** Rust 1.75 (`client/`) and stable (`link/`, `lan/`), `cargo-ndk`, Flutter 3.24.5, LLVM 15, vcpkg, Visual Studio 2022 with C++, Android SDK with NDK r28c, JDK 17, Python 3 with `brotli` and `cryptography`. The scripts look for them in the folder of `BYTECONNECT_TOOLS` (default `C:\rdbuild`); the exact places are in [`scripts/env.ps1`](scripts/env.ps1).
+**Tools:** Rust 1.75 (`client/`) and stable (`link/`, `lan/`, `rdp/`), `cargo-ndk`, Flutter 3.24.5, LLVM 15, vcpkg, Visual Studio 2022 with C++, Android SDK with NDK r28c, JDK 17, Python 3 with `brotli` and `cryptography`. The scripts look for them in the folder of `BYTECONNECT_TOOLS` (default `C:\rdbuild`); the exact places are in [`scripts/env.ps1`](scripts/env.ps1).
 
 **Before the first build**
 
@@ -197,8 +221,9 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 
 ```powershell
 .\scripts\build_all.ps1             # dist\ByteConnect.exe and dist\ByteConnect.apk
-.\scripts\build_all.ps1 -NoEngine   # when link/ and lan/ did not change
+.\scripts\build_all.ps1 -NoEngine   # when link/, lan/ and rdp/ did not change
 .\scripts\link.ps1 test             # tests of the connection engine
+.\scripts\rdp.ps1 test              # tests of the Remote Desktop sessions
 ```
 
 **Publish:** raise the version in `client/Cargo.toml`, `client/libs/portable/Cargo.toml`, `client/Cargo.lock` and `client/flutter/pubspec.yaml`, build, then run `python scripts/publish.py`. It signs the files and creates the release that the apps look for. When the libraries changed, run `python scripts/licenses.py` before.
@@ -212,6 +237,7 @@ A fork needs its own update key and repository: change `UPDATE_REPO_OWNER` and `
 | [RustDesk](https://github.com/rustdesk/rustdesk) | 1.5.5 and 27 later fixes | Remote control, files, clipboard |
 | [iroh](https://github.com/n0-computer/iroh) | 1.7.0, slightly changed | Finding devices, encrypted connections |
 | [EasyTier](https://github.com/EasyTier/EasyTier) | 2.7.2 | LAN rooms |
+| [IronRDP](https://github.com/Devolutions/IronRDP) | 0.3 (`ironrdp-client`) | Remote Desktop sessions |
 | [libvpx](https://github.com/webmproject/libvpx) | 1.15.2 with the fix for CVE-2026-2447 | VP8 and VP9 video |
 | [libaom](https://aomedia.googlesource.com/aom) | 3.14.1 | AV1 video |
 | [FFmpeg](https://ffmpeg.org) | 7.1.1 | Hardware H.264 and H.265 |

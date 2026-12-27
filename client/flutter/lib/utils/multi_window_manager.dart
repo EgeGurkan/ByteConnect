@@ -19,6 +19,7 @@ enum WindowType {
   ViewCamera,
   PortForward,
   Terminal,
+  Rdp,
   Unknown
 }
 
@@ -37,6 +38,8 @@ extension Index on int {
         return WindowType.PortForward;
       case 5:
         return WindowType.Terminal;
+      case 6:
+        return WindowType.Rdp;
       default:
         return WindowType.Unknown;
     }
@@ -66,6 +69,7 @@ class RustDeskMultiWindowManager {
   final List<int> _viewCameraWindows = List.empty(growable: true);
   final List<int> _portForwardWindows = List.empty(growable: true);
   final List<int> _terminalWindows = List.empty(growable: true);
+  final List<int> _rdpWindows = List.empty(growable: true);
   final _once = Once();
 
   moveTabToNewWindow(int windowId, String peerId, String sessionId,
@@ -421,6 +425,35 @@ class RustDeskMultiWindowManager {
     return MultiWindowCallResult(windowId, null);
   }
 
+  /// A window for every session. The password goes there directly and is written nowhere.
+  Future<void> newRdp(Map<String, dynamic> device, String password) async {
+    await _once.run('${WindowType.Rdp.index} ${device['key']}', () async {
+      // Windows ends the first session when a second one comes, so the open one is shown.
+      for (final id in _rdpWindows.toList()) {
+        try {
+          if (await DesktopMultiWindow.invokeMethod(
+              id, kWindowEventActiveSession, device['key'])) {
+            return MultiWindowCallResult(id, null);
+          }
+        } catch (e) {
+          debugPrint('rdp window $id: $e');
+        }
+      }
+      final name = device['name'] as String? ?? '';
+      await newSessionWindow(
+          WindowType.Rdp,
+          name.isEmpty ? device['host'] as String : name,
+          jsonEncode({
+            'type': WindowType.Rdp.index,
+            'device': device,
+            'password': password,
+          }),
+          _rdpWindows,
+          false);
+      return MultiWindowCallResult(kInvalidWindowId, null);
+    });
+  }
+
   Future<MultiWindowCallResult> call(
       WindowType type, String methodName, dynamic args) async {
     final wnds = _findWindowsByType(type);
@@ -453,6 +486,8 @@ class RustDeskMultiWindowManager {
         return _portForwardWindows;
       case WindowType.Terminal:
         return _terminalWindows;
+      case WindowType.Rdp:
+        return _rdpWindows;
       case WindowType.Unknown:
         break;
     }
@@ -477,6 +512,10 @@ class RustDeskMultiWindowManager {
         break;
       case WindowType.Terminal:
         _terminalWindows.clear();
+        break;
+      case WindowType.Rdp:
+        _rdpWindows.clear();
+        break;
       case WindowType.Unknown:
         break;
     }
@@ -568,6 +607,8 @@ class RustDeskMultiWindowManager {
   /// `rustDeskWinManager.call(WindowType.Main, kWindowEventHide, {"id": windowId!});`
   Future<void> unregisterActiveWindow(int windowId) async {
     _activeWindows.remove(windowId);
+    // It closes and does not come back.
+    if (_rdpWindows.remove(windowId)) return _notifyActiveWindow();
     if (windowId != kMainWindowId) {
       _inactiveWindows.add(windowId);
     }

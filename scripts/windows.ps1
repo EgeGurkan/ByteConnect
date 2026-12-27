@@ -14,6 +14,8 @@ Copy-Item "$Tools\target-lan\release\ByteConnectLan.exe" $stage -Force
 Copy-Item "$d\third_party\windows\wintun.dll" $stage -Force
 # The connections between the devices (link/).
 Copy-Item "$Tools\target-link-rel\release\bytelink.dll" $stage -Force
+# Remote Desktop sessions (rdp/).
+Copy-Item "$Tools\target-rdp-rel\release\byterdp.dll" $stage -Force
 # Virtual display driver: a computer without a monitor still has a screen to share.
 $u = "$d\third_party\windows\usbmmidd_v2"
 Copy-Item "$u\License.txt", "$u\usbmmidd.cat", "$u\usbmmIdd.inf", "$u\idd_instructions.txt" "$stage\usbmmidd_v2" -Force

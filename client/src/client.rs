@@ -3402,6 +3402,14 @@ impl LoginConfigHandler {
                 BoolOption::No
             })
             .into();
+        } else if name == "pause-wallpaper-now" || name == "resume-wallpaper-now" {
+            // For this session only, because the connection is slow. Nothing is saved.
+            option.pause_wallpaper = (if name == "pause-wallpaper-now" {
+                BoolOption::Yes
+            } else {
+                BoolOption::No
+            })
+            .into();
         } else if name == "pause-wallpaper" {
             config.pause_wallpaper.v = !config.pause_wallpaper.v;
             option.pause_wallpaper = (if config.pause_wallpaper.v {

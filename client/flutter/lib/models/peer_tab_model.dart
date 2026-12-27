@@ -17,13 +17,14 @@ enum PeerTabIndex {
   ab,
   group,
   bridge,
+  rdp,
 }
 
 class PeerTabModel with ChangeNotifier {
   WeakReference<FFI> parent;
   int get currentTab => _currentTab;
   int _currentTab = 0; // index in tabNames
-  static const int maxTabCount = 6;
+  static const int maxTabCount = 7;
   static const List<String> tabNames = [
     'Recent sessions',
     'Favorites',
@@ -31,6 +32,7 @@ class PeerTabModel with ChangeNotifier {
     'Address book',
     'Accessible devices',
     'LAN Bridge',
+    'rdp-title',
   ];
   static const List<IconData> icons = [
     Icons.history_rounded,
@@ -39,6 +41,7 @@ class PeerTabModel with ChangeNotifier {
     Icons.contacts_rounded,
     Icons.devices_rounded,
     Icons.hub_rounded,
+    Icons.desktop_windows_rounded,
   ];
   List<bool> isEnabled = List.from([
     true,
@@ -47,6 +50,7 @@ class PeerTabModel with ChangeNotifier {
     !(bind.isDisableAb() || bind.isDisableAccount()),
     !bind.isDisableGroupPanel(),
     !isWeb && !isIOS,
+    isWindows || isAndroid,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
   List<bool> get isVisibleEnabled => () {
@@ -58,7 +62,7 @@ class PeerTabModel with ChangeNotifier {
       }();
 
   /// The devices of the user stand before those that only happen to be near.
-  static const defaultOrder = [0, 1, 4, 2, 3, 5];
+  static const defaultOrder = [0, 1, 4, 2, 3, 5, 6];
   final List<int> orders = defaultOrder.toList(growable: false);
   List<int> get visibleEnabledOrderedIndexs =>
       orders.where((e) => isVisibleEnabled[e]).toList();
@@ -86,8 +90,10 @@ class PeerTabModel with ChangeNotifier {
       final option = bind.getLocalFlutterOption(k: kOptionPeerTabVisible);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        // Saved before the last tab existed.
-        if (decodeList.length == maxTabCount - 1) decodeList.add(true);
+        // Saved before the last tabs existed.
+        while (decodeList.length >= 5 && decodeList.length < maxTabCount) {
+          decodeList.add(true);
+        }
         if (decodeList.length == _isVisible.length) {
           for (int i = 0; i < _isVisible.length; i++) {
             if (decodeList[i] is bool) {
@@ -106,11 +112,11 @@ class PeerTabModel with ChangeNotifier {
       if (old) option = bind.getLocalFlutterOption(k: _oldTabOrder);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        if (decodeList.length == maxTabCount - 1) {
-          decodeList.add(maxTabCount - 1);
+        final former = old && isFormerDefault(decodeList);
+        while (decodeList.length >= 5 && decodeList.length < maxTabCount) {
+          decodeList.add(decodeList.length);
         }
-        if (decodeList.length == maxTabCount &&
-            !(old && isFormerDefault(decodeList))) {
+        if (decodeList.length == maxTabCount && !former) {
           var sortedList = decodeList.toList();
           sortedList.sort();
           bool valid = true;

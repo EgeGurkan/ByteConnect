@@ -45,6 +45,8 @@ message DisplayInfo {
   bool cursor_embedded = 7;
   Resolution original_resolution = 8;
   double scale = 9;
+  // Byte Connect: pictures a second of this screen, 0 when it is not known.
+  int32 refresh_rate = 120;
 }
 
 message PortForward {

@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common/widgets/lan_bridge.dart';
 import 'package:flutter_hbb/common/widgets/my_group.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
+import 'package:flutter_hbb/common/widgets/rdp_devices.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
@@ -51,9 +52,9 @@ class _PeerTabPageState extends State<PeerTabPage>
     with SingleTickerProviderStateMixin {
   final List<_TabEntry> entries = [
     _TabEntry(
-        RecentPeersView(
+        RecentWithRdp(RecentPeersView(
           menuPadding: _menuPadding(),
-        ), ({dynamic hint}) {
+        )), ({dynamic hint}) {
       if (hint == null) _refreshRecent();
     }),
     _TabEntry(
@@ -89,6 +90,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       ({dynamic hint}) =>
           hint == null ? _refreshBridge() : lanModel.refresh(),
     ),
+    _TabEntry(const RdpDevicesView()),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -673,6 +675,7 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   List<Widget> _landscapeRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    if (model.currentTab == PeerTabIndex.rdp.index) return const [];
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
@@ -709,6 +712,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   /// while tablets (>= 600dp) and PC keep all toolbar icons visible inline.
   List<Widget> _phoneRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    if (model.currentTab == PeerTabIndex.rdp.index) return const [];
     final isBridge = model.currentTab == PeerTabIndex.bridge.index;
     final showSearch =
         !isBridge && (_phoneSearchOpen.value || peerSearchText.value.isNotEmpty);

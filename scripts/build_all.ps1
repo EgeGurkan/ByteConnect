@@ -1,4 +1,4 @@
-﻿# Everything: engines, cores, APK, EXE. -NoEngine leaves link/ and lan/ as they were built last.
+﻿# Everything: engines, cores, APK, EXE. -NoEngine leaves link/, rdp/ and lan/ as they were built last.
 param([switch]$NoEngine)
 . "$PSScriptRoot\env.ps1"
 # The compilers write the place of the source into the programs. So the work happens in a copy at a
@@ -26,6 +26,7 @@ function Show-Part([string[]]$Names) {
 }
 if (-not $NoEngine) {
   (Start-Part 'link-win' 'link.ps1' 'win'), (Start-Part 'link-android' 'link.ps1' 'android') | Wait-Process; Show-Part 'link-win', 'link-android'
+  (Start-Part 'rdp-win' 'rdp.ps1' 'win'), (Start-Part 'rdp-android' 'rdp.ps1' 'android') | Wait-Process; Show-Part 'rdp-win', 'rdp-android'
   (Start-Part 'lan' 'lan.ps1') | Wait-Process; Show-Part 'lan'
 }
 (Start-Part 'core-win' 'core_windows.ps1'), (Start-Part 'core-android' 'core_android.ps1') | Wait-Process; Show-Part 'core-win', 'core-android'

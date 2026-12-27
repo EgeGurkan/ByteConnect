@@ -15,6 +15,7 @@ import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_view_camera_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_port_forward_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';
+import 'package:flutter_hbb/desktop/screen/desktop_rdp_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/models/lan_model.dart';
@@ -99,6 +100,14 @@ Future<void> main(List<String> args) async {
           argument,
           kAppTypeDesktopTerminal,
         );
+        break;
+      case WindowType.Rdp:
+        desktopType = DesktopType.rdp;
+        runMultiWindow(
+          argument,
+          kAppTypeDesktopRdp,
+        );
+        break;
       default:
         break;
     }
@@ -246,6 +255,11 @@ void runMultiWindow(
         params: argument,
       );
       break;
+    case kAppTypeDesktopRdp:
+      widget = DesktopRdpScreen(
+        params: argument,
+      );
+      break;
     default:
       // no such appType
       exit(0);
@@ -294,6 +308,10 @@ void runMultiWindow(
       break;
     case kAppTypeDesktopTerminal:
       await restoreWindowPosition(WindowType.Terminal, windowId: kWindowId!);
+      break;
+    case kAppTypeDesktopRdp:
+      WindowController.fromWindowId(kWindowId!).showTitleBar(true);
+      await restoreWindowPosition(WindowType.Rdp, windowId: kWindowId!);
       break;
     default:
       // no such appType

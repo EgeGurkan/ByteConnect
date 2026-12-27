@@ -21,6 +21,7 @@ import '../../common/widgets/remote_input.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+import '../../models/session_speed.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
@@ -1581,6 +1582,7 @@ void showOptions(
       await toolbarViewStyle(context, id, gFFI);
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI);
+  final fpsRadios = await toolbarFps(context, id, gFFI);
   List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
   List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
   List<TToggleMenu> displayToggles =
@@ -1610,6 +1612,7 @@ void showOptions(
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
     var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
+    final fps = fpsRadios[0].groupValue.obs;
     final radios = [
       for (var e in viewStyleRadios)
         Obx(() => getRadio<String>(
@@ -1638,6 +1641,12 @@ void showOptions(
                     if (v != null) imageQuality.value = v;
                   }
                 : null)),
+      const Divider(color: MyTheme.border),
+      for (final e in fpsRadios)
+        Obx(() => getRadio<String>(e.child, e.value, fps.value, (v) {
+              e.onChanged?.call(v);
+              if (v != null) fps.value = v;
+            })),
       const Divider(color: MyTheme.border),
       for (var e in codecRadios)
         Obx(() => getRadio<String>(
@@ -1784,7 +1793,7 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
       ffi.dialogManager.show((setState, close, context) {
         final children = resolutions
             .map((e) => getRadio<String>(
-                  Text('${e.width}x${e.height}'),
+                  Text(sizeName(e.width, e.height)),
                   '${e.width}x${e.height}',
                   '${display.width}x${display.height}',
                   (value) {

@@ -25,6 +25,7 @@ import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
+import 'package:flutter_hbb/models/session_speed.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
@@ -838,6 +839,7 @@ class FfiModel with ChangeNotifier {
             evt['original_height'] ?? kInvalidResolutionValue.toString()) ??
         kInvalidResolutionValue;
     newDisplay._scale = _pi.scaleOfDisplay(display);
+    newDisplay.refreshRate = _pi.displays[display].refreshRate;
     _pi.displays[display] = newDisplay;
 
     if (!_pi.isSupportMultiUiSession || _pi.currentDisplay == display) {
@@ -1497,6 +1499,9 @@ class FfiModel with ChangeNotifier {
 
     _pi.isSet.value = true;
     stateGlobal.resetLastResolutionGroupValues(peerId);
+    if (!isCache && connType == ConnType.defaultConn) {
+      parent.target?.qualityMonitorModel.onSession();
+    }
 
     if (isDesktop || isWebDesktop) {
       // checkDesktopKeyboardMode may change the keyboard mode if the current
@@ -1651,6 +1656,7 @@ class FfiModel with ChangeNotifier {
     d.width = evt['width'] ?? d.width;
     d.height = evt['height'] ?? d.height;
     d.cursorEmbedded = evt['cursor_embedded'] == 1;
+    d.refreshRate = evt['refresh_rate'] ?? 0;
     d.originalWidth = evt['original_width'] ?? kInvalidResolutionValue;
     d.originalHeight = evt['original_height'] ?? kInvalidResolutionValue;
     d._scale = 1.0;
@@ -1738,6 +1744,7 @@ class FfiModel with ChangeNotifier {
     }
     parent.target!.canvasModel
         .tryUpdateScrollStyle(Duration(milliseconds: 300), null);
+    unawaited(parent.target!.qualityMonitorModel.applyFps());
     notifyListeners();
   }
 
@@ -3950,6 +3957,69 @@ class QualityMonitorModel with ChangeNotifier {
     return ffiModel.direct == false ? '$streamType (TURN)' : streamType;
   }
 
+  // ---- speed ----
+
+  final _slow = SlowLink();
+  int? _askedFps;
+
+  /// The desktop over there is black for this session, because the connection is slow.
+  bool plainNow = false;
+
+  /// How fast the shown screen of the other device is, 0 when it does not say.
+  int get remoteFps {
+    final pi = parent.target?.ffiModel.pi;
+    if (pi == null) return 0;
+    if (pi.currentDisplay == kAllDisplayValue) {
+      return pi.displays.fold(0, (most, d) => max(most, d.refreshRate));
+    }
+    return pi.tryGetDisplayIfNotAllDisplay()?.refreshRate ?? 0;
+  }
+
+  int get _fpsHere =>
+      ui.PlatformDispatcher.instance.views.firstOrNull?.display.refreshRate
+          .round() ??
+      0;
+  int get automatic => automaticFps(remoteFps, _fpsHere);
+
+  /// A new connection. The other side knows nothing of the one before.
+  void onSession() {
+    _slow.reset();
+    _askedFps = null;
+    plainNow = false;
+    unawaited(applyFps());
+  }
+
+  Future<void> applyFps() async {
+    final ffi = parent.target;
+    if (ffi == null || ffi.connType != ConnType.defaultConn) return;
+    try {
+      final option =
+          await bind.sessionGetOption(sessionId: ffi.sessionId, arg: kOptionFps);
+      final fps = wantedFps(option, remoteFps, _fpsHere);
+      if (fps == _askedFps) return;
+      _askedFps = fps;
+      await bind.sessionSetCustomFps(sessionId: ffi.sessionId, fps: fps);
+    } catch (e) {
+      debugPrint('fps: $e');
+    }
+  }
+
+  void _onLink(bool Function() slow) {
+    final ffi = parent.target;
+    if (ffi == null || plainNow || !slow()) return;
+    _slow.reset();
+    if (ffi.connType != ConnType.defaultConn ||
+        ffi.ffiModel.pi.platform != kPeerPlatformWindows ||
+        bind.sessionGetToggleOptionSync(
+            sessionId: ffi.sessionId, arg: 'pause-wallpaper')) {
+      return;
+    }
+    plainNow = true;
+    bind.sessionToggleOption(
+        sessionId: ffi.sessionId, value: 'pause-wallpaper-now');
+    showToast(translate('slow-link-tip'), timeout: const Duration(seconds: 6));
+  }
+
   checkShowQualityMonitor(SessionID sessionId) async {
     final show = await bind.sessionGetToggleOption(
             sessionId: sessionId, arg: 'show-quality-monitor') ==
@@ -3964,6 +4034,8 @@ class QualityMonitorModel with ChangeNotifier {
     try {
       if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
         _data.speed = evt['speed'];
+        // This one comes every second, whatever the connection does.
+        _onLink(_slow.tick);
       }
       if (evt.containsKey('fps') && (evt['fps'] as String).isNotEmpty) {
         final fps = jsonDecode(evt['fps']) as Map<String, dynamic>;
@@ -3988,6 +4060,8 @@ class QualityMonitorModel with ChangeNotifier {
       }
       if (evt.containsKey('delay') && (evt['delay'] as String).isNotEmpty) {
         _data.delay = evt['delay'];
+        final delay = int.tryParse(evt['delay']) ?? 0;
+        _onLink(() => _slow.add(delay));
       }
       if (evt.containsKey('target_bitrate') &&
           (evt['target_bitrate'] as String).isNotEmpty) {
@@ -4498,6 +4572,9 @@ class Display {
   int width = 0;
   int height = 0;
   bool cursorEmbedded = false;
+
+  /// Pictures a second, 0 when the other side does not say.
+  int refreshRate = 0;
   int originalWidth = kInvalidResolutionValue;
   int originalHeight = kInvalidResolutionValue;
   double _scale = 1.0;

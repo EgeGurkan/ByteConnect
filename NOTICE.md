@@ -14,6 +14,7 @@ This file, `LICENSE` and the folder `licenses/` are part of every released `Byte
 | App (`client/`) | [RustDesk 1.5.5](https://github.com/rustdesk/rustdesk), © Purslane Tech Pte. Ltd. | AGPL-3.0 (`LICENSE`, `client/LICENCE`) | Modified, see below |
 | Connections (`link/`, `bytelink.dll`, `libbytelink.so`) | This project, using [iroh 1.7](https://github.com/n0-computer/iroh), © N0, INC. | AGPL-3.0; iroh is MIT or Apache-2.0, parts BSD-3-Clause (`licenses/iroh-MIT.txt`, `licenses/Apache-2.0.txt`, `licenses/iroh-BSD3.txt`) | iroh and its library `netwatch` have small changes in `link/iroh` and `link/netwatch`, marked *Changed for Byte Connect* |
 | LAN rooms (`lan/`, `ByteConnectLan.exe`, `libbytelan.so`) | This project, using [EasyTier 2.7.2](https://github.com/EasyTier/EasyTier) | AGPL-3.0; EasyTier is LGPL-3.0 (`licenses/EasyTier-LGPL-3.0.txt`, which builds on `licenses/GPL-3.0.txt`) | EasyTier is not modified. `lan/` and the build scripts are enough to link the program with a changed EasyTier |
+| Remote Desktop (`rdp/`, `byterdp.dll`, `libbyterdp.so`) | This project, using [IronRDP](https://github.com/Devolutions/IronRDP), © Devolutions Inc. | AGPL-3.0; IronRDP is MIT or Apache-2.0 (`licenses/IronRDP-MIT.txt`, `licenses/Apache-2.0.txt`) | IronRDP is not modified |
 | Password proof | [RustCrypto SPAKE2 0.4](https://github.com/RustCrypto/PAKEs), © Brian Warner and the RustCrypto developers | MIT or Apache-2.0 (`licenses/RustCrypto-PAKEs-MIT.txt`) | Not modified |
 | Virtual network card (`wintun.dll`) | [Wintun](https://www.wintun.net/), © WireGuard LLC | Prebuilt Binaries License (`licenses/Wintun.txt`) | Not modified, signed by its author, and used only through its published interface. Only in the released `ByteConnect.exe`, not in this repository |
 | Virtual display driver (`usbmmidd_v2`) | © Amyuni Technologies Inc., [amyuni.com](https://www.amyuni.com) | Its own license (`licenses/Amyuni-usbmmidd.txt`) | Not modified. Only in the released `ByteConnect.exe`, not in this repository |
@@ -33,7 +34,7 @@ The app uses servers of others, which are not part of it and may change or end a
 
 ## Trademarks
 
-RustDesk, iroh, EasyTier, WireGuard, Wintun, Amyuni, FFmpeg, Flutter, Android, Google, Windows, Microsoft, GitHub, Cloudflare, Nextcloud, Xiaomi and all other names belong to their owners. They are used only to say what a part is or works with. The AGPL gives no right to any name or logo.
+RustDesk, iroh, EasyTier, IronRDP, Devolutions, WireGuard, Wintun, Amyuni, FFmpeg, Flutter, Android, Google, Windows, Microsoft, GitHub, Cloudflare, Nextcloud, Xiaomi and all other names belong to their owners. They are used only to say what a part is or works with. The AGPL gives no right to any name or logo.
 
 ## Video formats
 
@@ -41,7 +42,7 @@ Some video formats, such as H.264 and H.265, may be covered by patents in some c
 
 ## Changes to RustDesk (2026)
 
-Name, icon and interface; connections without a server; proof of the password without sending it; Wake on LAN; sessions that survive a locked phone or a restart; staying reachable; fixed access; messages; LAN rooms; updates from the releases of this project.
+Name, icon and interface; connections without a server; proof of the password without sending it; Wake on LAN; sessions that survive a locked phone or a restart; staying reachable; fixed access; messages; LAN rooms; Remote Desktop (RDP) sessions; updates from the releases of this project.
 
 ## Source code & warranty
 

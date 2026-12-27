@@ -618,7 +618,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowMinimize() {
     super.onWindowMinimize();
-    WakelockManager.disable(_uniqueKey);
+    // The session goes on, so this computer stays awake. Its sleep would end it.
     if (isMacOS) {
       _macOSFullScreenFocusRecovery.cancel();
       _isWindowBlur = true;

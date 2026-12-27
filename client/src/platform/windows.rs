@@ -3227,6 +3227,20 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
     }
 }
 
+/// How often the screen shows a new picture, 0 when Windows does not know.
+pub fn refresh_rate(name: &str) -> i32 {
+    let device_name = str_to_device_name(name);
+    unsafe {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if EnumDisplaySettingsW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
+            return 0;
+        }
+        // 1 stands for the usual one of the hardware.
+        if dm.dmDisplayFrequency > 1 { dm.dmDisplayFrequency.min(1000) as _ } else { 0 }
+    }
+}
+
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
     let device_name = str_to_device_name(name);
     unsafe {

@@ -13,6 +13,7 @@ import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/session_files.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/session_speed.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
@@ -909,6 +910,36 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
   ], ownedActionIds: _kToolbarImageQualityActionIds);
 }
 
+/// Pictures a second: what the screen of the other device can show.
+Future<List<TRadioMenu<String>>> toolbarFps(
+    BuildContext context, String id, FFI ffi) async {
+  final quality = ffi.qualityMonitorModel;
+  final choices = fpsChoices(quality.remoteFps);
+  final option =
+      await bind.sessionGetOption(sessionId: ffi.sessionId, arg: kOptionFps);
+  final chosen = choices.contains(int.tryParse(option ?? '')) ? option! : '';
+  onChanged(String? value) async {
+    if (value == null) return;
+    await bind.sessionPeerOption(
+        sessionId: ffi.sessionId, name: kOptionFps, value: value);
+    await quality.applyFps();
+  }
+
+  return [
+    TRadioMenu<String>(
+        child: Text('${translate('Auto')} (${quality.automatic} FPS)'),
+        value: '',
+        groupValue: chosen,
+        onChanged: onChanged),
+    for (final f in choices)
+      TRadioMenu<String>(
+          child: Text('$f FPS'),
+          value: '$f',
+          groupValue: chosen,
+          onChanged: onChanged),
+  ];
+}
+
 Future<List<TRadioMenu<String>>> toolbarCodec(
     BuildContext context, String id, FFI ffi) async {
   final sessionId = ffi.sessionId;
@@ -1125,11 +1156,18 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   // wallpaper
   if (isDefaultConn && pi.platform == kPeerPlatformWindows) {
     final option = 'pause-wallpaper';
+    final saved =
+        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     v.add(TToggleMenu(
-        value:
-            bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option),
+        value: saved || ffi.qualityMonitorModel.plainNow,
         onChanged: (value) {
           if (value == null) return;
+          // Turned on by itself for a slow connection, and not wanted.
+          if (!value && ffi.qualityMonitorModel.plainNow && !saved) {
+            bind.sessionToggleOption(
+                sessionId: sessionId, value: 'resume-wallpaper-now');
+            return;
+          }
           bind.sessionToggleOption(sessionId: sessionId, value: option);
         },
         child: Text(translate('Pause or remove wallpaper'))));

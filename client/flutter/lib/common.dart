@@ -111,6 +111,7 @@ enum DesktopType {
   fileTransfer,
   viewCamera,
   terminal,
+  rdp,
   cm,
   portForward,
 }
@@ -991,7 +992,9 @@ void showToast(String text,
     {Duration timeout = const Duration(seconds: 3),
     Alignment alignment = const Alignment(0.0, 0.8),
     String title = ''}) {
-  if (floatingNotices.hostMounted) {
+  // On a phone the place for notices is on the first page, and a session covers that.
+  final covered = isAndroid && (globalKey.currentState?.canPop() ?? false);
+  if (floatingNotices.hostMounted && !covered) {
     floatingNotices.show(title: title, message: text, duration: timeout);
     return;
   }
@@ -3099,6 +3102,8 @@ String getWindowName({WindowType? overrideType}) {
       return "${translate('window-ports')} - $name";
     case WindowType.RemoteDesktop:
       return "${translate('window-desktop')} - $name";
+    case WindowType.Rdp:
+      return "RDP - $name";
     default:
       break;
   }

@@ -7,9 +7,10 @@ New-Item -ItemType Directory -Force $jni, "$d\dist" | Out-Null
 $strip = "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe"
 Copy-Item "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so" $jni -Force
 Copy-Item "$Tools\target-android\aarch64-linux-android\release\liblibrustdesk.so" "$jni\librustdesk.so" -Force
-Copy-Item "$Tools\target-lan-android\aarch64-linux-android\release\libbytelan.so", "$Tools\target-link-android\aarch64-linux-android\release\libbytelink.so" $jni -Force
+Copy-Item "$Tools\target-lan-android\aarch64-linux-android\release\libbytelan.so", "$Tools\target-link-android\aarch64-linux-android\release\libbytelink.so", "$Tools\target-rdp-android\aarch64-linux-android\release\libbyterdp.so" $jni -Force
 & $strip --strip-unneeded "$jni\libbytelan.so"
 & $strip --strip-unneeded "$jni\libbytelink.so"
+& $strip --strip-unneeded "$jni\libbyterdp.so"
 & $strip --strip-unneeded "$jni\librustdesk.so"; "strip $LASTEXITCODE"
 # The licenses have to come with the app.
 $legal = "$c\flutter\android\app\src\main\assets\legal"

@@ -869,7 +869,12 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                 ((d.width() as f64) / scale).round() as usize,
                 (d.height() as f64 / scale).round() as usize,
             );
+            #[cfg(windows)]
+            let refresh_rate = crate::platform::refresh_rate(&display_name);
+            #[cfg(not(windows))]
+            let refresh_rate = 0;
             DisplayInfo {
+                refresh_rate,
                 x: d.origin().0 as _,
                 y: d.origin().1 as _,
                 width: d.width() as _,
