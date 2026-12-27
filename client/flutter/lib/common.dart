@@ -32,6 +32,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
+import 'common/widgets/link_question.dart';
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
@@ -2384,6 +2385,41 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   return false;
 }
 
+Future<void> _openMobileLink(String id, String? command,
+    {required bool forceRelay,
+    required String? password,
+    required String loginMethod}) async {
+  final yes = await askAboutLink(Get.context!, id,
+      question: translate('link-question-tip'),
+      yes: translate('Connect'),
+      no: translate('Cancel'));
+  if (!yes) return;
+
+  // Determine connection type based on command
+  if (command == '--file-transfer') {
+    connect(Get.context!, id,
+        loginMethod: loginMethod,
+        isFileTransfer: true, forceRelay: forceRelay, password: password);
+  } else if (command == '--view-camera') {
+    connect(Get.context!, id,
+        loginMethod: loginMethod,
+        isViewCamera: true, forceRelay: forceRelay, password: password);
+  } else if (command == '--terminal') {
+    connect(Get.context!, id,
+        loginMethod: loginMethod,
+        isTerminal: true, forceRelay: forceRelay, password: password);
+  } else if (command == '--terminal-admin') {
+    setEnvTerminalAdmin();
+    connect(Get.context!, id,
+        loginMethod: loginMethod,
+        isTerminal: true, forceRelay: forceRelay, password: password);
+  } else {
+    // Default to remote desktop for '--connect', '--play', or direct connection
+    connect(Get.context!, id,
+        loginMethod: loginMethod, forceRelay: forceRelay, password: password);
+  }
+}
+
 List<String>? urlLinkToCmdArgs(Uri uri) {
   String? command;
   String? id;
@@ -2485,30 +2521,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     final forceRelay = queryParameters["relay"] != null;
     final password = queryParameters["password"];
     final loginMethod = requestApproval ? 'request-approval' : '';
-
-    // Determine connection type based on command
-    if (command == '--file-transfer') {
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isFileTransfer: true, forceRelay: forceRelay, password: password);
-    } else if (command == '--view-camera') {
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isViewCamera: true, forceRelay: forceRelay, password: password);
-    } else if (command == '--terminal') {
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
-    } else if (command == '--terminal-admin') {
-      setEnvTerminalAdmin();
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
-    } else {
-      // Default to remote desktop for '--connect', '--play', or direct connection
-      connect(Get.context!, id,
-          loginMethod: loginMethod, forceRelay: forceRelay, password: password);
-    }
+    _openMobileLink(id, command,
+        forceRelay: forceRelay, password: password, loginMethod: loginMethod);
     return null;
   }
 

@@ -83,6 +83,21 @@ pub fn parse(mac: &str) -> Option<[u8; 6]> {
     (b != [0; 6] && b[0] & 1 == 0).then_some(b)
 }
 
+/// More than any computer has network cards. A longer list would only flood the home network.
+const MOST_MACS: usize = 25;
+const MOST_TARGETS: usize = 16;
+
+fn packets(macs: &[String]) -> Vec<Vec<u8>> {
+    let mut all: Vec<_> = Vec::new();
+    // The same one twice takes no place away from another.
+    for m in macs.iter().filter_map(|m| parse(m)) {
+        if all.len() < MOST_MACS && !all.contains(&m) {
+            all.push(m);
+        }
+    }
+    all.into_iter().map(packet).collect()
+}
+
 pub fn packet(mac: [u8; 6]) -> Vec<u8> {
     [vec![0xff; 6], mac.repeat(16)].concat()
 }
@@ -91,7 +106,7 @@ pub fn packet(mac: [u8; 6]) -> Vec<u8> {
 /// limited broadcast (ports 9 and 7), and any matching target IP. Returns false when no
 /// real LAN interface or valid MAC is available.
 pub fn send_on_lans(macs: &[String], lans: &[LanNet], target_ips: &[Ipv4Addr]) -> bool {
-    let packets: Vec<_> = macs.iter().filter_map(|m| parse(m)).map(packet).collect();
+    let packets = packets(macs);
     if packets.is_empty() || lans.is_empty() {
         return false;
     }
@@ -112,10 +127,8 @@ pub fn send_on_lans(macs: &[String], lans: &[LanNet], target_ips: &[Ipv4Addr]) -
             if slash24 != bcast {
                 sent |= s.send_to(p, (slash24, 9)).is_ok();
             }
-            for tip in target_ips {
-                if net.contains(*tip) {
-                    sent |= s.send_to(p, (*tip, 9)).is_ok();
-                }
+            for tip in target_ips.iter().filter(|t| net.contains(**t)).take(MOST_TARGETS) {
+                sent |= s.send_to(p, (*tip, 9)).is_ok();
             }
         }
     }
@@ -146,6 +159,10 @@ mod tests {
         }
         let p = packet([2, 0, 0, 0, 0, 1]);
         assert_eq!((p.len(), &p[..7], &p[96..]), (102, &[255, 255, 255, 255, 255, 255, 2][..], &[2, 0, 0, 0, 0, 1][..]));
+        let many: Vec<String> = (0..=255u8).map(|i| format!("02:00:00:00:00:{i:02x}")).collect();
+        assert_eq!((packets(&many).len(), packets(&vec![many[1].clone(); 90]).len()), (25, 1), "nobody floods the network");
+        let last = [vec![many[1].clone(); 90], vec![many[2].clone()]].concat();
+        assert_eq!(packets(&last).len(), 2, "a repeated one hides no other");
         assert!(!send(&["x".into()], &[]));
         assert!(!send_on_lans(&["02:00:00:00:00:01".into()], &[], &[]));
     }

@@ -782,7 +782,7 @@ impl Engine {
 
     /// Whether this ID belongs to a device that this one knows by its key, and `node` is another one. An
     /// ID is only a name: anybody can take it while the real device is away.
-    fn is_other_device(&self, id: &str, node: &str) -> bool {
+    pub(crate) fn is_other_device(&self, id: &str, node: &str) -> bool {
         let id = canonical(id);
         let known = self.book.lock().unwrap().device(&id).filter(|d| d.known && !d.node.is_empty()).map(|d| d.node.clone());
         if let Some(known) = known {

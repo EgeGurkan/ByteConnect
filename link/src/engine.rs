@@ -75,6 +75,10 @@ const MAX_STRANGERS: usize = 64;
 /// Connections that one of them may have at the same time. After a restart of it the old ones still
 /// look alive for some seconds.
 const MAX_OF_ONE_STRANGER: usize = 4;
+/// What a connection may hold here before anybody read it, and how many streams it may have open. A
+/// device that nobody knows needs little. Without a limit it could fill the memory of this one.
+const FROM_STRANGER: (u32, u32) = (2 << 20, 32);
+const FROM_KNOWN: (u32, u32) = (32 << 20, 200);
 /// When a device that did not answer is tried again, in seconds.
 const TRY_AGAIN: [u64; 6] = [5, 15, 30, 60, 120, 300];
 const STUN: [&str; 3] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302", "stun.nextcloud.com:3478"];
@@ -273,14 +277,21 @@ pub fn is_private(ip: IpAddr) -> bool {
     }
 }
 
-fn transport() -> QuicTransportConfig {
+pub(crate) fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_idle_timeout(Some(VarInt::from_u32(20_000).into()))
-        .max_concurrent_bidi_streams(200u32.into())
+        .max_concurrent_bidi_streams(FROM_STRANGER.1.into())
         .max_concurrent_uni_streams(0u32.into())
         .stream_receive_window((8u32 << 20).into())
+        .receive_window(FROM_STRANGER.0.into())
         .send_window(8 << 20)
         .build()
+}
+
+/// A device that is known, or that this one called, may do more at the same time.
+fn trust(c: &Connection) {
+    c.set_receive_window(FROM_KNOWN.0.into());
+    c.set_max_concurrent_bi_streams(FROM_KNOWN.1.into());
 }
 
 pub fn no(e: &str) -> Value {
@@ -494,6 +505,12 @@ impl Engine {
         }
         *n = (Some(now), n.1 + 1);
         true
+    }
+
+    /// As if somebody had left a note under this ID that leads to `node`.
+    #[cfg(test)]
+    pub(crate) fn forged_note(&self, id: &str, node: EndpointId) {
+        self.looked.lock().unwrap().insert(canonical(id), (Some((node, vec![])), Instant::now()));
     }
 
     #[cfg(test)]
@@ -1019,6 +1036,9 @@ impl Engine {
             c.close(4u32.into(), b"busy");
             return false;
         }
+        if meant {
+            trust(c);
+        }
         self.used.lock().unwrap().insert(node, Instant::now());
         slot.came.notify_waiters();
         self.member_is_back(node);
@@ -1092,7 +1112,12 @@ impl Engine {
     }
 
     async fn handle(self: &Arc<Self>, c: &Connection, mut s: SendStream, mut r: RecvStream) -> Result<()> {
-        let most = if self.is_known(&c.remote_id()) { wire::MAX_NOTE } else { wire::MAX_FROM_STRANGER };
+        let known = self.is_known(&c.remote_id());
+        if known {
+            // It may have become known on this very connection.
+            trust(c);
+        }
+        let most = if known { wire::MAX_NOTE } else { wire::MAX_FROM_STRANGER };
         let mut call: Call = match wire::receive(&mut r, most).await {
             Ok(call) => call,
             Err(e) => {
@@ -1115,22 +1140,30 @@ impl Engine {
             "lan" => return self.lan_called(c, call.v, s, r).await,
             // The ID may have moved on to another device, and this one still has an old note.
             "hi" | "desk" if call.v["to"].as_str().map_or(false, |to| canonical(to) != canonical(&me.id)) => wire::send(&mut s, &no("moved")).await?,
+            // Whoever does not know the ID does not hear it here. The note of a room names the keys of its
+            // members, and the ID is where somebody would try passwords.
+            "hi" if !known && !call.v["to"].is_string() => wire::send(&mut s, &json!({ "ok": true })).await?,
             "hi" => wire::send(&mut s, &json!({ "ok": true, "id": me.id })).await?,
             "desk" => {
                 if me.desk == 0 {
                     return wire::send(&mut s, &no("not-sharing")).await;
                 }
-                let sure = if me.check_ids { self.is_sure(c.remote_id(), &call.from).await } else { false };
+                // What it says about itself ends up in a log and on the screen.
+                let from: String = call.from.chars().filter(|c| !c.is_control()).take(100).collect();
+                // Anybody can leave a note under an ID. One that belongs to a device that this one knows by its
+                // key counts for that device only.
+                let sure = me.check_ids && !self.is_other_device(&from, &who) && self.is_sure(c.remote_id(), &from).await;
                 let Ok(mut tcp) = TcpStream::connect(("127.0.0.1", me.desk)).await else {
                     return wire::send(&mut s, &no("not-sharing")).await;
                 };
-                let from = c.paths().iter().find(|p| p.is_selected()).and_then(|p| match p.remote_addr() {
+                let at = c.paths().iter().find(|p| p.is_selected()).and_then(|p| match p.remote_addr() {
                     TransportAddr::Ip(a) => Some(a.to_string()),
                     _ => None,
                 });
-                let line = json!({ "k": me.desk_token, "from": call.from, "node": who, "friend": friend, "sure": sure, "at": from });
+                let line = json!({ "k": me.desk_token, "from": from, "node": who, "friend": friend, "sure": sure, "at": at });
                 wire::write_line(&mut tcp, &line).await?;
-                wire::send(&mut s, &json!({ "ok": true, "id": me.id })).await?;
+                let told = (known || call.v["to"].is_string()).then_some(me.id);
+                wire::send(&mut s, &json!({ "ok": true, "id": told })).await?;
                 s.set_priority(10).ok();
                 return self.carry_app(c, s, r, tcp).await;
             }
@@ -2086,6 +2119,9 @@ impl Engine {
             }
             new
         };
+        if let Some(c) = self.live(node) {
+            trust(&c);
+        }
         self.touch.lock().unwrap().values_mut().for_each(|t| t.next = None);
         self.news();
         json!({ "ok": true, "new": new })

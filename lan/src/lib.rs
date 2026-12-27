@@ -26,6 +26,8 @@ use uuid::Uuid;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(windows)]
+pub mod account;
+#[cfg(windows)]
 pub mod multi;
 
 /// The name of the virtual adapter in Windows. The rooms share it, because they use the same name.
@@ -267,13 +269,15 @@ pub fn is_shared() -> bool {
     unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0 }
 }
 
-/// Opens what this computer shares with everybody to the rooms, or puts everything back. See `share.ps1`.
+/// Lets the rooms at what this computer shares, or puts everything back. Without a password only where
+/// the account of this computer has none. See `share.ps1`.
 #[cfg(windows)]
 pub fn share(on: bool) {
     use std::{io::Write, os::windows::process::CommandExt};
-    static NOW: Mutex<Option<bool>> = Mutex::new(None);
+    static NOW: Mutex<(Option<(bool, bool)>, account::Watch)> = Mutex::new((None, account::Watch::new()));
     let mut now = NOW.lock().unwrap();
-    if now.replace(on) == Some(on) {
+    let open = on && now.1.is_open();
+    if now.0.replace((on, open)) == Some((on, open)) {
         return;
     }
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -287,7 +291,7 @@ pub fn share(on: bool) {
     if let Ok(mut c) = shell {
         // Read from its input, an empty line ends a command. The whole script goes in as one.
         let script: Vec<&str> = include_str!("share.ps1").lines().filter(|l| !l.trim().is_empty()).collect();
-        let text = format!("$On = ${on}; & {{\n{}\n}}\n\nexit\n", script.join("\n"));
+        let text = format!("$On = ${on}; $Open = ${open}; & {{\n{}\n}}\n\nexit\n", script.join("\n"));
         c.stdin.take().map(|mut i| i.write_all(text.as_bytes()));
         c.wait().ok();
     }

@@ -414,8 +414,11 @@ async fn a_stranger_gets_to_the_door_and_no_further() {
     let c = evil.reach(b.node().parse().unwrap(), &addrs(&b)).await.unwrap();
     // The app asks for the password behind this door.
     assert_eq!(evil.ask(&c, "desk", json!({ "to": "phone" })).await.unwrap().2["ok"], true);
-    let hi = evil.ask(&c, "hi", Value::Null).await.unwrap().2;
+    let hi = evil.ask(&c, "hi", json!({ "to": "phone" })).await.unwrap().2;
     assert_eq!(hi, json!({ "ok": true, "id": "phone" }), "no name, no user, no rooms");
+    // Whoever has only the public key does not learn the ID.
+    assert_eq!(evil.ask(&c, "hi", Value::Null).await.unwrap().2, json!({ "ok": true }));
+    assert!(evil.ask(&c, "desk", Value::Null).await.unwrap().2["id"].is_null());
     let rid = room(&b, json!({ "do": "status" }))["rooms"][0]["rid"].clone();
     let calls = [
         ("hello", json!({ "id": "phone" })), ("say", json!([])), ("wake", json!({ "macs": ["02:00:00:00:00:01"] })), ("lan", json!({ "rid": rid })),
@@ -1570,6 +1573,90 @@ async fn the_network_is_not_started_afresh_again_and_again() {
     let a = dev(settings("pc")).await;
     assert!(a.may_nudge());
     assert!(!a.may_nudge() && !a.may_nudge());
+}
+
+/// The packets are really on the network when a helper is asked by a member that knows it by the room only.
+/// Listens on the port for wake packets. `cargo test wake_packets_go_out -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn wake_packets_go_out_for_every_address() {
+    let ears = tokio::net::UdpSocket::bind("0.0.0.0:9").await.unwrap();
+    let probe = dev(settings("probe")).await;
+    let ip = probe.own_lans()[0].ip;
+    let helper = dev(Settings { lan_nets: Some(vec![format!("{ip}/24")]), ..settings("helper") }).await;
+    let phone = dev(Settings { lan_nets: Some(vec![]), ..settings("phone") }).await;
+    hear(&phone, &helper).await;
+    room(&helper, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }));
+    assert_eq!(room(&phone, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    let c = phone.live(helper.node().parse().unwrap()).unwrap();
+    let macs: Vec<String> = (1..=20).map(|i| format!("02:00:00:00:00:{i:02x}")).collect();
+    let r = phone.ask(&c, "wake", json!({ "id": "pc", "macs": macs, "addrs": [format!("{ip}:21287")] })).await.unwrap().2;
+    assert_eq!(r["ok"], true, "{r}");
+    let (mut seen, mut b) = (std::collections::BTreeSet::new(), [0; 200]);
+    while let Ok(Ok((n, _))) = timeout(Duration::from_secs(1), ears.recv_from(&mut b)).await {
+        assert_eq!(n, 102);
+        seen.insert(b[11]);
+    }
+    assert_eq!(seen.len(), 20, "{seen:?}");
+}
+
+/// Only some IDs are allowed. Somebody leaves a note of its own under one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forged_note_does_not_pass_as_an_allowed_device() {
+    let (port, mut first) = echo(true).await;
+    let host = dev(Settings { desk: port, desk_token: "door".into(), check_ids: true, ..settings("host") }).await;
+    let (office, evil) = (dev(settings("office")).await, dev(settings("office")).await);
+    let mut sure = Vec::new();
+    // Nobody knows the office yet, so the note is all there is. Then the real one had a session.
+    for (who, known) in [(&office, false), (&evil, true), (&office, true)] {
+        if known {
+            host.call(json!({ "op": "paired", "id": "office", "node": office.node(), "name": "o", "os": "Windows" })).await;
+        }
+        host.forged_note("office", who.node().parse().unwrap());
+        hear(who, &host).await;
+        let (_t, r) = enter(who, "host", None).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let line: Value = serde_json::from_str(&first.recv().await.unwrap()).unwrap();
+        sure.push(line["sure"] == true);
+    }
+    assert_eq!(sure, [true, false, true]);
+}
+
+/// A device that nobody knows opens as much as it can and sends without an end, while nobody reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_cannot_fill_the_memory_with_unread_data() {
+    use iroh::{endpoint::presets, Endpoint, RelayMode};
+    let end = || async {
+        let b = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).alpns(vec![crate::engine::ALPN.to_vec()]);
+        b.transport_config(crate::engine::transport()).bind().await.unwrap()
+    };
+    let (evil, victim) = (end().await, end().await);
+    let v = victim.clone();
+    let held = tokio::spawn(async move { v.accept().await.unwrap().await.unwrap() });
+    let at = victim.addr().ip_addrs().find(|a| a.is_ipv4()).copied().unwrap();
+    let c = evil.connect(iroh::EndpointAddr::from_parts(victim.id(), [iroh::TransportAddr::Ip(at)]), crate::engine::ALPN).await.unwrap();
+    let _held = held.await.unwrap();
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (mut streams, mut work) = (0, tokio::task::JoinSet::new());
+    while let Ok(Ok((mut s, r))) = timeout(Duration::from_millis(300), c.open_bi()).await {
+        streams += 1;
+        let sent = sent.clone();
+        work.spawn(async move {
+            let _r = r;
+            // Enough to see it, and not enough to hurt the computer that runs the test.
+            while sent.load(std::sync::atomic::Ordering::SeqCst) < 256 << 20 {
+                match s.write(&[7; 64 << 10]).await {
+                    Ok(n) => sent.fetch_add(n, std::sync::atomic::Ordering::SeqCst),
+                    Err(_) => return,
+                };
+            }
+        });
+    }
+    sleep(Duration::from_secs(3)).await;
+    let sent = sent.load(std::sync::atomic::Ordering::SeqCst) >> 20;
+    println!("Mbit check: {streams} streams, {sent} MB taken without a reader");
+    // What the sender itself still holds counts too.
+    assert!(streams <= 32 && sent <= 16, "{streams} streams, {sent} MB");
 }
 
 /// Needs the internet. `cargo test notes_that_cannot -- --ignored --nocapture`

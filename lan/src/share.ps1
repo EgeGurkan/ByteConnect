@@ -1,5 +1,6 @@
-# Folders and printers that somebody shares with everybody are open to a room without a password, as on a network
-# at home. An account that has a password still asks for it. What was set before comes back when the last room is off.
+# What somebody shares on a computer whose account has no password is open to a room at once, as on a network at home:
+# there is no password that anybody could type. Where the account has one ($Open is false), Windows asks for it and
+# nothing is loosened. What was set before comes back when the last room is off.
 $ErrorActionPreference = 'SilentlyContinue'; $ProgressPreference = 'SilentlyContinue'
 $note = 'HKLM:\SOFTWARE\ByteConnect'
 $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
@@ -16,7 +17,8 @@ function Set-Value($path, $name, $value) {
 }
 # Whether guests are kept out from the network. There is no other command for it.
 function Edit-Right($allow) {
-  $file = Join-Path $env:TEMP "bc-right-$PID"
+  # A name that nobody can guess: whoever puts a file there first could give himself rights.
+  $file = Join-Path $env:TEMP "bc-right-$([guid]::NewGuid().ToString('N'))"
   secedit /export /cfg "$file.inf" /areas USER_RIGHTS /quiet | Out-Null
   $line = Get-Content "$file.inf" | Where-Object { $_ -like 'SeDenyNetworkLogonRight*' }
   $who = @(("$line" -replace '^[^=]*=', '') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -39,13 +41,34 @@ function Set-Printing($value) {
   Restart-Service Spooler -Force
 }
 
+# This computer lets guests in. orceguest takes everybody as a guest: else somebody whose account has the same name
+# as the one here gets an error, because Windows takes no empty password over the network.
+function Open-Server($old) {
+  Enable-LocalUser $guest
+  Edit-Right $true | Out-Null
+  Set-Value $lsa forceguest 1
+  Set-Value $lsa everyoneincludesanonymous 1
+  Set-Value $server restrictnullsessaccess 0
+  Set-SmbServerConfiguration -RequireSecuritySignature $false -Force
+  if ($old.printer) { Set-Printing 0 }
+}
+function Close-Server($old) {
+  if (-not $old.guest) { Disable-LocalUser $guest }
+  if ($old.denied) { Edit-Right $false | Out-Null }
+  Set-Value $lsa forceguest $old.force
+  Set-Value $lsa everyoneincludesanonymous $old.everyone
+  Set-Value $server restrictnullsessaccess $old.null
+  Set-SmbServerConfiguration -RequireSecuritySignature $old.signs -Force
+  if ($old.printer) { Set-Printing $old.privacy }
+}
+
 $before = Get-Value $note Sharing
 if ($On) {
   $printer = [bool](Get-ChildItem "$print\Printers" | Where-Object { $_.GetValue('Share Name') })
   if (-not $before) {
     $s = Get-SmbServerConfiguration; $c = Get-SmbClientConfiguration
     $old = @{
-      guest = $guest.Enabled; denied = Edit-Right $null; everyone = Get-Value $lsa everyoneincludesanonymous; null = Get-Value $server restrictnullsessaccess
+      guest = $guest.Enabled; denied = Edit-Right $null; everyone = Get-Value $lsa everyoneincludesanonymous; force = Get-Value $lsa forceguest; null = Get-Value $server restrictnullsessaccess
       signs = $s.RequireSecuritySignature; asks = $c.RequireSecuritySignature; guests = $c.EnableInsecureGuestLogons
       printer = $printer; privacy = Get-Value $print RpcAuthnLevelPrivacyEnabled
       closed = @($groups | Where-Object { -not $firewall.IsRuleGroupEnabled($private, $_) })
@@ -53,13 +76,15 @@ if ($On) {
     New-Item $note -Force | Out-Null
     Set-ItemProperty $note -Name Sharing -Value ($old | ConvertTo-Json -Compress)
   }
-  Enable-LocalUser $guest
-  Edit-Right $true | Out-Null
-  Set-Value $lsa everyoneincludesanonymous 1
-  Set-Value $server restrictnullsessaccess 0
-  Set-SmbServerConfiguration -RequireSecuritySignature $false -Force
+  $old = Get-Value $note Sharing | ConvertFrom-Json
+  # Written by a version that did not touch this one.
+  if (-not $old.PSObject.Properties['force']) {
+    $old | Add-Member force (Get-Value $lsa forceguest)
+    Set-ItemProperty $note -Name Sharing -Value ($old | ConvertTo-Json -Compress)
+  }
+  if ($Open) { Open-Server $old } else { Close-Server $old }
+  # So that this computer gets into the ones without a password.
   Set-SmbClientConfiguration -RequireSecuritySignature $false -EnableInsecureGuestLogons $true -Force
-  if ($printer) { Set-Printing 0 }
   # For private networks only, such as a room. In a public network nothing opens.
   foreach ($g in $groups) { if (-not $firewall.IsRuleGroupEnabled($private, $g)) { $firewall.EnableRuleGroup($private, $g, $true) } }
   # So that the computers of the room show up in the network folder.
@@ -72,13 +97,8 @@ if ($On) {
   }
 } elseif ($before) {
   $old = $before | ConvertFrom-Json
-  if (-not $old.guest) { Disable-LocalUser $guest }
-  if ($old.denied) { Edit-Right $false | Out-Null }
-  Set-Value $lsa everyoneincludesanonymous $old.everyone
-  Set-Value $server restrictnullsessaccess $old.null
-  Set-SmbServerConfiguration -RequireSecuritySignature $old.signs -Force
+  Close-Server $old
   Set-SmbClientConfiguration -RequireSecuritySignature $old.asks -EnableInsecureGuestLogons $old.guests -Force
-  if ($old.printer) { Set-Printing $old.privacy }
   foreach ($g in @($old.closed)) { if ($g) { $firewall.EnableRuleGroup($private, $g, $false) } }
   Remove-ItemProperty $note -Name Sharing
 }

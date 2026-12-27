@@ -95,7 +95,7 @@ Devices meet through the public relays of the [iroh](https://github.com/n0-compu
 
 - **Speed:** picture and files go from device to device, at the speed of your network.
 - **Changing networks:** when a phone moves from Wi-Fi to mobile data, the session pauses for a few seconds and goes on.
-- **No direct way:** some mobile and company networks do not allow one. The data then passes through a shared relay, which is slow (about 0.4 Mbit/s). The shield icon of the session tells you which way is used.
+- **No direct way:** some mobile and company networks do not allow one. The data then passes through a shared relay, which is slow. The shield icon of the session tells you which way is used.
 - **Who sees what:** the content is encrypted from device to device. A relay sees only IP addresses, times and the amount of data.
 - **No guarantee:** the public relays are free and may be unavailable. Devices in the same network still reach each other.
 - **Your own relay (optional):** run an [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay) and put its address in the `link-relays` option on every device.
@@ -115,9 +115,10 @@ Computers and phones in a room see each other at `10.201.x.y` as if they were in
 - Join with the name and the password of the room, or leave the password empty to send a **join request**. Any member can accept or decline it. Room names are case-sensitive.
 - Invite a device from its menu; it answers under *My Invitations*.
 - Every member is equal and holds a copy of the room. It works without the device that created it and ends when the last member leaves.
-- Removing somebody renews the secret key of the room.
+- Removing somebody renews the secret key of the room. Change the password too if that person knows it.
 - After 10 wrong passwords a device has to wait 5 minutes.
-- On Windows, sharing is prepared while a room is open and put back afterwards. The adapter is called `ByteConnectLAN`.
+- **Shared folders and printers on Windows:** if the Windows account of a computer has a password, Windows asks for it. If it has none, whatever is shared with everybody opens at once. For that, Windows sharing settings are changed while a room is open, also for the home network, and put back afterwards.
+- The network adapter on Windows is called `ByteConnectLAN`.
 - Android runs one VPN at a time, so other VPN apps stop while a room is open.
 - Very old games that only speak IPX need IPXWrapper.
 
@@ -138,11 +139,11 @@ Devices that know each other, and members of the same room, can write to each ot
 ## During a session
 
 - Sound and microphone are off at the start.
+- The session menu can restart, shut down or put the other computer to sleep.
 - On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
 - The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged.
-- The display window (the screen icon of the menu) turns the phone or tablet and keeps it that way until you unlock it or the session ends.
 - **Alt+Tab** of a keyboard on a tablet reaches the other device when Byte Connect is turned on under *Accessibility*. Only this combination is taken over, and only during a session.
-- **Rotate** in the display options turns the screen and keeps it that way until the session ends. A tablet with Android 12 or later asks once for *Modify system settings* for this, and gets its own rotation setting back afterwards.
+- **Rotate** in the display window (the screen icon of the menu) turns the phone or tablet and keeps it that way until you unlock it or the session ends. A tablet with Android 12 or later asks once for *Modify system settings* for this, and gets its own rotation setting back afterwards.
 - To let others control a phone, start *Share Screen* and allow *Input Control* (the accessibility setting of Android). Android shows *Restricted setting* for apps from outside the Play Store: open *Settings › Apps › Byte Connect › ⋮ › Allow restricted settings*.
 
 ## Security
@@ -151,7 +152,9 @@ Devices that know each other, and members of the same room, can write to each ot
 - **The password is never sent.** Both sides prove that they know it (SPAKE2), and the proof is bound to the encrypted connection.
 - The ID is an address, not a secret.
 - Unknown devices have to wait 60 minutes after 30 wrong attempts.
-- A device that is not known here gets only a few connections and little memory, so it cannot keep the others out.
+- A device that is not known here gets only a few connections and little memory, so it cannot keep the others out. It does not learn your ID either.
+- When only certain IDs are allowed, an ID of a device that connected before counts for that very device only. After such a device was set up again, delete its old entry once.
+- On Android, a link of a web page or another app connects to a device only after you said yes.
 - Every device has its own secret key, created on the first start and stored encrypted.
 - Logs are off by default, and Android cloud backup is disabled for the app.
 
