@@ -5,4 +5,14 @@
     <string name="foreground_service_special_use_subtype">Keeps the Byte Connect remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
     <string name="update_failed">Byte Connect could not be updated.</string>
     <string name="update_done">Updated. Tap to open.</string>
+    <string name="notices_connections">Incoming Connections</string>
+    <string name="notices_connections_about">Somebody wants to connect to this device or to talk, or is connected.</string>
+    <string name="notices_messages">Messages and Rooms</string>
+    <string name="notices_messages_about">New messages, invitations and who comes into your rooms.</string>
+    <string name="notices_background">Background Service</string>
+    <string name="notices_background_about">The silent one that stays while this device is online. Hiding it does not stop the service.</string>
+    <string name="notices_session">Session in Progress</string>
+    <string name="notices_session_about">Shown while you control another device. The session stays open when the screen is locked.</string>
+    <string name="notices_update">Updates</string>
+    <string name="notices_update_about">Tells when a new version is installed.</string>
 </resources>

@@ -22,7 +22,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.content.res.Configuration.ORIENTATION_LANDSCAPE
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
 import android.hardware.display.VirtualDisplay
@@ -327,8 +326,6 @@ class MainService : Service() {
 
     // notification
     private lateinit var notificationManager: NotificationManager
-    private lateinit var notificationChannel: String
-    private lateinit var serviceNotificationChannel: String
     private lateinit var notificationBuilder: NotificationCompat.Builder
 
     override fun onCreate() {
@@ -987,40 +984,8 @@ class MainService : Service() {
 
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "ByteConnect"
-            val channelName = "Byte Connect"
-            val channel = NotificationChannel(
-                channelId,
-                channelName, NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Byte Connect"
-            }
-            channel.lightColor = Color.BLUE
-            channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-            notificationManager.createNotificationChannel(channel)
-            notificationChannel = channelId
-
-            val svcChannelId = "ByteConnectBackground"
-            val svcChannel = NotificationChannel(
-                svcChannelId,
-                translate("Background service"),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Byte Connect"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            }
-            svcChannel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-            notificationManager.createNotificationChannel(svcChannel)
-            serviceNotificationChannel = svcChannelId
-        } else {
-            notificationChannel = ""
-            serviceNotificationChannel = ""
-        }
         // Android ends the app when a notification has no icon.
-        notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
+        notificationBuilder = NotificationCompat.Builder(this, NoticeChannels.CONNECTIONS)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setColor(ContextCompat.getColor(this, R.color.primary))
             .setContentIntent(openAppIntent())
@@ -1049,7 +1014,7 @@ class MainService : Service() {
         } else {
             translate("background-service-running")
         }
-        val notification = NotificationCompat.Builder(this, serviceNotificationChannel)
+        val notification = NotificationCompat.Builder(this, NoticeChannels.BACKGROUND)
             .setOngoing(true)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setSilent(true)

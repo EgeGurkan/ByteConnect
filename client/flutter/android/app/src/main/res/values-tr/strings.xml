@@ -2,4 +2,14 @@
     <string name="accessibility_service_description">Ekran paylaşımı açıkken bağlanan cihazın bu telefonu dokunarak ve yazarak kontrol etmesini sağlar.</string>
     <string name="update_failed">Byte Connect güncellenemedi.</string>
     <string name="update_done">Güncellendi. Açmak için dokunun.</string>
+    <string name="notices_connections">Gelen Bağlantılar</string>
+    <string name="notices_connections_about">Bu cihaza bağlanmak veya konuşmak isteyenler ve kurulan bağlantılar.</string>
+    <string name="notices_messages">Mesajlar ve Odalar</string>
+    <string name="notices_messages_about">Yeni mesajlar, davetler ve odalarınıza katılanlar.</string>
+    <string name="notices_background">Arka Plan Servisi</string>
+    <string name="notices_background_about">Cihaz çevrimiçiyken duran sessiz bildirim. Gizlemek servisi durdurmaz.</string>
+    <string name="notices_session">Süren Oturum</string>
+    <string name="notices_session_about">Başka bir cihazı kontrol ederken görünür. Ekran kilitlense de oturum açık kalır.</string>
+    <string name="notices_update">Güncellemeler</string>
+    <string name="notices_update_about">Yeni sürüm kurulunca haber verir.</string>
 </resources>

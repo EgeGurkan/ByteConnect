@@ -1,8 +1,6 @@
 package com.carriez.flutter_hbb
 
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -44,7 +42,6 @@ class SessionLocks(context: Context, tag: String) {
 class SessionKeepAliveService : Service() {
     companion object {
         private const val TAG = "SessionKeepAlive"
-        private const val CHANNEL_ID = "ByteConnectSession"
         private const val NOTIFY_ID = 2
 
         fun set(context: Context, active: Boolean) {
@@ -90,13 +87,6 @@ class SessionKeepAliveService : Service() {
     }
 
     private fun notification(): Notification {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID, DEFAULT_NOTIFY_TITLE, NotificationManager.IMPORTANCE_LOW
-            )
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .createNotificationChannel(channel)
-        }
         val open = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -104,7 +94,7 @@ class SessionKeepAliveService : Service() {
         }
         val mutability =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, NoticeChannels.SESSION)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setContentTitle(DEFAULT_NOTIFY_TITLE)
             .setContentText(translate("The session stays open while the screen is locked"))

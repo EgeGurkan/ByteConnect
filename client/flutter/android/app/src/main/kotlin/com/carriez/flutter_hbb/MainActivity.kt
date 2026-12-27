@@ -77,15 +77,10 @@ class MainActivity : FlutterActivity() {
 
     private fun notifyMessage(title: String, text: String, line: String) {
         val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
-        val channel = "messages"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(android.app.NotificationChannel(
-                channel, "Byte Connect", android.app.NotificationManager.IMPORTANCE_HIGH))
-        }
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
-        manager.notify("$title\n$line".hashCode(), androidx.core.app.NotificationCompat.Builder(this, channel)
+        manager.notify("$title\n$line".hashCode(), androidx.core.app.NotificationCompat.Builder(this, NoticeChannels.MESSAGES)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setContentTitle(title)
             .setContentText(text)

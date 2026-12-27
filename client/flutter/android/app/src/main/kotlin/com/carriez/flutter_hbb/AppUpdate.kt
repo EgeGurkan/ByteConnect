@@ -152,10 +152,7 @@ class AppUpdateReceiver : BroadcastReceiver() {
             return
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        manager.createNotificationChannel(
-            android.app.NotificationChannel("update", "Byte Connect", android.app.NotificationManager.IMPORTANCE_DEFAULT)
-        )
-        manager.notify("update".hashCode(), androidx.core.app.NotificationCompat.Builder(context, "update")
+        manager.notify("update".hashCode(), androidx.core.app.NotificationCompat.Builder(context, NoticeChannels.UPDATE)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setContentTitle("Byte Connect")
             .setContentText(context.getString(R.string.update_done))
