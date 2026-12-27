@@ -183,7 +183,8 @@ fun isBatteryOptimizationIgnored(context: Context): Boolean {
 
 fun isBackgroundServiceEnabled(context: Context): Boolean {
     val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-    return prefs.getBoolean(KEY_BACKGROUND_SERVICE_OPT, false)
+    // On until the user turns it off.
+    return prefs.getBoolean(KEY_BACKGROUND_SERVICE_OPT, true)
 }
 
 fun startBackgroundServiceIfEnabled(context: Context, force: Boolean = false): Boolean {

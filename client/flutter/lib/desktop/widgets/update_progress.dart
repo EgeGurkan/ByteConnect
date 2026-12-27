@@ -29,8 +29,16 @@ Future<void> handleUpdate(String releasePageUrl) async {
 
   String? downloadId;
   try {
-    final downloadUrl =
+    var downloadUrl =
         await bind.mainGetCommon(key: 'verified-download-url-$releasePageUrl');
+    if (downloadUrl.startsWith('error:')) {
+      // It was replaced by a newer one since it was found.
+      final now = await replacedUpdate(releasePageUrl);
+      if (now != null) {
+        downloadUrl =
+            await bind.mainGetCommon(key: 'verified-download-url-$now');
+      }
+    }
     if (downloadUrl.isEmpty || downloadUrl.startsWith('error:')) {
       final err = downloadUrl.startsWith('error:')
           ? downloadUrl.replaceFirst('error:', '').trim()

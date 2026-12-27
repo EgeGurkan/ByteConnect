@@ -1084,7 +1084,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Tap to reveal", "Görmek için dokunun"),
         ("Hover to reveal", "Görmek için üzerine gelin"),
         ("updating-app-title", "Byte Connect Güncelleniyor."),
-        ("new-version-ready", "Yeni sürüm hazır"),
         ("Send ping", "Ping Gönder"),
         ("Pinging...", "Ping atılıyor..."),
         ("Ping result", "Ping Sonucu"),

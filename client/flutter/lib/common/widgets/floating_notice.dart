@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
-import '../../desktop/widgets/update_progress.dart';
 import '../../mobile/widgets/app_update.dart';
 import '../../models/state_model.dart';
 import '../../utils/ping.dart';
@@ -185,6 +184,12 @@ class FloatingNoticeController {
 
 final floatingNotices = FloatingNoticeController();
 
+/// The new version is on its way. For an `Obx`.
+bool isUpdating() =>
+    floatingNotices.updateBusy.value |
+    (isAndroid &&
+        (appUpdateProgress.value != null) | appUpdateInstalling.value);
+
 /// Anchors the compact update popup and in-app notification stack.
 ///
 /// On desktop, it sits centered over the bottom of the left sidebar with concentric corner radius.
@@ -245,10 +250,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
       final pings = floatingNotices.pingSessions.toList(growable: false);
       final updateUrl = stateGlobal.updateUrl.value;
       final androidProgress = isAndroid ? appUpdateProgress.value : null;
-      final installing = isAndroid && appUpdateInstalling.value;
-      final updating = floatingNotices.updateBusy.value ||
-          androidProgress != null ||
-          installing;
+      final updating = isUpdating();
       final progress = androidProgress ?? floatingNotices.updateProgress.value;
       final showUpdateCard = updating ||
           (updateUrl.isNotEmpty &&
@@ -297,14 +299,7 @@ class _FloatingNoticeOverlayState extends State<FloatingNoticeOverlay> {
                 updating: updating,
                 progress: progress,
                 radius: radius,
-                onUpdate: () {
-                  if (updateUrl.isEmpty) return;
-                  if (isAndroid) {
-                    updateAndroidApp(updateUrl, asked: true);
-                  } else {
-                    handleUpdate(updateUrl);
-                  }
-                },
+                onUpdate: () => startUpdate(updateUrl),
                 onDismiss: () =>
                     floatingNotices.dismissUpdatePrompt(updateUrl),
               ),
@@ -361,11 +356,6 @@ class MiniUpdateCard extends StatelessWidget {
     required this.onUpdate,
     required this.onDismiss,
   });
-
-  String _versionLabel() {
-    final seg = releaseUrl.split('/').last.trim();
-    return seg.isEmpty ? 'Byte Connect' : 'Byte Connect $seg';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -459,7 +449,7 @@ class MiniUpdateCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _versionLabel(),
+                            _tr('New version', 'New Version'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -470,7 +460,7 @@ class MiniUpdateCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            _tr('new-version-ready', 'New version ready'),
+                            releaseUrl.split('/').last,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(

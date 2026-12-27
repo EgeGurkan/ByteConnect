@@ -740,7 +740,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Tap to reveal", "Tap to reveal"),
         ("Hover to reveal", "Hover to reveal"),
         ("updating-app-title", "Updating Byte Connect."),
-        ("new-version-ready", "New version ready"),
         ("Send ping", "Send Ping"),
         ("Pinging...", "Pinging..."),
         ("Ping result", "Ping Result"),

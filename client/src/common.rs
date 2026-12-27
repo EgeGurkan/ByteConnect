@@ -1220,11 +1220,19 @@ pub fn do_check_software_update_with_force(force: bool) -> hbb_common::ResultTyp
             }
         }
     }
-    if IN_FLIGHT
+    let asked = Instant::now();
+    while IN_FLIGHT
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Ok(());
+        // Who asks wants to know, so the other check has to end first.
+        if !force {
+            return Ok(());
+        }
+        if asked.elapsed() > Duration::from_secs(60) {
+            bail!("Another update check does not end");
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     struct Reset<'a>(&'a AtomicBool);
     impl Drop for Reset<'_> {
@@ -1235,14 +1243,22 @@ pub fn do_check_software_update_with_force(force: bool) -> hbb_common::ResultTyp
     let _reset = Reset(&IN_FLIGHT);
     *LAST_CHECK.lock().unwrap() = Some(Instant::now());
 
-    let result = latest_release_url().and_then(process_latest_release_url);
+    let result = latest_release_url(force).and_then(process_latest_release_url);
     if result.is_err() {
         clear_software_update_url();
     }
     result
 }
 
-fn latest_release_url() -> ResultType<String> {
+fn latest_release_url(now: bool) -> ResultType<String> {
+    // The file below may be five minutes old, and the release that it names may be gone. This answer never is.
+    if now {
+        if let Ok(url) = latest_release_url_from_redirect() {
+            if release_id_from_update_url(&url).is_ok() {
+                return Ok(url);
+            }
+        }
+    }
     if let Ok(url) = latest_release_url_from_updates_branch() {
         return Ok(url);
     }

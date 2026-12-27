@@ -38,6 +38,7 @@ import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
 import 'mobile/pages/terminal_page.dart';
+import 'desktop/widgets/update_progress.dart';
 import 'mobile/widgets/app_update.dart';
 import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
@@ -4133,15 +4134,32 @@ void earlyAssert() {
   assert('\1' == '1');
 }
 
+/// Downloads and installs it because the user said so.
+void startUpdate(String releaseUrl) {
+  if (releaseUrl.isEmpty) return;
+  isAndroid
+      ? updateAndroidApp(releaseUrl, asked: true)
+      : handleUpdate(releaseUrl);
+}
+
+/// The release that is there now, when the one that was found before is gone. Null when nothing else is.
+Future<String?> replacedUpdate(String releaseUrl) async {
+  final now = await bind.mainGetCommon(key: 'check-update');
+  if (now.isEmpty || now.startsWith('error:') || now == releaseUrl) return null;
+  stateGlobal.updateUrl.value = now;
+  return now;
+}
+
 /// Shows the newer version in the compact floating popup and, unless turned off, installs it at once.
-void onUpdateFound(String releaseUrl) {
+/// [asked]: the user looked for it, so it shows again even if it was closed before.
+void onUpdateFound(String releaseUrl, {bool asked = false}) {
   final prev = stateGlobal.updateUrl.value;
   stateGlobal.updateUrl.value = releaseUrl;
   if (releaseUrl.isEmpty) {
     floatingNotices.endUpdate();
     return;
   }
-  if (prev != releaseUrl) {
+  if (asked || prev != releaseUrl) {
     floatingNotices.resetUpdateDismissal();
   }
   if (isAndroid) {

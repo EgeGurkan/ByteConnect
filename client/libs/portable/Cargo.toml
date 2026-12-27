@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk-portable-packer"
-version = "1.6.18"
+version = "1.6.19"
 edition = "2021"
 description = "Byte Connect"
 
@@ -12,7 +12,7 @@ build = "build.rs"
 brotli = "3.4"
 dirs = "5.0"
 md5 = "0.7"
-winapi = { version = "0.3", features = ["winbase", "libloaderapi", "tlhelp32", "processthreadsapi", "handleapi", "synchapi", "winnt"] }
+winapi = { version = "0.3", features = ["winbase", "libloaderapi", "tlhelp32", "processthreadsapi", "handleapi", "synchapi", "winnt", "wingdi", "winuser", "winnls", "winreg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [
@@ -24,7 +24,7 @@ windows = { version = "0.61", features = [
     "Win32_System",
     "Win32_System_SystemInformation",
 ] }
-native-windows-gui = {version = "1.0", default-features = false, features = ["animation-timer", "image-decoder"]}
+tiny-skia = "0.11"
 
 [package.metadata.winres]
 LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."

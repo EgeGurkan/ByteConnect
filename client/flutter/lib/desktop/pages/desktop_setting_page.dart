@@ -566,7 +566,7 @@ class _GeneralState extends State<_General> {
           child: Row(children: [
             Text('${translate('Version')} $version'),
             const SizedBox(width: 16),
-            const Expanded(child: CheckUpdateButton()),
+            const CheckUpdateButton(),
           ]),
         ),
       ]);

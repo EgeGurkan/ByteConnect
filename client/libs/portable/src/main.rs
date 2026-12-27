@@ -300,9 +300,10 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
     #[cfg(windows)]
     if _ui {
         match _child {
-            Ok(child) => unsafe {
-                winapi::um::winuser::AllowSetForegroundWindow(child.id() as u32);
-            },
+            Ok(mut child) => {
+                unsafe { winapi::um::winuser::AllowSetForegroundWindow(child.id() as u32) };
+                ui::wait_for(&mut child);
+            }
             Err(e) => {
                 eprintln!("{:?}", e);
             }
@@ -356,7 +357,7 @@ fn main() -> Result<(), String> {
 
 #[cfg(windows)]
 mod win {
-    use std::{fs, os::windows::process::CommandExt, path::Path, process::Command};
+    use std::path::Path;
 
     pub(super) fn schedule_verified_update_cleanup() -> std::io::Result<()> {
         use windows::{
@@ -438,6 +439,7 @@ mod win {
 
     #[test]
     fn a_running_old_version_is_stopped() {
+        use std::{fs, process::Command};
         use std::process::Stdio;
         let base = std::env::temp_dir().join(format!("bc-packer-{}", std::process::id()));
         let start = |dir: &Path| {

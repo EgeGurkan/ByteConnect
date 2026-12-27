@@ -239,8 +239,17 @@ Future<void> updateAndroidApp(String releaseUrl, {required bool asked}) async {
     _lastTried = releaseUrl;
     _lastTriedAt = DateTime.now();
 
-    final url = _orThrow(
-        await bind.mainGetCommon(key: 'verified-download-url-$releaseUrl'));
+    var answer =
+        await bind.mainGetCommon(key: 'verified-download-url-$releaseUrl');
+    if (answer.startsWith('error:')) {
+      // It was replaced by a newer one since it was found.
+      final now = await replacedUpdate(releaseUrl);
+      if (now != null) {
+        releaseUrl = _lastTried = now;
+        answer = await bind.mainGetCommon(key: 'verified-download-url-$now');
+      }
+    }
+    final url = _orThrow(answer);
 
     // Disk cache path (survives app restarts and declined installs): reuse if SHA-256 matches.
     final cached = await bind.mainGetCommon(key: 'downloaded-update-$url');

@@ -1112,7 +1112,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
             SettingsTile(
               title: Text('${translate('Version')} $version'),
-              description: const CheckUpdateButton(),
+              trailing: const CheckUpdateButton(),
             ),
           ]),
         if (!bind.isDisableAccount())

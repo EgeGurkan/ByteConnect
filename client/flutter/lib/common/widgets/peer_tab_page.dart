@@ -998,8 +998,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       return items;
     }
 
-    return Obx(() {
-      final spinning = _isCurrentTabRefreshing(model.currentTab);
+    Widget button(bool spinning) {
       return _hoverAction(
         context: context,
         toolTip: translate('More'),
@@ -1030,7 +1029,11 @@ class _PeerTabPageState extends State<PeerTabPage>
                 colorFilter: svgColor(textColor),
               ),
       );
-    });
+    }
+
+    // Nothing refreshes there, and an Obx that watches nothing is an error.
+    if (_isRdp(model)) return button(false);
+    return Obx(() => button(_isCurrentTabRefreshing(model.currentTab)));
   }
 }
 

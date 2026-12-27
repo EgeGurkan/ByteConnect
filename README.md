@@ -149,6 +149,7 @@ Devices that know each other, and members of the same room, can write to each ot
 ## Staying reachable
 
 - **Stay reachable** keeps a computer that is plugged in from going to sleep.
+- On Android the **Background Service** keeps the device online while the app is closed, and starts again with the phone. It is on from the start; turn it off under *Settings > Enhancements*. It does not share the screen: that still needs *Share Screen*.
 - **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in.
 - **Wake on LAN** wakes a sleeping computer through another of your devices in its network. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
 

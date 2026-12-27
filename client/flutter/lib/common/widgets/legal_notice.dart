@@ -50,22 +50,22 @@ class LegalFooterLink extends StatelessWidget {
     return Padding(
       padding: padding,
       child: Center(
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 6,
-          runSpacing: 2,
-          children: [
-            Text('Byte Connect $version', style: style),
-            Text('·', style: style),
-            link('AGPL-3.0', kByteConnectLicenseUrl),
-            Text('·', style: style),
-            link(isTr ? 'Açık Kaynak & Lisanslar' : 'Open Source & Notices',
-                kByteConnectNoticeUrl),
-            Text('·', style: style),
-            link(isTr ? 'Kaynak Kodu' : 'Source', kByteConnectRepoUrl),
-          ],
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Byte Connect $version', style: style),
+          const SizedBox(height: 3),
+          // One line, also on a narrow phone.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              link('AGPL-3.0', kByteConnectLicenseUrl),
+              Text('  ·  ', style: style),
+              link(isTr ? 'Açık Kaynak & Lisanslar' : 'Open Source & Notices',
+                  kByteConnectNoticeUrl),
+              Text('  ·  ', style: style),
+              link(isTr ? 'Kaynak Kodu' : 'Source', kByteConnectRepoUrl),
+            ]),
+          ),
+        ]),
       ),
     );
   }
