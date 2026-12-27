@@ -467,7 +467,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Reverse mouse wheel", "Reverse Mouse Wheel"),
         ("Don't show again", "Don't Show Again"),
         ("Timeout in minutes", "Timeout in Minutes"),
-        ("Check for software update on startup", "Check for Software Update on Startup"),
+        ("Check for software update on startup", "Check for Updates Automatically"),
         ("Filter by intersection", "Filter by Intersection"),
         ("Remove wallpaper during incoming sessions", "Remove Wallpaper During Incoming Sessions"),
         ("Open in new window", "Open in New Window"),

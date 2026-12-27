@@ -1179,20 +1179,19 @@ fn clear_software_update_url() {
     *update_url = String::new();
 }
 
+fn tell_software_update(_url: &str) {
+    #[cfg(feature = "flutter")]
+    if let Ok(data) = serde_json::to_string(&HashMap::from([("name", "check_software_update_finish"), ("url", _url)])) {
+        let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+    }
+}
+
 fn process_latest_release_url(response_url: String) -> ResultType<()> {
     let release_id = release_id_from_update_url(&response_url)?;
     let latest_release_version = display_version_from_release_id(&release_id)?;
 
     if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
-        #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
-            }
-        }
+        tell_software_update(&response_url);
         *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
     } else {
         clear_software_update_url();
@@ -1209,13 +1208,18 @@ pub fn do_check_software_update() -> hbb_common::ResultType<()> {
 
 pub fn do_check_software_update_with_force(force: bool) -> hbb_common::ResultType<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    const BACKGROUND_COOLDOWN: Duration = Duration::from_secs(110);
+    const BACKGROUND_COOLDOWN: Duration = Duration::from_secs(15);
     static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
     static LAST_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
     if !force {
         if let Some(last) = *LAST_CHECK.lock().unwrap() {
             if last.elapsed() < BACKGROUND_COOLDOWN {
+                // A window that was opened again does not know yet what the one before was told.
+                let found = SOFTWARE_UPDATE_URL.lock().unwrap().clone();
+                if !found.is_empty() {
+                    tell_software_update(&found);
+                }
                 return Ok(());
             }
         }
@@ -1243,33 +1247,25 @@ pub fn do_check_software_update_with_force(force: bool) -> hbb_common::ResultTyp
     let _reset = Reset(&IN_FLIGHT);
     *LAST_CHECK.lock().unwrap() = Some(Instant::now());
 
-    let result = latest_release_url(force).and_then(process_latest_release_url);
+    let result = latest_release_url().and_then(process_latest_release_url);
     if result.is_err() {
         clear_software_update_url();
     }
     result
 }
 
-fn latest_release_url(now: bool) -> ResultType<String> {
-    // The file below may be five minutes old, and the release that it names may be gone. This answer never is.
-    if now {
-        if let Ok(url) = latest_release_url_from_redirect() {
-            if release_id_from_update_url(&url).is_ok() {
-                return Ok(url);
-            }
-        }
-    }
-    if let Ok(url) = latest_release_url_from_updates_branch() {
-        return Ok(url);
-    }
-    match latest_release_url_from_redirect() {
-        Ok(url) => Ok(url),
-        Err(first_err) => latest_release_url_from_atom().map_err(|atom_err| {
-            anyhow!(
-                "Update check failed (redirect: {first_err}; feed: {atom_err})"
-            )
-        }),
-    }
+fn latest_release_url() -> ResultType<String> {
+    // Always up to date. The file after it may be five minutes old, and the release that it names may be gone.
+    let first_err = match latest_release_url_from_redirect() {
+        Ok(url) => match release_id_from_update_url(&url) {
+            Ok(_) => return Ok(url),
+            Err(err) => err,
+        },
+        Err(err) => err,
+    };
+    latest_release_url_from_updates_branch()
+        .or_else(|_| latest_release_url_from_atom())
+        .map_err(|err| anyhow!("Update check failed (redirect: {first_err}; others: {err})"))
 }
 
 fn latest_release_url_from_updates_branch() -> ResultType<String> {

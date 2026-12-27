@@ -4175,7 +4175,7 @@ void onUpdateFound(String releaseUrl, {bool asked = false}) {
 }
 
 /// Shortly after the start, every 30 minutes, and whenever the app comes back to the foreground
-/// (with a 2-minute cooldown, matching Byte Notes).
+/// A phone keeps the app open for days, so that is the moment that counts there.
 void checkUpdate() {
   if (isWeb) return;
   platformFFI.registerEventHandler(
@@ -4195,7 +4195,7 @@ void checkUpdate() {
   Timer.periodic(const Duration(minutes: 30), (_) => check());
   AppLifecycleListener(onResume: () {
     if (isAndroid) continueAndroidUpdate();
-    check(minGap: const Duration(minutes: 2));
+    check(minGap: const Duration(seconds: 20));
   });
 }
 

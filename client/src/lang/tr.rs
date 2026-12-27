@@ -521,7 +521,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Timeout in minutes", "Zaman Aşımı (Dakika)"),
         ("auto_disconnect_option_tip", "Kullanıcı Etkin Olmadığında Gelen Oturumları Otomatik Olarak Kapat"),
         ("Connection failed due to inactivity", "Etkin olmama nedeniyle otomatik olarak bağlantı kesildi"),
-        ("Check for software update on startup", "Başlangıçta Yazılım Güncellemesini Kontrol Et"),
+        ("Check for software update on startup", "Güncellemeleri Otomatik Denetle"),
         ("upgrade_rustdesk_server_pro_to_{}_tip", "Lütfen RustDesk Server Pro'yu {} veya daha yeni bir sürüme yükseltin!"),
         ("pull_group_failed_tip", "Grup yenilenemedi"),
         ("Filter by intersection", "Kesişim Noktasına Göre Filtrele"),
