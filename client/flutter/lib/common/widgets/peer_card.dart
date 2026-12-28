@@ -22,27 +22,15 @@ import '../../models/message_model.dart';
 import '../../utils/ping.dart';
 import '../../utils/wake.dart';
 import 'add_device.dart';
+import 'device_card.dart';
 import 'device_messages.dart';
 import 'lan_bridge.dart';
 import 'dart:math' as math;
 
+export 'device_card.dart' show PeerUiType, cardWidth, peerCardUiType;
+
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
     Function(BuildContext);
-
-enum PeerUiType { grid, tile, list }
-
-final peerCardUiType = PeerUiType.grid.obs;
-
-/// The width of a card in a row with this much room. Cards that fill the row share it, so no gap is left at
-/// its end. Fewer cards keep one size: they would grow and shrink all the time while a window is resized.
-double cardWidth(double room, double space, int count) {
-  const least = 200.0, usual = 220.0;
-  final columns = math.max(1, ((room + space) / (least + space)).floor());
-  final shared = (room - space * (columns - 1)) / columns;
-  if (count <= 0 || count >= columns) return shared.floorToDouble();
-  // All of them still fit beside each other.
-  return math.min(usual, (room - space * (count - 1)) / count).floorToDouble();
-}
 
 bool? hideUsernameOnCard;
 
@@ -68,18 +56,8 @@ class _PeerCard extends StatefulWidget {
 class _PeerCardState extends State<_PeerCard>
     with AutomaticKeepAliveClientMixin {
   var _menuPos = RelativeRect.fill;
-  final double _cardRadius = concentricRadius(
-    outerRadius: kGlassRadius,
-    padding: 16,
-    outerBorder: 1,
-    ownRadius: kGlassRadius,
-  );
-  final double _tileRadius = concentricRadius(
-    outerRadius: kGlassRadius,
-    padding: 16,
-    outerBorder: 1,
-    ownRadius: 14,
-  );
+  final double _cardRadius = deviceCardRadius(DeviceCardKind.card);
+  final double _tileRadius = deviceCardRadius(DeviceCardKind.line);
   final double _borderWidth = 1.5;
 
   @override
@@ -217,42 +195,20 @@ class _PeerCardState extends State<_PeerCard>
         );
       });
 
-  Widget _platformIcon(
-    Peer peer,
-    double size, {
-    required double containerRadius,
-    required double containerPadding,
-  }) {
-    final tint = glassDeviceTint(peer.id);
-    final iconRadius = concentricRadius(
-      outerRadius: containerRadius,
-      padding: containerPadding,
-      outerBorder: 1,
-      ownRadius: size * 0.25,
-    );
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color.lerp(tint, Colors.white, 0.18)!, tint],
-        ),
-        borderRadius: BorderRadius.circular(iconRadius),
-      ),
-      child: Stack(alignment: Alignment.center, children: [
-        getPlatformImage(peer.platform, size: size * 0.58),
-        if (_shouldBuildPasswordIcon(peer))
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: Icon(Icons.key_rounded, size: size * 0.24, color: Colors.white),
-          ),
-      ]),
-    );
-  }
+  Widget _platformIcon(Peer peer, DeviceCardKind kind) => DeviceIcon(
+        kind: kind,
+        tint: glassDeviceTint(peer.id),
+        children: (size) => [
+          getPlatformImage(peer.platform, size: size * 0.58),
+          if (_shouldBuildPasswordIcon(peer))
+            Positioned(
+              right: 0,
+              bottom: 0,
+              child: Icon(Icons.key_rounded,
+                  size: size * 0.24, color: Colors.white),
+            ),
+        ],
+      );
 
   /// Online dot and ID, on one line.
   Widget _status(Peer peer) {
@@ -298,44 +254,20 @@ class _PeerCardState extends State<_PeerCard>
         ),
       );
 
-  makeChild(bool isPortrait, Peer peer) {
-    final row = Row(
-      children: [
-        _platformIcon(
-          peer,
-          isPortrait ? 42 : 36,
-          containerRadius: isPortrait ? 16 : _tileRadius,
-          containerPadding: isPortrait ? 10 : 10,
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _titleText(peer, isPortrait ? 15 : 14),
-              const SizedBox(height: 3),
-              _status(peer),
-            ],
-          ),
-        ),
-        _unread(peer),
-        isPortrait
+  Widget makeChild(bool isPortrait, Peer peer) =>
+      _body(peer, isPortrait ? DeviceCardKind.phone : DeviceCardKind.line);
+
+  Widget _body(Peer peer, DeviceCardKind kind) => DeviceCardBody(
+        kind: kind,
+        icon: _platformIcon(peer, kind),
+        title: _titleText(peer, DeviceCardBody.titleSize(kind)),
+        status: _status(peer),
+        badge: _unread(peer),
+        more: kind == DeviceCardKind.phone
             ? checkBoxOrActionMorePortrait(peer)
-            : checkBoxOrActionMoreLandscape(peer, isTile: true),
-      ],
-    );
-    if (isPortrait) return row;
-    return Container(
-      padding: const EdgeInsets.only(left: 10, right: 6),
-      decoration: BoxDecoration(
-        color: Glass.of(context).tile,
-        border: Border.all(color: Glass.of(context).hairline),
-        borderRadius: BorderRadius.circular(_tileRadius),
-      ),
-      child: row,
-    );
-  }
+            : checkBoxOrActionMoreLandscape(peer,
+                isTile: kind == DeviceCardKind.line),
+      );
 
   Widget _buildPeerTile(
       BuildContext context, Peer peer, Rx<BoxDecoration?>? deco) {
@@ -378,35 +310,7 @@ class _PeerCardState extends State<_PeerCard>
     final child = Obx(
       () => Container(
         foregroundDecoration: deco.value,
-        padding: const EdgeInsets.fromLTRB(14, 14, 8, 13),
-        decoration: BoxDecoration(
-          color: Glass.of(context).tile,
-          border: Border.all(color: Glass.of(context).hairline),
-          borderRadius: BorderRadius.circular(_cardRadius),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _platformIcon(
-                  peer,
-                  44,
-                  containerRadius: _cardRadius,
-                  containerPadding: 14,
-                ),
-                const Spacer(),
-                _unread(peer),
-                checkBoxOrActionMoreLandscape(peer, isTile: false),
-              ],
-            ),
-            const Spacer(),
-            _titleText(peer, 15),
-            const SizedBox(height: 4),
-            _status(peer),
-          ],
-        ),
+        child: _body(peer, DeviceCardKind.card),
       ),
     );
 

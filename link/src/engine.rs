@@ -6,7 +6,8 @@
 //! Anybody may call. Whether somebody gets in is decided by the app, which asks for the password.
 //! Messages, invitations and wake packets are taken from friends only (see `book.rs`).
 use crate::{
-    book::{Book, Card, Note, ARRIVED, REFUSED},
+    book::{Book, Card, Note, ARRIVED, LOST, READ, REFUSED, TOO_OLD},
+    files::Files,
     keys::{canonical, digest, place_of_id, random_hex, seal, unseal},
     nearest, punch, rooms::Mine, wake, wire,
 };
@@ -72,6 +73,8 @@ const NEAR: Duration = Duration::from_secs(100);
 const IDLE: Duration = Duration::from_secs(120);
 /// Connections of devices that this one does not know.
 const MAX_STRANGERS: usize = 64;
+/// So many devices at most send the wake packet at the same time.
+const MOST_WAKERS: usize = 5;
 /// Connections that one of them may have at the same time. After a restart of it the old ones still
 /// look alive for some seconds.
 const MAX_OF_ONE_STRANGER: usize = 4;
@@ -180,7 +183,7 @@ impl Touch {
 const RELAY: &str = "relay ";
 
 /// Counts a session on its connection for as long as it runs.
-struct Load(Arc<Engine>, usize);
+pub(crate) struct Load(Arc<Engine>, usize);
 
 impl Drop for Load {
     fn drop(&mut self) {
@@ -242,6 +245,7 @@ pub struct Engine {
     /// Wall clock of the previous tend tick to detect OS sleep / Android Doze wakeups.
     last_wall: Mutex<std::time::SystemTime>,
     pub(crate) wrong: Mutex<HashMap<String, Vec<Instant>>>,
+    pub(crate) files: Files,
 }
 
 /// Reads a file, or its second copy when the first one is damaged. Without that a broken disk or a power
@@ -341,6 +345,7 @@ impl Engine {
             last_rebind: Mutex::new(None),
             last_wall: Mutex::new(std::time::SystemTime::now()),
             wrong: Default::default(),
+            files: Default::default(),
         });
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
@@ -756,6 +761,7 @@ impl Engine {
                     store(&s, file, &what);
                 }
             }
+            self.sweep_files();
         }
     }
 
@@ -1131,7 +1137,7 @@ impl Engine {
         };
         let who = c.remote_id().to_string();
         let mut friend = self.book.lock().unwrap().is_friend(&who);
-        if !friend && call.s == "say" {
+        if !friend && matches!(call.s.as_str(), "say" | "seen" | "file") {
             friend = self.know_member(&who).await;
         }
         let me = self.settings();
@@ -1265,6 +1271,14 @@ impl Engine {
                 }
                 wire::send(&mut s, &json!({ "ok": true })).await?;
             }
+            "seen" => {
+                let mids: Vec<String> = serde_json::from_value(call.v).unwrap_or_default();
+                if self.book.lock().unwrap().were_read(&who, &mids) {
+                    self.news();
+                }
+                wire::send(&mut s, &json!({ "ok": true })).await?;
+            }
+            "file" => return self.file_called(c, call.v, s, r).await,
             _ => wire::send(&mut s, &no("not here")).await?,
         }
         s.finish().ok();
@@ -1353,6 +1367,12 @@ impl Engine {
         if v["k"] != self.entry.1.as_str() {
             return None;
         }
+        if v["put"].is_object() {
+            return self.put_file(&v["put"], tcp).await.ok();
+        }
+        if v["get"].is_u64() {
+            return self.get_file(v["get"].as_u64()?, tcp).await.ok();
+        }
         let to = v["to"].as_str().unwrap_or_default().to_owned();
         let mut connected = self.ask_device(&to, "desk", json!({ "to": to })).await;
         if matches!(&connected, Err(e) if e == "offline") && self.can_auto_wake(&to) {
@@ -1406,9 +1426,14 @@ impl Engine {
 
     /// Carries a connection of the app until one side ends it.
     pub(crate) async fn carry_app(self: &Arc<Self>, c: &Connection, s: SendStream, r: RecvStream, tcp: TcpStream) -> Result<()> {
-        self.loads.lock().unwrap().entry(c.stable_id()).or_insert_with(|| (c.clone(), 0)).1 += 1;
-        let _load = Load(self.clone(), c.stable_id());
+        let _load = self.load(c);
         wire::pipe(c, s, r, tcp).await
+    }
+
+    /// Nobody closes the connection as long as this is there.
+    pub(crate) fn load(self: &Arc<Self>, c: &Connection) -> Load {
+        self.loads.lock().unwrap().entry(c.stable_id()).or_insert_with(|| (c.clone(), 0)).1 += 1;
+        Load(self.clone(), c.stable_id())
     }
 
     // ---- a direct way where iroh finds none ----
@@ -1588,6 +1613,15 @@ impl Engine {
             self.book.lock().unwrap().mark(&notes, state);
             self.news();
         }
+        let read = self.book.lock().unwrap().to_tell(&who);
+        if !read.is_empty() {
+            // An older version does not know what that is. It is told once and not again.
+            self.ask(c, "seen", json!(read)).await.map_err(|_| "offline")?;
+            self.book.lock().unwrap().told(&who, &read);
+            self.news();
+        }
+        // A big file takes its time, and what is written meanwhile does not wait for it.
+        tokio::spawn(self.clone().send_files(c.clone()));
         Ok(())
     }
 
@@ -1623,7 +1657,8 @@ impl Engine {
             let b = self.book.lock().unwrap();
             b.devices()
                 .map(|d| {
-                    let waiting = b.waiting(&d.node).len();
+                    let file = self.files.may_try(&d.node) && b.waiting_file(&d.node).is_some();
+                    let waiting = b.waiting(&d.node).len() + b.to_tell(&d.node).len() + file as usize;
                     (canonical(&d.card.id), d.node.clone(), d.listed || waiting > 0, waiting)
                 })
                 .collect()
@@ -1680,6 +1715,13 @@ impl Engine {
         }
         self.mine.lock().unwrap().hurry();
         self.stir.notify_one();
+    }
+
+    /// There is something new for this device.
+    pub(crate) fn hurry_to(&self, id: &str) {
+        if let Some(t) = self.touch.lock().unwrap().get_mut(&canonical(id)) {
+            t.next = None;
+        }
     }
 
     fn devices(&self) -> Vec<Value> {
@@ -1742,12 +1784,22 @@ impl Engine {
         cand_node: &str,
         hints: &[String],
         payload: &Value,
+        gate: &tokio::sync::Semaphore,
     ) -> Result<Value, &'static str> {
+        // Whoever sent the packet keeps its place, so no more than that ever send it.
+        let ask = |c: Connection| async move {
+            let place = gate.acquire().await?;
+            let (_, _, r) = self.ask(&c, "wake", payload.clone()).await?;
+            if r["ok"] == true {
+                place.forget();
+            }
+            anyhow::Ok(r)
+        };
         let expected: Option<EndpointId> = cand_node.parse().ok();
         if let Some(node) = expected {
             if let Some(c) = self.live(node) {
-                match self.ask(&c, "wake", payload.clone()).await {
-                    Ok((_, _, r)) => return Ok(r),
+                match ask(c.clone()).await {
+                    Ok(r) => return Ok(r),
                     Err(_) => {
                         if self.loads.lock().unwrap().contains_key(&c.stable_id()) {
                             self.slot(c.remote_id())
@@ -1779,10 +1831,7 @@ impl Engine {
         let Ok(c) = conn else {
             return Err("offline");
         };
-        self.ask(&c, "wake", payload.clone())
-            .await
-            .map(|(_, _, r)| r)
-            .map_err(|_| "offline")
+        ask(c).await.map_err(|_| "offline")
     }
 
     async fn wake(self: &Arc<Self>, v: &Value) -> Value {
@@ -1938,7 +1987,7 @@ impl Engine {
             forced_payload["force"] = json!(true);
             return match timeout(
                 Duration::from_secs(9),
-                self.ask_wake_candidate(&c_id, &c_node, &c_hints, &forced_payload),
+                self.ask_wake_candidate(&c_id, &c_node, &c_hints, &forced_payload, &tokio::sync::Semaphore::new(1)),
             )
             .await
             {
@@ -1973,12 +2022,14 @@ impl Engine {
         if local_same_lan && local_sent {
             let mut via = Vec::new();
             let mut set = tokio::task::JoinSet::new();
-            for cand in candidates.into_iter().filter(|c| c.online_now && c.same_lan_hint).take(6) {
-                let me = self.clone();
+            // This device is one of them.
+            let gate = Arc::new(tokio::sync::Semaphore::new(MOST_WAKERS - 1));
+            for cand in candidates.into_iter().filter(|c| c.online_now && c.same_lan_hint).take(MOST_WAKERS - 1) {
+                let (me, gate) = (self.clone(), gate.clone());
                 let payload = base_payload.clone();
                 set.spawn(async move {
                     let ok = matches!(
-                        timeout(Duration::from_millis(1200), me.ask_wake_candidate(&cand.id, &cand.node, &cand.hints, &payload)).await,
+                        timeout(Duration::from_millis(1200), me.ask_wake_candidate(&cand.id, &cand.node, &cand.hints, &payload, &gate)).await,
                         Ok(Ok(r)) if r["ok"] == true
                     );
                     (cand.name, ok)
@@ -2002,14 +2053,17 @@ impl Engine {
             }
         }
 
+        // All are called at once, because nobody knows who is there. Up to five of those who are on the
+        // network of the sleeping device send the packet together.
+        let gate = Arc::new(tokio::sync::Semaphore::new(MOST_WAKERS - local_sent as usize));
         let mut set = tokio::task::JoinSet::new();
         for cand in candidates.into_iter().take(16) {
-            let me = self.clone();
+            let (me, gate) = (self.clone(), gate.clone());
             let payload = base_payload.clone();
             set.spawn(async move {
                 let res = timeout(
                     Duration::from_secs(8),
-                    me.ask_wake_candidate(&cand.id, &cand.node, &cand.hints, &payload),
+                    me.ask_wake_candidate(&cand.id, &cand.node, &cand.hints, &payload, &gate),
                 )
                 .await;
                 (cand, res)
@@ -2019,7 +2073,21 @@ impl Engine {
         let mut via_same_lan = Vec::new();
         let mut via_other = Vec::new();
         let mut relays = Vec::new();
-        while let Some(joined) = set.join_next().await {
+        let mut end = None;
+        loop {
+            let next = match end {
+                Some(end) => tokio::time::timeout_at(end, set.join_next()).await,
+                None => Ok(set.join_next().await),
+            };
+            let joined = match next {
+                Ok(Some(joined)) => joined,
+                Ok(None) => break,
+                Err(_) => {
+                    // The packet is out. The slower ones still send theirs, but the user does not wait.
+                    set.detach_all();
+                    break;
+                }
+            };
             let Ok((cand, res)) = joined else { continue };
             match res {
                 Ok(Ok(r)) => {
@@ -2028,6 +2096,7 @@ impl Engine {
                     let lan = r["lan"] == true;
                     let stranger = r["e"] == "stranger";
                     if ok {
+                        end.get_or_insert(Instant::now() + Duration::from_millis(2500));
                         if same_lan {
                             via_same_lan.push(cand.name.clone());
                         } else {
@@ -2468,9 +2537,7 @@ impl Engine {
             }
             "send" => {
                 let said = self.book.lock().unwrap().say(&text("to"), &text("text"));
-                if let Some(t) = self.touch.lock().unwrap().get_mut(&canonical(&text("to"))) {
-                    t.next = None;
-                }
+                self.hurry_to(&text("to"));
                 self.news();
                 match said {
                     Ok(()) => json!({ "ok": true }),
@@ -2482,10 +2549,25 @@ impl Engine {
                 let all = b.messages(v["after"].as_u64().unwrap_or(0));
                 let all: Vec<Value> = all[all.len().saturating_sub(400)..]
                     .iter()
-                    .map(|(n, with, m)| json!({ "id": n, "with": with, "mine": m.mine, "at": m.at, "text": m.body }))
+                    .map(|(n, with, m)| json!({ "id": n, "with": with, "mine": m.mine, "at": m.at, "text": m.body, "file": m.file }))
                     .collect();
                 let (waiting, refused) = b.undelivered();
-                json!({ "ok": true, "data": all, "waiting": waiting, "refused": refused })
+                let sending: HashMap<String, u8> = waiting
+                    .iter()
+                    .filter_map(|n| Some((n.to_string(), self.files.percent(&b.message(*n)?.key())?)))
+                    .collect();
+                json!({
+                    "ok": true, "data": all, "waiting": waiting, "refused": refused, "sending": sending,
+                    "read": b.own_in(READ), "old": b.own_in(TOO_OLD), "lost": b.own_in(LOST),
+                })
+            }
+            "read" => {
+                let news = self.book.lock().unwrap().read_here(&text("id"), v["upto"].as_u64().unwrap_or(0));
+                if news {
+                    self.hurry_to(&text("id"));
+                    self.news();
+                }
+                json!({ "ok": true })
             }
             "clear" => {
                 let ok = self.book.lock().unwrap().clear(&text("id"));

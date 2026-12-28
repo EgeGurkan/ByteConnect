@@ -2,6 +2,7 @@
 //! app loads this library and talks to it in JSON (see `client/src/link.rs`).
 pub mod book;
 pub mod engine;
+pub mod files;
 pub mod keys;
 pub mod nearest;
 pub mod punch;

@@ -73,7 +73,7 @@ const SILENT: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 14 });
 const MOST_WAITING: u64 = 8 << 20;
 
 /// How much may be on the way that the app on the other side did not take yet.
-fn room(c: &Connection) -> u64 {
+pub(crate) fn room(c: &Connection) -> u64 {
     match way(c) {
         (false, _) => ROOM_RELAYED,
         // 100 MB per second for the time that a packet takes there and back.

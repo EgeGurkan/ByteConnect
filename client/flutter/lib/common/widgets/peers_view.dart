@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 
-import 'package:dynamic_layouts/dynamic_layouts.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
@@ -18,6 +17,7 @@ import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/rdp_model.dart';
+import 'device_card.dart';
 import 'peer_card.dart';
 import 'rdp_devices.dart';
 
@@ -119,7 +119,6 @@ class _PeersViewState extends State<_PeersView>
     LoadEvent.addressBook: 'empty_address_book_tip',
     LoadEvent.group: 'empty_devices_tip',
   });
-  final space = (isDesktop || isWebDesktop) ? 12.0 : 8.0;
   final _curPeers = <String>{};
   var _lastChangeTime = DateTime.now();
   var _lastQueryPeers = <String>{};
@@ -273,81 +272,27 @@ class _PeersViewState extends State<_PeersView>
             gFFI.peerTabModel.setCurrentTabCachedPeers(peers);
             final rdp = _rdp(filters[0].value);
             final count = rdp.length + peers.length;
-            Widget buildRdp(RdpDevice d, bool isPortrait, double width) =>
-                isPortrait
-                    ? RdpTile(d, key: ValueKey('rdp-${d.key}'))
-                    : Obx(() => SizedBox(
-                        key: ValueKey('rdp-${d.key}'),
-                        width: peerCardUiType.value == PeerUiType.list
-                            ? null
-                            : width,
-                        height:
-                            peerCardUiType.value == PeerUiType.grid ? 132 : 56,
-                        child: peerCardUiType.value == PeerUiType.grid
-                            ? RdpCard(d)
-                            : RdpTile(d)));
-            buildOnePeer(int index, bool isPortrait, {double width = 212}) {
+            // `Provider.of<PeerTabModel>(context)` will causes infinete loop.
+            // Because `gFFI.peerTabModel.setCurrentTabCachedPeers(peers)` will trigger `notifyListeners()`.
+            //
+            // No need to listen the currentTab change event.
+            // Because the currentTab change event will trigger the peers change event,
+            // and the peers change event will trigger _buildPeersView().
+            Widget card(int index) {
               if (index < rdp.length) {
-                return buildRdp(rdp[index], isPortrait, width);
+                final d = rdp[index];
+                return RdpCard(d, key: ValueKey('rdp-${d.key}'));
               }
               final peer = peers[index - rdp.length];
-              final visibilityChild = VisibilityDetector(
+              return VisibilityDetector(
                 key: ValueKey(_cardId(peer.id)),
                 onVisibilityChanged: onVisibilityChanged,
                 child: widget.peerCardBuilder(peer),
               );
-              // `Provider.of<PeerTabModel>(context)` will causes infinete loop.
-              // Because `gFFI.peerTabModel.setCurrentTabCachedPeers(peers)` will trigger `notifyListeners()`.
-              //
-              // No need to listen the currentTab change event.
-              // Because the currentTab change event will trigger the peers change event,
-              // and the peers change event will trigger _buildPeersView().
-              return !isPortrait
-                  ? Obx(() => peerCardUiType.value == PeerUiType.list
-                      ? Container(height: 56, child: visibilityChild)
-                      : peerCardUiType.value == PeerUiType.grid
-                          ? SizedBox(
-                              width: width, height: 132, child: visibilityChild)
-                          : SizedBox(
-                              width: width, height: 56, child: visibilityChild))
-                  : Container(child: visibilityChild);
             }
 
-            // We should avoid too many rebuilds. Win10(Some machines) on Flutter 3.19.6.
-            // Continuous rebuilds of `ListView.builder` will cause memory leak.
-            // Simple demo can reproduce this issue.
-            final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
-                ? ListView.builder(
-                    itemCount: count,
-                    itemBuilder: (BuildContext context, int index) {
-                      return buildOnePeer(index, true).marginOnly(
-                          top: index == 0 ? 0 : space / 2, bottom: space / 2);
-                    },
-                  )
-                : peerCardUiType.value == PeerUiType.list
-                    ? ListView.builder(
-                        controller: _scrollController,
-                        itemCount: count,
-                        itemBuilder: (BuildContext context, int index) {
-                          return buildOnePeer(index, false).marginOnly(
-                              right: space,
-                              top: index == 0 ? 0 : space / 2,
-                              bottom: space / 2);
-                        },
-                      )
-                    : LayoutBuilder(builder: (context, constraints) {
-                        final width = cardWidth(
-                            constraints.maxWidth - space, space, count);
-                        return DynamicGridView.builder(
-                            gridDelegate: SliverGridDelegateWithWrapping(
-                                mainAxisSpacing: space / 2,
-                                crossAxisSpacing: space),
-                            itemCount: count,
-                            itemBuilder: (BuildContext context, int index) {
-                              return buildOnePeer(index, false,
-                                  width: width);
-                            });
-                      }));
+            final child = DeviceCards(
+                count: count, card: card, controller: _scrollController);
 
             if (updateEvent == UpdateEvent.load) {
               _curPeers.clear();

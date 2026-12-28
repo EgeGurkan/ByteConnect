@@ -23,6 +23,20 @@ pub const WAITS: u8 = 0;
 pub const ARRIVED: u8 = 1;
 /// The other device does not know this one.
 pub const REFUSED: u8 = 2;
+/// The other user read it, or this one read it and the writer knows that.
+pub const READ: u8 = 3;
+/// Read here, and the writer does not know it yet.
+pub const SEEN: u8 = 4;
+/// The version of the other device takes no files.
+pub const TOO_OLD: u8 = 5;
+/// The file could not be sent, and trying again would not help.
+pub const LOST: u8 = 6;
+
+/// One file of a message.
+pub const MAX_FILE: u64 = 100 << 20;
+/// How much of the disk the files of one device and of all devices may take.
+const FILES_OF_ONE: u64 = 500 << 20;
+const FILES_OF_ALL: u64 = 1 << 30;
 
 /// What a device says about itself.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -70,6 +84,56 @@ pub struct Message {
     pub at: u64,
     pub body: String,
     pub state: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileInfo>,
+}
+
+/// A file that belongs to a message. What is in it lies beside the book, see `files.rs`.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct FileInfo {
+    pub name: String,
+    pub size: u64,
+    pub sha: String,
+    /// It had to make room for newer ones. Only its name is left.
+    pub gone: bool,
+}
+
+impl Message {
+    /// The name of its file on the disk. Another device cannot reach the files of the others with it.
+    pub fn key(&self) -> String {
+        file_key(&self.with, &self.mid)
+    }
+}
+
+pub fn file_key(with: &str, mid: &str) -> String {
+    format!("{}-{mid}", with.get(..16).unwrap_or_default())
+}
+
+/// The number of a message goes into the name of a file, so nothing else may be in it.
+pub fn is_mid(mid: &str) -> bool {
+    mid.len() == 32 && mid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A name that is only a name, on every system: no folder, nothing that turns the letters around, and
+/// none of the names that Windows keeps for itself.
+pub fn clean_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let turns = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let s: String = last.chars().filter(|c| !c.is_control() && !turns(*c)).map(|c| if "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    let s = s.trim().trim_end_matches(['.', ' ']);
+    let (stem, end) = match s.rfind('.') {
+        Some(i) if i > 0 && s.len() - i <= 16 => s.split_at(i),
+        _ => (s, ""),
+    };
+    let stem: String = stem.chars().take(100).collect();
+    let first = stem.split('.').next().unwrap_or_default().trim().to_ascii_uppercase();
+    let numbered = first.len() == 4 && (first.starts_with("COM") || first.starts_with("LPT")) && first.as_bytes()[3].is_ascii_digit();
+    let kept = numbered || matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL");
+    match format!("{}{stem}{end}", if kept { "_" } else { "" }) {
+        s if s.is_empty() => "file".into(),
+        s => s,
+    }
 }
 
 /// A message on its way.
@@ -377,21 +441,137 @@ impl Book {
         if body.trim().is_empty() || body.len() > MAX_BODY {
             return Err("Mesaj çok uzun");
         }
-        let with = self.device(id).map(|d| d.node.clone()).filter(|n| !n.is_empty()).ok_or("Bu cihaz henüz hiç çevrimiçi görülmedi")?;
-        let m = Message { mid: random_hex(16), with, mine: true, at: now_ms() / 1000, body: body.into(), state: WAITS };
+        let with = self.met(id)?;
+        let m = Message { mid: random_hex(16), with, mine: true, at: now_ms() / 1000, body: body.into(), state: WAITS, file: None };
         self.keep(m);
         Ok(())
     }
 
+    /// The key of a device that was there at least once.
+    pub fn met(&self, id: &str) -> Result<String, &'static str> {
+        self.device(id).map(|d| d.node.clone()).filter(|n| !n.is_empty()).ok_or("Bu cihaz henüz hiç çevrimiçi görülmedi")
+    }
+
+    /// The user sends a file, which is on the disk already.
+    pub fn say_file(&mut self, with: &str, mid: &str, file: FileInfo) {
+        self.make_room(with, file.size);
+        self.keep(Message { mid: mid.into(), with: with.into(), mine: true, at: now_ms() / 1000, body: String::new(), state: WAITS, file: Some(file) });
+    }
+
+    /// The next file for a device.
+    pub fn waiting_file(&self, node: &str) -> Option<Message> {
+        self.chats.iter().map(|(_, m)| m).find(|m| m.mine && m.state == WAITS && m.with == node && m.file.is_some()).cloned()
+    }
+
+    pub fn has(&self, node: &str, mid: &str) -> bool {
+        self.chats.iter().any(|(_, m)| m.mid == mid && m.with == node)
+    }
+
+    /// Nobody writes that much in a minute.
+    pub fn is_flood(&self, node: &str) -> bool {
+        let now = now_ms() / 1000;
+        self.chats.iter().filter(|(_, m)| !m.mine && m.with == node && m.at + 60 > now).count() >= PER_MINUTE
+    }
+
+    /// Such an old message is not kept, so it need not come.
+    pub fn is_old(at: u64) -> bool {
+        at.saturating_add(KEPT_SECS) < now_ms() / 1000
+    }
+
+    /// A file of another device that is complete and on the disk.
+    pub fn take_file(&mut self, node: &str, mid: &str, at: u64, file: FileInfo) {
+        self.make_room(node, file.size);
+        let at = at.min(now_ms() / 1000);
+        self.keep(Message { mid: mid.into(), with: node.into(), mine: false, at, body: String::new(), state: ARRIVED, file: Some(file) });
+    }
+
+    /// The oldest files go first, and the ones of the same device before the ones of others. One that still
+    /// has to be sent stays.
+    fn make_room(&mut self, with: &str, size: u64) {
+        loop {
+            let used = |one: bool| -> u64 {
+                let all = self.chats.iter().filter(|(_, m)| !one || m.with == with);
+                all.filter_map(|(_, m)| m.file.as_ref()).filter(|f| !f.gone).map(|f| f.size).sum()
+            };
+            let (own, all) = (used(true) + size > FILES_OF_ONE, used(false) + size > FILES_OF_ALL);
+            if !own && !all {
+                return;
+            }
+            let old = |m: &Message| m.file.as_ref().map_or(false, |f| !f.gone) && !(m.mine && m.state == WAITS);
+            let i = self.chats.iter().position(|(_, m)| m.with == with && old(m));
+            let i = i.or_else(|| self.chats.iter().position(|(_, m)| !own && old(m)));
+            let Some(f) = i.and_then(|i| self.chats[i].1.file.as_mut()) else { return };
+            f.gone = true;
+        }
+    }
+
+    /// The names of the files on the disk that a message still needs.
+    pub fn files(&self) -> HashSet<String> {
+        self.chats.iter().filter(|(_, m)| m.file.as_ref().map_or(false, |f| !f.gone)).map(|(_, m)| m.key()).collect()
+    }
+
+    pub fn message(&self, n: u64) -> Option<&Message> {
+        self.chats.iter().find(|(i, _)| *i == n).map(|(_, m)| m)
+    }
+
+    /// The user had the messages of a device up to this number on the screen.
+    pub fn read_here(&mut self, id: &str, up_to: u64) -> bool {
+        let Some(node) = self.device(id).map(|d| d.node.clone()) else { return false };
+        let mut news = false;
+        for (n, m) in &mut self.chats {
+            if !m.mine && m.with == node && *n <= up_to && m.state == ARRIVED {
+                m.state = SEEN;
+                news = true;
+            }
+        }
+        news
+    }
+
+    /// What this device read and its writer does not know yet.
+    pub fn to_tell(&self, node: &str) -> Vec<String> {
+        let all = self.chats.iter().map(|(_, m)| m).filter(|m| !m.mine && m.state == SEEN && m.with == node);
+        all.take(KEPT_WITH_ONE).map(|m| m.mid.clone()).collect()
+    }
+
+    pub fn told(&mut self, node: &str, mids: &[String]) {
+        for (_, m) in &mut self.chats {
+            if !m.mine && m.with == node && m.state == SEEN && mids.contains(&m.mid) {
+                m.state = READ;
+            }
+        }
+    }
+
+    /// The other user read these. Only messages to that device count.
+    pub fn were_read(&mut self, node: &str, mids: &[String]) -> bool {
+        let mids: HashSet<&String> = mids.iter().take(KEPT_WITH_ONE).collect();
+        let mut news = false;
+        for (_, m) in &mut self.chats {
+            if m.mine && m.with == node && matches!(m.state, WAITS | ARRIVED) && mids.contains(&m.mid) {
+                m.state = READ;
+                news = true;
+            }
+        }
+        news
+    }
+
+    pub fn mark_file(&mut self, node: &str, mid: &str, state: u8) {
+        for (_, m) in &mut self.chats {
+            // The other user may have read it before this device heard that it arrived.
+            if m.mine && m.with == node && m.mid == mid && m.state == WAITS {
+                m.state = state;
+            }
+        }
+    }
+
     /// What still has to go to a device.
     pub fn waiting(&self, node: &str) -> Vec<Note> {
-        let all = self.chats.iter().map(|(_, m)| m).filter(|m| m.mine && m.state == WAITS && m.with == node);
+        let all = self.chats.iter().map(|(_, m)| m).filter(|m| m.mine && m.state == WAITS && m.with == node && m.file.is_none());
         all.take(AT_ONCE).map(|m| Note { mid: m.mid.clone(), at: m.at, body: m.body.clone() }).collect()
     }
 
     pub fn mark(&mut self, notes: &[Note], state: u8) {
         for (_, m) in &mut self.chats {
-            if m.mine && notes.iter().any(|n| n.mid == m.mid) {
+            if m.mine && m.state == WAITS && notes.iter().any(|n| n.mid == m.mid) {
                 m.state = state;
             }
         }
@@ -402,13 +582,12 @@ impl Book {
         let now = now_ms() / 1000;
         let mut news = false;
         for n in notes.into_iter().take(AT_ONCE) {
-            let known = self.chats.iter().any(|(_, m)| m.mid == n.mid && m.with == node);
-            let many = self.chats.iter().filter(|(_, m)| !m.mine && m.with == node && m.at + 60 > now).count() >= PER_MINUTE;
-            if known || many || n.mid.len() != 32 || n.body.trim().is_empty() || n.body.len() > MAX_BODY || n.at + KEPT_SECS < now {
+            let (known, many) = (self.has(node, &n.mid), self.is_flood(node));
+            if known || many || n.mid.len() != 32 || n.body.trim().is_empty() || n.body.len() > MAX_BODY || Self::is_old(n.at) {
                 continue;
             }
             // The clock of the other device may be ahead.
-            self.keep(Message { mid: n.mid, with: node.into(), mine: false, at: n.at.min(now), body: n.body, state: ARRIVED });
+            self.keep(Message { mid: n.mid, with: node.into(), mine: false, at: n.at.min(now), body: n.body, state: ARRIVED, file: None });
             news = true;
         }
         news
@@ -436,10 +615,14 @@ impl Book {
         self.chats.iter().filter(|(n, _)| *n > after).filter_map(|(n, m)| Some((*n, name.get(m.with.as_str())?.to_string(), m))).collect()
     }
 
+    /// The numbers of the own messages in one state.
+    pub fn own_in(&self, state: u8) -> Vec<u64> {
+        self.chats.iter().filter(|(_, m)| m.mine && m.state == state).map(|(n, _)| *n).collect()
+    }
+
     /// The numbers of the own messages that have not arrived: the ones that wait and the refused ones.
     pub fn undelivered(&self) -> (Vec<u64>, Vec<u64>) {
-        let with = |s: u8| self.chats.iter().filter(|(_, m)| m.mine && m.state == s).map(|(n, _)| *n).collect();
-        (with(WAITS), with(REFUSED))
+        (self.own_in(WAITS), self.own_in(REFUSED))
     }
 
     pub fn clear(&mut self, id: &str) -> bool {
@@ -584,6 +767,73 @@ mod tests {
             assert!(pc.say("phone", bad).is_err());
         }
         assert!(pc.clear("phone") && !pc.clear("phone") && pc.device("phone").is_some());
+    }
+
+    #[test]
+    fn whoever_wrote_hears_that_it_was_read() {
+        let (mut pc, mut phone) = (Book::default(), Book::default());
+        pc.pair(card("phone"), &node('b'), true);
+        pc.pair(card("other"), &node('c'), true);
+        phone.pair(card("pc"), &node('a'), true);
+        for text in ["one", "two"] {
+            pc.say("phone", text).unwrap();
+        }
+        let notes = pc.waiting(&node('b'));
+        phone.take(&node('a'), notes.clone());
+        pc.mark(&notes, ARRIVED);
+        // Only what was on the screen.
+        assert!(phone.to_tell(&node('a')).is_empty() && phone.read_here("pc", 1) && !phone.read_here("pc", 1));
+        let mids = phone.to_tell(&node('a'));
+        assert_eq!(mids, [notes[0].mid.clone()]);
+        // Another device cannot say it.
+        assert!(!pc.were_read(&node('c'), &mids) && pc.own_in(READ).is_empty());
+        assert!(pc.were_read(&node('b'), &mids) && !pc.were_read(&node('b'), &mids));
+        assert_eq!(pc.own_in(READ), [1]);
+        phone.told(&node('a'), &mids);
+        assert!(phone.to_tell(&node('a')).is_empty());
+        // The answer to the message itself may come later than that.
+        pc.mark(&notes, ARRIVED);
+        assert_eq!(pc.own_in(READ), [1]);
+    }
+
+    #[test]
+    fn the_name_of_a_file_is_only_a_name() {
+        for (name, clean) in [
+            ("Rapor 2026.pdf", "Rapor 2026.pdf"), ("../../x.txt", "x.txt"), ("C:\\Windows\\a.dll", "a.dll"), ("a:b?.txt", "a_b_.txt"),
+            ("con.txt", "_con.txt"), ("LPT1", "_LPT1"), ("console.txt", "console.txt"), ("a.txt. . ", "a.txt"), ("..", "file"), ("", "file"),
+            ("gpj\u{202e}.exe", "gpj.exe"), (".gitignore", ".gitignore"), ("a\nb.txt", "ab.txt"),
+        ] {
+            assert_eq!(clean_name(name), clean, "{name:?}");
+        }
+        let long = clean_name(&format!("{}.docx", "ğ".repeat(500)));
+        assert!(long.chars().count() == 105 && long.ends_with(".docx"));
+        assert!(is_mid(&"0f".repeat(16)));
+        for bad in ["", "../../../../../../../../../../x.x", &"0F".repeat(16), &"0f".repeat(17)] {
+            assert!(!is_mid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn old_files_make_room_and_their_messages_stay() {
+        let mut b = Book::default();
+        b.pair(card("a"), &node('a'), true);
+        b.pair(card("b"), &node('b'), true);
+        let file = |name: &str| FileInfo { name: name.into(), size: MAX_FILE, ..Default::default() };
+        let mid = |i: usize| format!("{i:032x}");
+        b.take_file(&node('b'), &mid(99), 5000000000, file("b"));
+        b.say_file(&node('a'), &mid(98), file("waits"));
+        for i in 0..8 {
+            b.take_file(&node('a'), &mid(i), now_ms() / 1000, file("a"));
+        }
+        let files = b.files();
+        assert_eq!((files.len(), b.messages(0).len()), (6, 10));
+        // The ones of the other device, the one that still has to go, and the newest.
+        for (n, i) in [('b', 99), ('a', 98), ('a', 7)] {
+            assert!(files.contains(&file_key(&node(n), &mid(i))), "{n} {i}");
+        }
+        assert!(b.waiting(&node('a')).is_empty() && b.waiting_file(&node('a')).is_some() && b.has(&node('a'), &mid(0)));
+        b.mark_file(&node('a'), &mid(98), TOO_OLD);
+        assert!(b.waiting_file(&node('a')).is_none() && b.own_in(TOO_OLD).len() == 1);
     }
 
     #[test]

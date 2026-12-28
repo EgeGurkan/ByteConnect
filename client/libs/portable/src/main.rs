@@ -19,6 +19,8 @@ const APP_METADATA_CONFIG: &str = "meta.toml";
 const META_LINE_PREFIX_TIMESTAMP: &str = "timestamp = ";
 const META_LINE_PREFIX_FILE: &str = "file = ";
 const APP_PREFIX: &str = "ByteConnect";
+/// Where the program runs from as long as it is not installed.
+const UNPACKED: &str = "Portable";
 #[cfg(windows)]
 const VERIFIED_UPDATE_FILE_PREFIX: &str = "rustdesk-verified-";
 const APPNAME_RUNTIME_ENV_KEY: &str = "RUSTDESK_APPNAME";
@@ -193,8 +195,9 @@ fn setup(
     } else {
         // home dir
         if let Some(dir) = dirs::data_local_dir() {
-            // Beside the settings, never around them: an update deletes this folder.
-            dir.join(app_dir_name(&reader.exe)).join("app")
+            // Beside the settings, never around them: an update deletes this folder, and so does the
+            // installed program (`client/src/unpacked.rs`).
+            dir.join(app_dir_name(&reader.exe)).join(UNPACKED)
         } else {
             eprintln!("not found data local dir");
             return None;
@@ -214,7 +217,7 @@ fn setup(
         // An older version may still wait in the notification area. Its files cannot be replaced,
         // and it would come to the front instead of the new one.
         #[cfg(windows)]
-        win::stop_programs_in(&dir);
+        win::stop_programs_in(dir.parent().unwrap_or(&dir));
         std::fs::remove_dir_all(&dir).ok();
     }
     let mut metadata_paths = reader.package_paths.clone();
@@ -430,9 +433,9 @@ mod win {
 
     #[test]
     fn only_programs_of_the_own_folder_are_stopped() {
-        let dir = Path::new(r"C:\Users\A\AppData\Local\byteconnect\app");
-        assert!(is_inside(r"C:\Users\A\AppData\Local\ByteConnect\app\ByteConnect.exe", dir));
-        for other in [r"C:\Program Files\ByteConnect\ByteConnect.exe", r"C:\Users\A\AppData\Local\byteconnect\app2\x.exe", ""] {
+        let dir = Path::new(r"C:\Users\A\AppData\Local\byteconnect\Portable");
+        assert!(is_inside(r"C:\Users\A\AppData\Local\ByteConnect\Portable\ByteConnect.exe", dir));
+        for other in [r"C:\Program Files\ByteConnect\ByteConnect.exe", r"C:\Users\A\AppData\Local\byteconnect\Portable2\x.exe", ""] {
             assert!(!is_inside(other, dir));
         }
     }

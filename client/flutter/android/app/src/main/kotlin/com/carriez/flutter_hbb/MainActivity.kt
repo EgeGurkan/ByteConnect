@@ -514,6 +514,18 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "save_to_downloads" -> {
+                    val file = File(call.arguments as? String ?: "")
+                    thread {
+                        val saved = try {
+                            Downloads.save(this, file)
+                        } catch (e: Exception) {
+                            Log.e(logTag, "downloads", e)
+                            false
+                        }
+                        runOnUiThread { result.success(saved) }
+                    }
+                }
                 "lan_status" -> result.success(LanVpnService.status())
                 "lan_other_vpn" -> result.success(LanVpnService.otherVpn(this))
                 "lan_stop" -> {

@@ -19,8 +19,26 @@ class DeviceMessage {
 
   /// Written on this device.
   final bool mine;
-  const DeviceMessage(this.id, this.at, this.text, {this.mine = false});
+  final MessageFile? file;
+  const DeviceMessage(this.id, this.at, this.text,
+      {this.mine = false, this.file});
+
+  /// In a line of its own, such as in a notification.
+  String get summary => file == null ? text : '📎 ${file!.name}';
 }
+
+class MessageFile {
+  final String name;
+  final int size;
+  const MessageFile(this.name, this.size);
+
+  static MessageFile? from(dynamic j) => j is Map
+      ? MessageFile('${j['name'] ?? ''}', j['size'] is int ? j['size'] : 0)
+      : null;
+}
+
+/// How far one of the own messages has come.
+enum MessageReceipt { sent, received, read }
 
 /// Messages with other devices. They go from one device to the other and nowhere else. A message to a
 /// device that is off waits here until the two meet.
@@ -35,6 +53,16 @@ class MessageModel {
   /// The own messages that have not arrived: still waiting, or not wanted there.
   final waiting = <int>{}.obs;
   final refused = <int>{}.obs;
+
+  /// The version of the other device takes no files, and the ones that could not be sent.
+  final tooOld = <int>{}.obs;
+  final lost = <int>{}.obs;
+
+  /// The other user had them on the screen.
+  final readThere = <int>{}.obs;
+
+  /// How much of a file is there, in percent.
+  final sending = <int, int>{}.obs;
 
   int get unreadSum => unread.values.fold(0, (a, b) => a + b);
 
@@ -58,6 +86,15 @@ class MessageModel {
     if (reply['ok'] != true) return;
     _put(waiting, reply['waiting']);
     _put(refused, reply['refused']);
+    _put(tooOld, reply['old']);
+    _put(lost, reply['lost']);
+    _put(readThere, reply['read']);
+    final parts = reply['sending'];
+    sending.value = {
+      if (parts is Map)
+        for (final e in parts.entries)
+          if (e.value is int) int.parse('${e.key}'): e.value
+    };
     // The ones from before the start are shown as unread, without a sound.
     final notify = _loaded;
     _loaded = true;
@@ -80,23 +117,27 @@ class MessageModel {
     final id = m['id'] as int;
     if (id <= _last) return;
     _last = id;
-    final other = m['with'] as String, text = m['text'] as String;
-    final mine = m['mine'] == true;
+    final other = m['with'] as String;
+    final message = DeviceMessage(
+        id,
+        DateTime.fromMillisecondsSinceEpoch((m['at'] as int) * 1000),
+        m['text'] as String,
+        mine: m['mine'] == true,
+        file: MessageFile.from(m['file']));
     // One that waited on the other device comes later than newer ones.
     chats[other] = [
       ...?chats[other],
-      DeviceMessage(
-          id, DateTime.fromMillisecondsSinceEpoch((m['at'] as int) * 1000), text,
-          mine: mine)
+      message
     ]..sort((a, b) => a.at.compareTo(b.at));
-    if (mine || id <= _read) return;
-    if (openChat == other) {
+    if (message.mine || id <= _read) return;
+    if (openChat == other && await _inFront()) {
       markRead(other);
       return;
     }
     unread[other] = (unread[other] ?? 0) + 1;
     if (notify) {
-      await notifyUser(nameOf(other), text, () => showDeviceMessages(other));
+      await notifyUser(
+          nameOf(other), message.summary, () => showDeviceMessages(other));
     }
   }
 
@@ -108,8 +149,22 @@ class MessageModel {
     await pull();
   }
 
+  /// A chat that is open behind another window, or on a phone in the pocket, was not read.
+  static Future<bool> _inFront() async => isDesktop
+      ? await windowManager.isFocused() && !await windowManager.isMinimized()
+      : WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  /// The user came back to the chat that was left open.
+  Future<void> readOpenChat() async {
+    final other = openChat;
+    if (other == null || !unread.containsKey(other)) return;
+    if (await _inFront() && openChat == other) markRead(other);
+  }
+
   void markRead(String other) {
     unread.remove(other);
+    // The other device hears of it.
+    linkModel.ask({'op': 'read', 'id': other, 'upto': _last});
     if (unread.isEmpty && _last > _read) {
       bind.mainSetLocalOption(key: _optionRead, value: '$_last');
     }
@@ -123,10 +178,48 @@ class MessageModel {
   /// Where one of the own messages is that has not arrived, or null.
   String? stateOf(DeviceMessage m) {
     if (refused.contains(m.id)) return 'message-refused';
+    if (tooOld.contains(m.id)) return 'message-too-old';
+    if (lost.contains(m.id)) return 'message-lost';
     return waiting.contains(m.id) &&
             DateTime.now().difference(m.at) > _onItsWay
         ? 'message-waiting'
         : null;
+  }
+
+  /// Null for what others wrote, and where [stateOf] says what is wrong.
+  MessageReceipt? receiptOf(DeviceMessage m) {
+    if (!m.mine || stateOf(m) != null) return null;
+    if (readThere.contains(m.id)) return MessageReceipt.read;
+    return waiting.contains(m.id)
+        ? MessageReceipt.sent
+        : MessageReceipt.received;
+  }
+
+  static Future<Map<String, dynamic>> _file(Map<String, dynamic> request) async {
+    final reply =
+        await bind.mainGetCommon(key: 'link-file:${jsonEncode(request)}');
+    try {
+      return Map<String, dynamic>.from(jsonDecode(reply));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Returns an error message, or null when the file is on its way.
+  Future<String?> sendFile(String to, String path) async {
+    final reply = await _file({'do': 'put', 'to': to, 'path': path});
+    if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
+    await pull();
+    Timer(_onItsWay + const Duration(seconds: 1), waiting.refresh);
+    return null;
+  }
+
+  /// Copies the file of a message into a folder. Returns where it is, or an error message.
+  Future<({String? path, String? error})> saveFile(int id, String dir) async {
+    final reply = await _file({'do': 'get', 'id': id, 'dir': dir});
+    return reply['ok'] == true
+        ? (path: reply['path'] as String?, error: null)
+        : (path: null, error: translate(reply['error'] ?? 'Failed'));
   }
 
   /// Returns an error message, or null when the message is on its way.

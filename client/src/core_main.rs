@@ -185,6 +185,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(windows)]
     if is_first {
         crate::autostart::apply();
+        crate::unpacked::clean_up();
         std::thread::spawn(crate::tray::start_in_app);
     }
     #[cfg(windows)]

@@ -105,6 +105,111 @@ pub fn call_text(request: &str) -> String {
     call(serde_json::from_str(request).unwrap_or_default()).to_string()
 }
 
+/// The files of messages, for the window. The engine may run with more rights than the user, so it gets
+/// what is in a file and never its path.
+///
+/// `{ "do": "put", "to": id, "path": path }` or `{ "do": "get", "id": number, "dir": folder }`.
+pub fn file(request: &str) -> String {
+    let v: Value = serde_json::from_str(request).unwrap_or_default();
+    match if v["do"] == "put" { put_file(&v) } else { get_file(&v) } {
+        Ok(v) => v,
+        Err(e) => {
+            log::error!("the file of a message: {e:#}");
+            json!({ "error": "file-not-taken" })
+        }
+    }
+    .to_string()
+}
+
+fn at_the_entry(mut v: Value) -> ResultType<(std::net::TcpStream, Value)> {
+    const ENTRY: &str = r#"{"op":"entry"}"#;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let entry = call_text(ENTRY);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let entry = crate::ipc::link_call(ENTRY)?.unwrap_or_default();
+    let entry: Value = serde_json::from_str(&entry)?;
+    let port = entry["port"].as_u64().context("The engine is not ready yet")? as u16;
+    v["k"] = entry["k"].clone();
+    let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(40)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(40)))?;
+    std::io::Write::write_all(&mut tcp, format!("{v}\n").as_bytes())?;
+    let reply = answer_of(&mut tcp)?;
+    Ok((tcp, reply))
+}
+
+fn answer_of(tcp: &mut std::net::TcpStream) -> ResultType<Value> {
+    let (mut line, mut b) = (Vec::new(), [0]);
+    while line.len() < 4096 {
+        std::io::Read::read_exact(tcp, &mut b)?;
+        if b[0] == b'\n' {
+            return Ok(serde_json::from_slice(&line)?);
+        }
+        line.push(b[0]);
+    }
+    bail!("line too long");
+}
+
+fn put_file(v: &Value) -> ResultType<Value> {
+    let path = std::path::Path::new(v["path"].as_str().unwrap_or_default());
+    if !path.is_file() {
+        return Ok(json!({ "error": "file-not-taken" }));
+    }
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    let name: String = path.file_name().unwrap_or_default().to_string_lossy().chars().take(200).collect();
+    let (mut tcp, reply) = at_the_entry(json!({ "put": { "to": v["to"], "name": name, "size": size } }))?;
+    if reply["ok"] != true {
+        return Ok(reply);
+    }
+    std::io::copy(&mut std::io::Read::take(&mut f, size), &mut tcp)?;
+    answer_of(&mut tcp)
+}
+
+/// A name that is not taken yet in this folder.
+fn free_name(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let (stem, end) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    };
+    let all = std::iter::once(name.to_owned()).chain((1..).map(|i| format!("{stem} ({i}){end}")));
+    all.map(|n| dir.join(n)).find(|p| !p.exists()).unwrap_or_else(|| dir.join(name))
+}
+
+fn get_file(v: &Value) -> ResultType<Value> {
+    let dir = std::path::PathBuf::from(v["dir"].as_str().unwrap_or_default());
+    if !dir.is_absolute() {
+        bail!("no folder");
+    }
+    std::fs::create_dir_all(&dir)?;
+    let (mut tcp, reply) = at_the_entry(json!({ "get": v["id"] }))?;
+    if reply["ok"] != true {
+        return Ok(reply);
+    }
+    let name = reply["name"].as_str().unwrap_or_default();
+    // The engine cleans every name. This is only for the case that it does not.
+    if name.is_empty() || std::path::Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+        bail!("not a name");
+    }
+    let half = dir.join(format!("{name}.part"));
+    let path = free_name(&dir, name);
+    let written = std::fs::File::create(&half).and_then(|mut f| std::io::copy(&mut tcp, &mut f));
+    let done = written.and_then(|n| {
+        if Some(n) != reply["size"].as_u64() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        std::fs::rename(&half, &path)
+    });
+    if let Err(e) = done {
+        std::fs::remove_file(&half).ok();
+        return Err(e.into());
+    }
+    // Windows then asks before it starts a program that came from somebody else.
+    #[cfg(windows)]
+    std::fs::write(format!("{}:Zone.Identifier", path.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").ok();
+    Ok(json!({ "ok": true, "path": path.to_string_lossy() }))
+}
+
 /// Asks the engine, whichever process it runs in.
 pub async fn ask(v: Value) -> Value {
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -522,6 +627,21 @@ pub static SERVER_OPTIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_file_does_not_replace_the_first() {
+        let dir = std::env::temp_dir().join(format!("bc-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut names = vec![];
+        for _ in 0..3 {
+            let p = free_name(&dir, "a.b.txt");
+            std::fs::write(&p, "x").unwrap();
+            names.push(p.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        assert_eq!(names, ["a.b.txt", "a.b (1).txt", "a.b (2).txt"]);
+        assert_eq!(free_name(&dir, ".env"), dir.join(".env"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_device_has_an_address_of_its_own() {

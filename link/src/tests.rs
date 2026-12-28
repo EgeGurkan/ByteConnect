@@ -1576,6 +1576,164 @@ async fn the_network_is_not_started_afresh_again_and_again() {
 }
 
 /// The packets are really on the network when a helper is asked by a member that knows it by the room only.
+/// The app hands a file in, or takes one out.
+async fn at_the_entry(d: &Dev, mut v: Value, send: &[u8]) -> (Value, Vec<u8>) {
+    let e = d.call(json!({ "op": "entry" })).await;
+    v["k"] = e["k"].clone();
+    let mut tcp = TcpStream::connect(("127.0.0.1", e["port"].as_u64().unwrap() as u16)).await.unwrap();
+    crate::wire::write_line(&mut tcp, &v).await.unwrap();
+    let first = crate::wire::read_line(&mut tcp).await.unwrap();
+    if first["ok"] != true || send.is_empty() {
+        let mut got = vec![];
+        tcp.read_to_end(&mut got).await.unwrap();
+        return (first, got);
+    }
+    tcp.write_all(send).await.unwrap();
+    (crate::wire::read_line(&mut tcp).await.unwrap(), vec![])
+}
+
+fn last_message(d: &Dev) -> Value {
+    blocking(d, json!({ "op": "messages" }))["data"].as_array().unwrap().last().cloned().unwrap_or_default()
+}
+
+fn files_on_disk(d: &Dev) -> Vec<String> {
+    let all = std::fs::read_dir(std::path::Path::new(&d.s.dir).join("files"));
+    all.map(|all| all.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_is_received_and_then_read() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "phone") && sees(&b, "pc")).await;
+    a.call(json!({ "op": "send", "to": "phone", "text": "merhaba" })).await;
+    until("it arrives", || texts_with(&b, "pc") == ["merhaba"]).await;
+    until("the sender knows it", || blocking(&a, json!({ "op": "messages" }))["waiting"] == json!([])).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(blocking(&a, json!({ "op": "messages" }))["read"], json!([]), "nobody read it yet");
+    b.call(json!({ "op": "read", "id": "PC", "upto": last_message(&b)["id"] })).await;
+    let id = last_message(&a)["id"].clone();
+    until("the sender hears that it was read", || blocking(&a, json!({ "op": "messages" }))["read"] == json!([id])).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_waits_arrives_whole_and_goes_with_its_message() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "phone") && sees(&b, "pc")).await;
+    b.stop().await;
+    until("the phone is away", || !sees(&a, "phone")).await;
+    let data: Vec<u8> = (0..5_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let put = |to: &str, size: usize| json!({ "put": { "to": to, "name": "../../Rapor: 1.pdf", "size": size } });
+    assert_eq!(at_the_entry(&a, put("nobody", 5), b"12345").await.0["ok"], Value::Null);
+    assert_eq!(at_the_entry(&a, put("phone", 0), b"").await.0["error"], "file-empty");
+    assert_eq!(at_the_entry(&a, put("phone", 200 << 20), b"").await.0["error"], "file-too-big");
+    assert_eq!(at_the_entry(&a, put("phone", data.len()), &data).await.0["ok"], true);
+    // What is written afterwards does not wait for the file.
+    a.call(json!({ "op": "send", "to": "phone", "text": "bak" })).await;
+    let b = dev(b.s.clone()).await;
+    hear(&a, &b).await;
+    until("both arrive", || texts_with(&b, "pc").len() == 2).await;
+    let all = blocking(&b, json!({ "op": "messages" }));
+    let m = all["data"].as_array().unwrap().iter().find(|m| m["file"].is_object()).unwrap().clone();
+    assert_eq!((m["file"]["name"].as_str(), m["file"]["size"].as_u64()), (Some("Rapor_ 1.pdf"), Some(data.len() as u64)));
+    let (first, got) = at_the_entry(&b, json!({ "get": m["id"] }), b"").await;
+    assert!(first["name"] == "Rapor_ 1.pdf" && got == data);
+    until("the sender knows it", || blocking(&a, json!({ "op": "messages" }))["waiting"] == json!([])).await;
+    // It is opened, and later the chat is emptied: nothing stays on the disk.
+    b.call(json!({ "op": "read", "id": "pc", "upto": 99 })).await;
+    until("both were read", || blocking(&a, json!({ "op": "messages" }))["read"].as_array().unwrap().len() == 2).await;
+    assert_eq!(files_on_disk(&b).len(), 1);
+    b.call(json!({ "op": "clear", "id": "pc" })).await;
+    until("the file is gone", || files_on_disk(&b).is_empty()).await;
+    assert_eq!(files_on_disk(&a).len(), 1, "the other side keeps its own");
+    assert_eq!(at_the_entry(&b, json!({ "get": m["id"] }), b"").await.0["error"], "file-gone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_goes_on_where_it_was_cut_off_and_a_wrong_one_is_dropped() {
+    use sha2::{Digest, Sha256};
+    let (a, b, x) = (dev(settings("pc")).await, dev(settings("phone")).await, dev(settings("x")).await);
+    meet(&a, &b).await;
+    hear(&x, &b).await;
+    until("the two see each other", || sees(&a, "phone") && sees(&b, "pc")).await;
+    let data = vec![7u8; 300_000];
+    let sha = crate::keys::hex(&Sha256::digest(&data));
+    let offer = |mid: &str, sha: &str| json!({ "mid": mid, "at": crate::keys::now_ms() / 1000, "name": "a.bin", "size": data.len(), "sha": sha });
+    let c = a.link("phone", &[]).await.unwrap();
+    let (mid, other) = ("0a".repeat(16), "0b".repeat(16));
+    for bad in ["../../../../../../../../../../x.x", "", "0A"] {
+        assert_eq!(a.ask(&c, "file", offer(bad, &sha)).await.unwrap().2["e"], "bad", "{bad}");
+    }
+    // The first half, and then the way is gone.
+    let (mut s, mut r, reply) = a.ask(&c, "file", offer(&mid, &sha)).await.unwrap();
+    assert_eq!(reply["have"], 0);
+    s.write_all(&data[..100_000]).await.unwrap();
+    while r.read_u64().await.unwrap() < 100_000 {}
+    assert_eq!(a.ask(&c, "file", offer(&other, &sha)).await.unwrap().2["e"], "busy", "one at a time");
+    s.reset(1u32.into()).unwrap();
+    drop(r);
+    let mut again = None;
+    for _ in 0..40 {
+        let t = a.ask(&c, "file", offer(&mid, &sha)).await.unwrap();
+        if t.2["ok"] == true {
+            again = Some(t);
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    let (mut s, mut r, reply) = again.expect("it goes on");
+    assert_eq!(reply["have"], 100_000);
+    s.write_all(&data[100_000..]).await.unwrap();
+    while r.read_u64().await.unwrap() != 1 << 63 {}
+    assert_eq!(last_message(&b)["file"]["name"], "a.bin");
+    assert_eq!(a.ask(&c, "file", offer(&mid, &sha)).await.unwrap().2["done"], true, "it does not come twice");
+    // Something else than what was announced.
+    sleep(Duration::from_millis(300)).await;
+    let (mut s, mut r, _) = a.ask(&c, "file", offer(&other, &"0".repeat(64))).await.unwrap();
+    s.write_all(&data).await.unwrap();
+    while r.read_u64().await.unwrap() != 1 << 63 | 1 {}
+    assert_eq!((files_on_disk(&b).len(), texts_with(&b, "pc").len()), (1, 1));
+    // A stranger cannot leave anything here.
+    let c = x.link("phone", &[]).await.unwrap();
+    assert_eq!(x.ask(&c, "file", offer(&other, &sha)).await.unwrap().2["e"], "stranger");
+    assert_eq!(x.ask(&c, "seen", json!([mid])).await.unwrap().2["e"], "stranger");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn up_to_five_devices_of_the_network_send_the_wake_packet_together() {
+    let probe = dev(settings("probe")).await;
+    let ip = probe.own_ips().into_iter().find_map(|ip| match ip {
+        std::net::IpAddr::V4(v4) if crate::wake::is_lan_ipv4(v4) => Some(v4),
+        _ => None,
+    });
+    probe.stop().await;
+    let lan = Some(vec![format!("{}/24", ip.expect("a private LAN address"))]);
+    let pc = dev(Settings { macs: vec!["02:00:00:00:00:42".into()], lan_nets: lan.clone(), ..settings("pc") }).await;
+    let phone = dev(Settings { lan_nets: Some(vec![]), ..settings("phone") }).await;
+    meet(&phone, &pc).await;
+    until("phone sees pc", || sees(&phone, "pc") && sees(&pc, "phone")).await;
+    for (x, y) in [(&phone, &pc), (&pc, &phone)] {
+        x.call(json!({ "op": "paired", "id": y.s.id, "node": y.node(), "name": "x", "os": "Windows" })).await;
+    }
+    until("phone learns pc mac", || entry(&phone, "pc")["wake"] == true).await;
+    pc.stop().await;
+    let mut helpers = vec![];
+    for i in 0..7 {
+        let d = dev(Settings { lan_nets: lan.clone(), ..settings(&format!("helper{i}")) }).await;
+        meet(&phone, &d).await;
+        helpers.push(d);
+        if i == 1 {
+            until("both are there", || sees(&phone, "helper0") && sees(&phone, "helper1")).await;
+            let r = phone.call(json!({ "op": "wake", "id": "pc" })).await;
+            assert_eq!(r["via"].as_array().unwrap().len(), 2, "{r}");
+        }
+    }
+    until("all are there", || (0..7).all(|i| sees(&phone, &format!("helper{i}")))).await;
+    let r = phone.call(json!({ "op": "wake", "id": "pc" })).await;
+    assert_eq!((r["ok"].clone(), r["via"].as_array().unwrap().len()), (json!(true), 5), "{r}");
+}
+
 /// Listens on the port for wake packets. `cargo test wake_packets_go_out -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]

@@ -120,7 +120,10 @@ class LinkModel {
     () async {
       while (true) {
         try {
-          if (_mayAsk) await refresh();
+          if (_mayAsk) {
+            await refresh();
+            await messageModel.readOpenChat();
+          }
         } catch (e) {
           debugPrint('devices: $e');
         }

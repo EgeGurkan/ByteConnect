@@ -2776,6 +2776,9 @@ pub fn main_get_common(key: String) -> String {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return crate::link::call_text(request);
     }
+    if let Some(request) = key.strip_prefix("link-file:") {
+        return crate::link::file(request);
+    }
     if let Some(login) = key.strip_prefix("seal-login:") {
         let secret = crate::ui_interface::get_option(crate::network_key::OPTION_NETWORK_KEY);
         return serde_json::from_str::<(String, String)>(login)

@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/device_card.dart';
 import 'package:flutter_hbb/common/widgets/device_messages.dart';
+import 'package:flutter_hbb/common/widgets/message_files.dart';
+import 'package:flutter_hbb/common/widgets/rdp_devices.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/message_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/rdp_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
@@ -69,5 +74,75 @@ void main() {
     messageModel.refused.add(7);
     expect(messageModel.stateOf(m), 'message-refused');
     messageModel.refused.clear();
+  });
+
+  test('a message says how far it came', () {
+    final at = DateTime.now().subtract(const Duration(minutes: 1));
+    final m = DeviceMessage(8, at, 'x', mine: true);
+    expect(messageModel.receiptOf(m), MessageReceipt.received);
+    messageModel.readThere.add(8);
+    expect(messageModel.receiptOf(m), MessageReceipt.read);
+    expect(messageModel.receiptOf(DeviceMessage(8, at, 'x')), isNull);
+    messageModel.readThere.clear();
+    messageModel.waiting.add(9);
+    final now = DeviceMessage(9, DateTime.now(), 'x', mine: true);
+    expect(messageModel.receiptOf(now), MessageReceipt.sent);
+    // One that did not arrive says why, and nothing else.
+    messageModel.tooOld.add(8);
+    expect(messageModel.stateOf(m), 'message-too-old');
+    expect(messageModel.receiptOf(m), isNull);
+    messageModel.tooOld.clear();
+    messageModel.waiting.clear();
+  });
+
+  test('a file shows its name where a text would be', () {
+    final file = MessageFile.from({'name': 'a.pdf', 'size': 5, 'sha': 'x'})!;
+    expect(DeviceMessage(1, DateTime.now(), '', file: file).summary,
+        contains('a.pdf'));
+    expect(MessageFile.from(null), isNull);
+  });
+
+  test('one file that does not go does not hold up the others', () async {
+    final sent = <String>[];
+    Future<String?> send(String path) async {
+      sent.add(path);
+      return path.contains('big') ? 'too big' : null;
+    }
+
+    expect(await sendAll([r'C:\a\big.zip', '/b/c.txt'], send), 'big.zip: too big');
+    expect(sent.length, 2);
+    expect(await sendAll(['big'], send), 'too big');
+    expect(await sendAll([], send), isNull);
+  });
+
+  testWidgets('the card of an RDP computer has room for everything',
+      (tester) async {
+    final d = RdpDevice.fromJson({
+      'key': 'a',
+      'host': 'a-very-long-name-of-a-computer.example.com',
+      'user': r'COMPANY\somebody.with.a.long.name',
+      'name': 'A computer with a very long name'
+    })!;
+    final kinds = [
+      for (final type in PeerUiType.values) (false, type),
+      (true, PeerUiType.grid)
+    ];
+    for (final (phone, type) in kinds) {
+      stateGlobal.isPortrait.value = phone;
+      peerCardUiType.value = type;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: SizedBox(
+                  width: phone ? 360 : 700,
+                  height: 600,
+                  child: DeviceCards(count: 2, card: (i) => RdpCard(d, key: ValueKey(i)))))));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('MRDP'), findsNWidgets(2));
+      expect(tester.getSize(find.byType(RdpCard).first).height,
+          phone ? 68 : type == PeerUiType.grid ? 132 : 56);
+    }
+    stateGlobal.isPortrait.value = false;
+    peerCardUiType.value = PeerUiType.grid;
   });
 }

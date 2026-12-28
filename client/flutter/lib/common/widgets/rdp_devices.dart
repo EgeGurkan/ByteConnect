@@ -7,12 +7,15 @@ import 'package:get/get.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
+import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
+import '../../desktop/widgets/popup_menu.dart';
 import '../../models/platform_model.dart';
 import '../../models/rdp_model.dart';
 import '../../utils/multi_window_manager.dart';
 import 'dialog.dart';
 import 'glass.dart';
-import 'peer_card.dart' show PeerUiType, cardWidth, peerCardUiType;
+import 'device_card.dart';
+import 'peer_card.dart' show build_more;
 import 'peers_view.dart' show peerSearchText;
 import 'rdp_page.dart';
 import 'toolbar.dart' show mayUseMicrophone;
@@ -85,79 +88,14 @@ class _List extends StatelessWidget {
   const _List(this.all);
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, box) => Obx(() {
-          final type = peerCardUiType.value, marked = rdpMarked.value;
-          final shown = shownRdp(all, peerSearchText.value, rdpSort.value);
-          // As the cards of the other lists: they share the whole row.
-          final space = type == PeerUiType.list ? 8.0 : 12.0;
-          final room = box.maxWidth - (isDesktop ? 12 : 0);
-          final width = type == PeerUiType.list
-              ? room.floorToDouble()
-              : cardWidth(room, space, shown.length);
-          final card = type == PeerUiType.grid;
-          return SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Wrap(spacing: space, runSpacing: space, children: [
-              for (final d in shown)
-                SizedBox(
-                  key: ValueKey(d.key),
-                  width: width,
-                  height: card ? 132 : 56,
-                  child: _Markable(d.key, marked,
-                      child: card
-                          ? RdpCard(d)
-                          : RdpTile(d, mark: type == PeerUiType.list)),
-                ),
-            ]),
-          );
-        }),
-      );
-}
-
-/// While computers are marked, a tap marks one and does not open it.
-class _Markable extends StatelessWidget {
-  final String id;
-  final Set<String>? marked;
-  final Widget child;
-  const _Markable(this.id, this.marked, {required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    final all = marked;
-    if (all == null) return child;
-    final on = all.contains(id);
-    final g = Glass.of(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => rdpMarked.value =
-          on ? all.difference({id}) : {...all, id},
-      child: Stack(fit: StackFit.expand, children: [
-        AbsorbPointer(child: child),
-        IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                    color: on ? g.accent : Colors.transparent, width: 2)),
-          ),
-        ),
-        Positioned(
-          right: 12,
-          top: 16,
-          child: Container(
-            decoration: BoxDecoration(color: g.solid, shape: BoxShape.circle),
-            child: Icon(
-                on
-                    ? Icons.check_circle_rounded
-                    : Icons.radio_button_unchecked_rounded,
-                size: 24,
-                color: on ? g.accent : g.textDim),
-          ),
-        ),
-      ]),
-    );
-  }
+  Widget build(BuildContext context) => Obx(() {
+        final shown = shownRdp(all, peerSearchText.value, rdpSort.value);
+        return DeviceCards(
+          count: shown.length,
+          card: (i) => RdpCard(shown[i],
+              key: ValueKey(shown[i].key), mayBeMarked: true),
+        );
+      });
 }
 
 /// The ones that were opened before, for the list of recent sessions.
@@ -171,160 +109,186 @@ List<RdpDevice> recentRdp(String search) {
 }
 
 class _Mark extends StatelessWidget {
-  const _Mark();
+  final bool small;
+  const _Mark({this.small = false});
 
   @override
   Widget build(BuildContext context) {
     final g = Glass.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      padding: EdgeInsets.symmetric(
+          horizontal: small ? 4 : 6, vertical: small ? 0 : 1),
       decoration: BoxDecoration(
           color: g.accent.withOpacity(0.16),
           borderRadius: BorderRadius.circular(5)),
       child: Text('MRDP',
           style: TextStyle(
-              fontSize: 11, fontWeight: FontWeight.w700, color: g.accent)),
+              fontSize: small ? 9.5 : 11,
+              fontWeight: FontWeight.w700,
+              color: g.accent)),
     );
   }
 }
 
-class _Menu extends StatelessWidget {
-  final RdpDevice d;
-  const _Menu(this.d);
+/// Looks like the card of any other device. The picture, the mark and the menu are its own.
+class RdpCard extends StatefulWidget {
+  final RdpDevice device;
+
+  /// In the list of the RDP computers several can be marked at once.
+  final bool mayBeMarked;
+  const RdpCard(this.device, {super.key, this.mayBeMarked = false});
 
   @override
-  Widget build(BuildContext context) => PopupMenuButton<String>(
-        tooltip: translate('More'),
-        icon: Icon(Icons.more_vert_rounded, color: Glass.of(context).textDim),
-        padding: EdgeInsets.zero,
-        onSelected: (what) => what == 'edit' ? editRdpDevice(d) : _remove(),
-        itemBuilder: (_) => [
-          PopupMenuItem(value: 'edit', child: Text(translate('Edit'))),
-          PopupMenuItem(value: 'remove', child: Text(translate('Delete'))),
-        ],
-      );
+  State<RdpCard> createState() => _RdpCardState();
+}
+
+class _RdpCardState extends State<RdpCard> {
+  var _menuAt = RelativeRect.fill;
+  bool _hover = false;
+
+  RdpDevice get d => widget.device;
+
+  void _at(Offset p) => _menuAt = RelativeRect.fromLTRB(p.dx, p.dy, p.dx, p.dy);
+
+  void _menu() {
+    MenuEntryButton<String> entry(String label, VoidCallback run) =>
+        MenuEntryButton<String>(
+          childBuilder: (style) => Text(translate(label), style: style),
+          proc: run,
+          dismissOnClicked: true,
+        );
+    final entries = <MenuEntryBase<String>>[
+      entry('Connect', () => connectRdp(d)),
+      entry('Edit', () => editRdpDevice(d)),
+      MenuEntryDivider<String>(),
+      entry('Delete', _remove),
+    ];
+    mod_menu.showMenu(
+      context: context,
+      position: _menuAt,
+      elevation: 0,
+      items: [
+        for (final e in entries)
+          ...e.build(
+              context,
+              const MenuConfig(
+                  commonColor: CustomPopupMenuTheme.commonColor,
+                  height: CustomPopupMenuTheme.height,
+                  dividerHeight: CustomPopupMenuTheme.dividerHeight))
+      ],
+    );
+  }
 
   void _remove() => deleteConfirmDialog(() async {
         await rdpDevices.remove(d.key);
       }, '${translate('Delete')}: ${d.title}');
-}
 
-class _Texts extends StatelessWidget {
-  final RdpDevice d;
-  final bool mark;
-  const _Texts(this.d, {this.mark = true});
+  Widget _more(DeviceCardKind kind, bool? marked) {
+    if (marked != null) {
+      return Padding(
+        padding: kind == DeviceCardKind.phone
+            ? const EdgeInsets.all(12)
+            : EdgeInsets.only(right: kind == DeviceCardKind.line ? 4 : 0),
+        child: marked
+            ? Icon(Icons.check_box, color: MyTheme.accent)
+            : const Icon(Icons.check_box_outline_blank),
+      );
+    }
+    if (kind == DeviceCardKind.phone) {
+      return InkWell(
+        onTapDown: (e) => _at(e.globalPosition),
+        onTap: _menu,
+        child: const Padding(
+            padding: EdgeInsets.all(12), child: Icon(Icons.more_vert)),
+      );
+    }
+    return Listener(
+      onPointerDown: (e) => _at(e.position),
+      child: build_more(context, onTap: _menu),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _body(DeviceCardKind kind, bool? marked) {
     final g = Glass.of(context);
-    return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [
-            Flexible(
-              child: Text(d.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 15,
-                      height: 1.25,
-                      fontWeight: FontWeight.w600,
-                      color: g.text)),
-            ),
-            if (mark) ...const [SizedBox(width: 8), _Mark()],
-          ]),
-          const SizedBox(height: 3),
-          Text(d.name.isEmpty ? d.user : '${d.host} · ${d.user}',
+    // The small cards have no room for the mark beside the name.
+    final small = kind == DeviceCardKind.line &&
+        peerCardUiType.value == PeerUiType.tile;
+    return DeviceCardBody(
+      kind: kind,
+      icon: DeviceIcon(
+        kind: kind,
+        tint: g.accent,
+        children: (size) => [
+          Icon(Icons.desktop_windows_rounded,
+              size: size * 0.55, color: Colors.white)
+        ],
+      ),
+      title: Text(d.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+              fontSize: DeviceCardBody.titleSize(kind),
+              height: 1.25,
+              fontWeight: FontWeight.w600,
+              color: g.text)),
+      status: Row(children: [
+        if (small) ...const [_Mark(small: true), SizedBox(width: 6)],
+        Expanded(
+          child: Text(d.name.isEmpty ? d.user : '${d.host} · ${d.user}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, height: 1.2, color: g.textDim)),
-        ]);
-  }
-}
-
-/// As big as the cards of the other devices beside it.
-class RdpCard extends StatelessWidget {
-  final RdpDevice d;
-  const RdpCard(this.d, {super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final g = Glass.of(context);
-    final radius = concentricRadius(
-        outerRadius: kGlassRadius,
-        padding: 16,
-        outerBorder: 1,
-        ownRadius: kGlassRadius);
-    final shape = RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
-        side: BorderSide(color: g.hairline));
-    return Material(
-      color: g.tile,
-      shape: shape,
-      child: InkWell(
-        customBorder: shape,
-        onTap: () => connectRdp(d),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 14, 8, 13),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                    color: g.accent,
-                    borderRadius: BorderRadius.circular(concentricRadius(
-                        outerRadius: radius,
-                        padding: 14,
-                        outerBorder: 1,
-                        ownRadius: 11))),
-                child: const Icon(Icons.desktop_windows_rounded,
-                    size: 24, color: Colors.white),
-              ),
-              const Spacer(),
-              const Padding(padding: EdgeInsets.only(top: 6), child: _Mark()),
-              SizedBox(width: 32, height: 32, child: _Menu(d)),
-            ]),
-            const Spacer(),
-            _Texts(d, mark: false),
-          ]),
         ),
-      ),
+      ]),
+      badge: small
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: EdgeInsets.only(
+                  right: 4, top: kind == DeviceCardKind.card ? 6 : 0),
+              child: const _Mark()),
+      more: _more(kind, marked),
     );
   }
-}
-
-class RdpTile extends StatelessWidget {
-  final RdpDevice d;
-  final bool mark;
-  const RdpTile(this.d, {super.key, this.mark = true});
 
   @override
-  Widget build(BuildContext context) {
-    final g = Glass.of(context);
-    return Material(
-      color: g.tile,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => connectRdp(d),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 56),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
-            child: Row(children: [
-              Icon(Icons.desktop_windows_rounded, size: 24, color: g.accent),
-              const SizedBox(width: 14),
-              Expanded(child: _Texts(d, mark: mark)),
-              _Menu(d),
-            ]),
+  Widget build(BuildContext context) => Obx(() {
+        final kind = deviceCardKind;
+        final all = widget.mayBeMarked ? rdpMarked.value : null;
+        final marked = all?.contains(d.key);
+        final touch = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapDown: (e) => _at(e.globalPosition),
+          onSecondaryTap: all == null ? _menu : null,
+          onTap: all == null
+              ? () => connectRdp(d)
+              : () => rdpMarked.value =
+                  marked! ? all.difference({d.key}) : {...all, d.key},
+          child: _body(kind, marked),
+        );
+        if (kind == DeviceCardKind.phone) {
+          return GlassPanel(
+              radius: 16,
+              padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
+              child: touch);
+        }
+        return MouseRegion(
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: Container(
+            foregroundDecoration: BoxDecoration(
+              border: Border.all(
+                  color: _hover
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.transparent,
+                  width: 1.5),
+              borderRadius: BorderRadius.circular(deviceCardRadius(kind)),
+            ),
+            child: touch,
           ),
-        ),
-      ),
-    );
-  }
+        );
+      });
 }
+
 /// Opens a saved computer. Only a password that was not saved is asked for.
 Future<void> connectRdp(RdpDevice shown) async {
   // On Windows the window of a session saves too, and the list on the screen does not hear of it.

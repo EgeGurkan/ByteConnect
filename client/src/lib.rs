@@ -18,6 +18,8 @@ mod lan;
 #[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
+mod unpacked;
+#[cfg(windows)]
 mod notify;
 mod lan_bridge;
 mod link;

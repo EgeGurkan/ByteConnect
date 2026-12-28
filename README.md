@@ -146,12 +146,17 @@ The connection goes directly to the address that you enter, not through the rela
 
 Devices that know each other, and members of the same room, can write to each other. Messages are encrypted from device to device and stored nowhere else. If the other device is off, the message waits on yours. Up to 1000 messages of the last 60 days are kept.
 
+- **Sent, received, read:** under every message to a device you see how far it came. It counts as read when the other user has the chat in front of them.
+- **Files:** the paper clip sends files of up to 100 MB each, and on Windows you can also drop them on the chat. A transfer that was cut off goes on where it stopped. A tap on a file saves it to your Downloads folder, nothing is opened by itself. When the files of one device take more than 500 MB, or all of them more than 1 GB, the oldest make room.
+
+Both work between two devices. The chat of a room has only text, and an older version on the other side takes no files.
+
 ## Staying reachable
 
 - **Stay reachable** keeps a computer that is plugged in from going to sleep.
 - On Android the **Background Service** keeps the device online while the app is closed, and starts again with the phone. It is on from the start; turn it off under *Settings > Enhancements*. It does not share the screen: that still needs *Share Screen*.
 - **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in.
-- **Wake on LAN** wakes a sleeping computer through another of your devices in its network. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
+- **Wake on LAN** wakes a sleeping computer through your other devices in its network. Up to five of them send the signal together. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
 
 **Lock, sleep, restart and shut down** from the menu of a device work after you have connected to it once with its password (or were let in). It counts in this direction only. The switch for remote restart under *Settings › Security › Permissions* turns off sleep, restart and shutdown.
 
@@ -196,7 +201,8 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 |---|---|
 | `%LocalAppData%\ByteConnect\config` | Settings; secrets are encrypted for this computer |
 | `%LocalAppData%\ByteConnect\config\link` | Key of the device, device list, messages and rooms, encrypted, each with a second copy (`.bak`) |
-| `%LocalAppData%\ByteConnect\app` | The program unpacked by the single file |
+| `%LocalAppData%\ByteConnect\config\link\files` | Files of messages |
+| `%LocalAppData%\ByteConnect\Portable` | The program unpacked by the single file. Once Byte Connect is installed, it removes this folder |
 | `C:\Program Files\ByteConnect` | The program, when installed |
 | Private storage of the app | Everything on Android |
 
