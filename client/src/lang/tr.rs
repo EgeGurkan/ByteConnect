@@ -1037,6 +1037,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("file-empty", "Bu dosya boş."),
         ("file-too-big", "Dosya çok büyük. En fazla 100 MB gönderilebilir."),
         ("file-not-taken", "Dosya aktarılamadı."),
+        ("file-saved", "Dosya İndirilenler klasörüne kaydedildi."),
+        ("file-already-saved", "Bu dosya zaten İndirilenler klasöründe."),
         ("file-gone", "Bu dosya yeni dosyalara yer açmak için silinmiş."),
         ("Invite devices", "Cihaz Davet Et"),
         ("invites-you-tip", "sizi bu odaya davet ediyor."),

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/device_card.dart';
@@ -59,6 +61,11 @@ void main() {
     expect(messageModel.unreadSum, 3);
     expect(tester.getTopLeft(find.text('new')).dy,
         lessThan(tester.getTopLeft(find.text('old')).dy));
+
+    // Reading them takes the number away at once.
+    messageModel.unread.remove('222');
+    await tester.pump();
+    expect(find.text('3'), findsNothing);
   });
 
   test('a message says why it is not there yet', () {
@@ -100,6 +107,24 @@ void main() {
     expect(DeviceMessage(1, DateTime.now(), '', file: file).summary,
         contains('a.pdf'));
     expect(MessageFile.from(null), isNull);
+  });
+
+  test('a saved file is known after a restart too', () {
+    final at = DateTime.now();
+    const file = MessageFile('a.pdf', 5);
+    final m = DeviceMessage(1, at, '', file: file);
+    final saved = SavedFiles('')..add(m, 'content://a');
+    final later = SavedFiles('$saved');
+    expect(later[m], 'content://a');
+    // The same number in a chat that began anew is another message.
+    final other =
+        DeviceMessage(1, at.add(const Duration(days: 1)), '', file: file);
+    expect(later[other], isNull);
+    for (var i = 2; i < 700; i++) {
+      later.add(DeviceMessage(i, at, '', file: file), '$i');
+    }
+    expect((jsonDecode('$later') as Map).length, 500);
+    expect(SavedFiles('nonsense')[m], isNull);
   });
 
   test('one file that does not go does not hold up the others', () async {

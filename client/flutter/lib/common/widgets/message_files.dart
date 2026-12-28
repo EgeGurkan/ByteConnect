@@ -1,5 +1,6 @@
 // The files of messages: choosing them, and saving one that came.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -10,6 +11,7 @@ import '../../consts.dart';
 import '../../mobile/widgets/session_files.dart'
     show duringDocumentPicker, safeFileName;
 import '../../models/message_model.dart';
+import '../../models/platform_model.dart';
 import '../../utils/android_documents.dart';
 
 typedef SendFile = Future<String?> Function(String path);
@@ -62,48 +64,108 @@ Future<String?> pickAndSend(SendFile send) async {
   }
 }
 
-/// Where the files are that were saved since the start.
-final _saved = <int, String>{};
+const _optionSaved = 'message-files-saved';
 
-/// Straight into the downloads. Windows also shows it there, and nothing is started.
-Future<void> openMessageFile(DeviceMessage m) async {
-  try {
-    if (isAndroid) return await _export(m);
-    var path = _saved[m.id];
-    if (path == null || !await File(path).exists()) {
-      final dir = (await getDownloadsDirectory())?.path;
-      if (dir == null) return showToast(translate('file-not-taken'));
-      final r = await messageModel.saveFile(m.id, dir);
-      path = r.path;
-      if (path == null) return showToast(r.error ?? '');
-      _saved[m.id] = path;
-      showToast(translate('rdp-files-saved'));
+/// Which files were saved, and where they are. That outlives the app, so nothing is saved twice.
+class SavedFiles {
+  static const _most = 500;
+  final Map<String, String> _all;
+
+  SavedFiles(String text) : _all = _read(text);
+
+  static Map<String, String> _read(String text) {
+    try {
+      return Map<String, String>.from(jsonDecode(text));
+    } catch (_) {
+      return {};
     }
-    if (isWindows) await Process.start('explorer.exe', ['/select,', path]);
+  }
+
+  /// The number alone could come again for another message.
+  static String _key(DeviceMessage m) =>
+      '${m.id} ${m.at.millisecondsSinceEpoch} ${m.file?.size}';
+
+  String? operator [](DeviceMessage m) => _all[_key(m)];
+
+  void add(DeviceMessage m, String place) {
+    _all
+      ..remove(_key(m))
+      ..[_key(m)] = place;
+    while (_all.length > _most) {
+      _all.remove(_all.keys.first);
+    }
+  }
+
+  @override
+  String toString() => jsonEncode(_all);
+}
+
+/// The messages whose file is being saved. A second tap meanwhile does nothing.
+final _saving = <int>{};
+
+/// Straight into the downloads, once. Windows also shows it there, and nothing is started. Returns what to
+/// tell the user, if anything.
+Future<String?> openMessageFile(DeviceMessage m) async {
+  if (!_saving.add(m.id)) return null;
+  String? tell;
+  try {
+    var place = SavedFiles(bind.mainGetLocalOption(key: _optionSaved))[m];
+    final there = place != null &&
+        (isAndroid
+            ? await gFFI.invokeMethod('is_in_downloads', place)
+            : await File(place).exists());
+    if (there) {
+      if (!isWindows) tell = translate('file-already-saved');
+    } else {
+      final r = isAndroid ? await _saveOnAndroid(m) : await _save(m);
+      place = r.path;
+      if (place == null) return r.error;
+      // Read again: another file may have been saved meanwhile.
+      final saved = SavedFiles(bind.mainGetLocalOption(key: _optionSaved))
+        ..add(m, place);
+      await bind.mainSetLocalOption(key: _optionSaved, value: '$saved');
+      tell = translate('file-saved');
+    }
+    if (isWindows) await Process.start('explorer.exe', ['/select,', place]);
+    return tell;
   } catch (e) {
-    showToast('$e');
+    return '$e';
+  } finally {
+    _saving.remove(m.id);
   }
 }
 
-Future<void> _export(DeviceMessage m) async {
+/// Where it is now, or what to tell the user instead.
+typedef _Place = ({String? path, String? error});
+
+Future<_Place> _save(DeviceMessage m) async {
+  final dir = (await getDownloadsDirectory())?.path;
+  if (dir == null) return (path: null, error: translate('file-not-taken'));
+  return messageModel.saveFile(m.id, dir);
+}
+
+Future<_Place> _saveOnAndroid(DeviceMessage m) async {
   final dir = await _room();
   try {
     final r = await messageModel.saveFile(m.id, dir.path);
-    if (r.path == null) return showToast(r.error ?? '');
-    if (await gFFI.invokeMethod('save_to_downloads', r.path) == true) {
-      return showToast(translate('rdp-files-saved'));
-    }
-    // An old Android lets the user choose the place.
+    if (r.path == null) return r;
+    final place = await gFFI.invokeMethodWithResult<String>(
+        'save_to_downloads', r.path);
+    if (place != null) return (path: place, error: null);
+    // An old Android lets the user choose the place, and does not say which one it was.
     final done = await duringDocumentPicker(
         [gFFI],
         () => gFFI.invokeMethodWithResult<Map<dynamic, dynamic>>(
                 AndroidChannel.kExportFiles, {
               'paths': [r.path]
             }));
-    if (done != null) {
-      showToast(translate(
-          done['failed'] == 0 ? 'rdp-files-saved-here' : 'file-not-taken'));
-    }
+    return (
+      path: null,
+      error: done == null
+          ? null
+          : translate(
+              done['failed'] == 0 ? 'rdp-files-saved-here' : 'file-not-taken')
+    );
   } finally {
     await dir.delete(recursive: true);
   }

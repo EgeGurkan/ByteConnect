@@ -690,6 +690,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("file-empty", "This file is empty."),
         ("file-too-big", "The file is too big. Up to 100 MB can be sent."),
         ("file-not-taken", "The file could not be copied."),
+        ("file-saved", "The file is in your Downloads folder."),
+        ("file-already-saved", "This file is already in your Downloads folder."),
         ("file-gone", "This file was removed to make room for newer ones."),
         ("Invite devices", "Invite Devices"),
         ("invites-you-tip", "invites you to this room."),

@@ -147,7 +147,7 @@ The connection goes directly to the address that you enter, not through the rela
 Devices that know each other, and members of the same room, can write to each other. Messages are encrypted from device to device and stored nowhere else. If the other device is off, the message waits on yours. Up to 1000 messages of the last 60 days are kept.
 
 - **Sent, received, read:** under every message to a device you see how far it came. It counts as read when the other user has the chat in front of them.
-- **Files:** the paper clip sends files of up to 100 MB each, and on Windows you can also drop them on the chat. A transfer that was cut off goes on where it stopped. A tap on a file saves it to your Downloads folder, nothing is opened by itself. When the files of one device take more than 500 MB, or all of them more than 1 GB, the oldest make room.
+- **Files:** the paper clip sends files of up to 100 MB each, and on Windows you can also drop them on the chat. A transfer that was cut off goes on where it stopped. A tap on a file saves it to your Downloads folder once, nothing is opened by itself. When a file of that name is there already, the new one is called `name - ByteConnect`. When the files of one device take more than 500 MB, or all of them more than 1 GB, the oldest make room.
 
 Both work between two devices. The chat of a room has only text, and an older version on the other side takes no files.
 

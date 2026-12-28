@@ -521,9 +521,16 @@ class MainActivity : FlutterActivity() {
                             Downloads.save(this, file)
                         } catch (e: Exception) {
                             Log.e(logTag, "downloads", e)
-                            false
+                            null
                         }
                         runOnUiThread { result.success(saved) }
+                    }
+                }
+                "is_in_downloads" -> {
+                    val uri = call.arguments as? String ?: ""
+                    thread {
+                        val there = Downloads.has(this, uri)
+                        runOnUiThread { result.success(there) }
                     }
                 }
                 "lan_status" -> result.success(LanVpnService.status())

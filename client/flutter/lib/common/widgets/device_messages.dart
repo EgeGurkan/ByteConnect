@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -50,7 +51,7 @@ void showDeviceMessages(String id) {
                   receipt: messageModel.receiptOf(m),
                   file: m.file,
                   sent: messageModel.sending[m.id],
-                  onFile: () => openMessageFile(m))
+                  onFile: () async => _tell(await openMessageFile(m)))
           ],
       send: (text) => messageModel.send(id, text),
       sendFile: (path) => messageModel.sendFile(id, path),
@@ -84,6 +85,17 @@ void showRoomChat(String rid) {
 /// chat in its place.
 VoidCallback? _leaveChat;
 
+/// Such as that a file was saved. A notice of the app would be behind the chat.
+final _note = ''.obs;
+Timer? _noteEnd;
+
+void _tell(String? text) {
+  if (text == null || text.isEmpty) return;
+  _note.value = text;
+  _noteEnd?.cancel();
+  _noteEnd = Timer(const Duration(seconds: 4), () => _note.value = '');
+}
+
 void _showChat({
   required VoidCallback onOpen,
   required String title,
@@ -99,6 +111,7 @@ void _showChat({
   final focus = FocusNode();
   final error = ''.obs;
   final sending = false.obs;
+  _note.value = '';
   _leaveChat?.call();
   gFFI.dialogManager.dismissByTag(_tag);
   late final VoidCallback gone;
@@ -161,13 +174,17 @@ void _showChat({
             : (paths) => attach((send) => sendAll(paths, send)),
         child: Column(children: [
           Expanded(child: Obx(() => _list(context, lines(), empty))),
-          Obx(() => error.isEmpty
-              ? const SizedBox(height: 10)
-              : Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(error.value,
-                      style:
-                          const TextStyle(fontSize: 13, color: Glass.error)))),
+          Obx(() {
+            final text = error.isEmpty ? _note.value : error.value;
+            if (text.isEmpty) return const SizedBox(height: 10);
+            return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(text,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: error.isEmpty ? g.text : Glass.error)));
+          }),
           Row(children: [
             if (sendFile != null) ...[
               Obx(() => GlassIconButton(
@@ -242,6 +259,8 @@ class DeviceChats extends StatelessWidget {
           ..sort((a, b) => last[b]!.at.compareTo(last[a]!.at)),
         for (final p in gFFI.groupModel.peers) p.id
       }.toList();
+      // The rows are built later, where nothing sees that they need this.
+      final unread = Map.of(messageModel.unread);
       if (ids.isEmpty) {
         return Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -257,13 +276,12 @@ class DeviceChats extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
         itemCount: ids.length,
         separatorBuilder: (_, __) => const SizedBox(height: 8),
-        itemBuilder: (context, i) => _device(g, ids[i], last[ids[i]]),
+        itemBuilder: (context, i) => _device(g, ids[i], last[ids[i]], unread[ids[i]] ?? 0),
       );
     });
   }
 
-  Widget _device(Glass g, String id, DeviceMessage? last) {
-    final count = messageModel.unread[id] ?? 0;
+  Widget _device(Glass g, String id, DeviceMessage? last, int count) {
     final text = last == null
         ? translate('no-messages-tip').split('\n').first
         : last.summary;

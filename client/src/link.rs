@@ -172,7 +172,9 @@ fn free_name(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
         Some(i) if i > 0 => name.split_at(i),
         _ => (name, ""),
     };
-    let all = std::iter::once(name.to_owned()).chain((1..).map(|i| format!("{stem} ({i}){end}")));
+    // The names say where the second one came from (`Downloads.kt` does the same).
+    let ours = format!("{stem} - ByteConnect");
+    let all = [name.to_owned(), format!("{ours}{end}")].into_iter().chain((1..).map(|i| format!("{ours} ({i}){end}")));
     all.map(|n| dir.join(n)).find(|p| !p.exists()).unwrap_or_else(|| dir.join(name))
 }
 
@@ -638,7 +640,7 @@ mod tests {
             std::fs::write(&p, "x").unwrap();
             names.push(p.file_name().unwrap().to_string_lossy().into_owned());
         }
-        assert_eq!(names, ["a.b.txt", "a.b (1).txt", "a.b (2).txt"]);
+        assert_eq!(names, ["a.b.txt", "a.b - ByteConnect.txt", "a.b - ByteConnect (1).txt"]);
         assert_eq!(free_name(&dir, ".env"), dir.join(".env"));
         std::fs::remove_dir_all(dir).unwrap();
     }
