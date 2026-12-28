@@ -54,7 +54,7 @@ The files contain nothing personal: every installation creates its own key and I
 1. Open `ByteConnect.exe` on the computer and install `ByteConnect.apk` on the phone. Give each device a name.
 2. Enter the **ID** and the **password** of the device you want to reach.
 
-That is all. The *Devices* tab holds the devices you added yourself. *Nearby* finds devices in the same network, *Recent Sessions* lists earlier connections. The list is only a convenience: it neither gives nor blocks access.
+That is all. The *Devices* tab holds the devices you added yourself. *Nearby* shows the devices that answer in the same network right now, *Recent Sessions* lists earlier connections. The list is only a convenience: it neither gives nor blocks access.
 
 | Status | Meaning |
 |---|---|

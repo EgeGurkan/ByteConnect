@@ -125,6 +125,33 @@ pub fn is_self_cached_peer(peer: &config::DiscoveryPeer) -> bool {
     is_self_peer(peer, &own_ids, &local_ips(true))
 }
 
+/// The devices that answered a search, and when. The file keeps all that were ever there, for waking them
+/// and for the names of the favorites, but the list on the screen has only these.
+static HERE: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// A few searches in a row. One lost packet does not make a device disappear.
+const GONE: Duration = Duration::from_secs(20);
+
+fn seen_now(id: &str) {
+    HERE.lock().unwrap().get_or_insert_with(Default::default).insert(id.to_lowercase(), Instant::now());
+}
+
+pub fn is_here(id: &str) -> bool {
+    HERE.lock().unwrap().as_ref().map_or(false, |h| h.contains_key(&id.to_lowercase()))
+}
+
+/// After a search, and not during one, where the answers still come in. Returns whether one is gone.
+pub fn forget_gone() -> bool {
+    forget_older_than(GONE)
+}
+
+fn forget_older_than(age: Duration) -> bool {
+    let mut here = HERE.lock().unwrap();
+    let Some(here) = here.as_mut() else { return false };
+    let before = here.len();
+    here.retain(|_, at| at.elapsed() < age);
+    here.len() != before
+}
+
 fn shares_lan_endpoint(a: &config::DiscoveryPeer, b: &config::DiscoveryPeer) -> bool {
     for (ip, mac) in &a.ip_mac {
         if let Ok(parsed) = ip.parse::<IpAddr>() {
@@ -733,6 +760,7 @@ async fn handle_received_peers(
         tokio::select! {
             data = rx.recv() => match data {
                 Some(peer) => {
+                    seen_now(&peer.id);
                     merge_discovered_peer(&mut peers, &mut response_set, peer);
                     if last_write_time.map(|t| t.elapsed().as_millis() > 300).unwrap_or(true)  {
                         config::LanPeers::store(&peers);
@@ -838,6 +866,17 @@ mod tests {
         assert_eq!(ids, vec!["my-phone", "999111222"]);
         assert!(peers[0].ip_mac.contains_key("192.168.1.3"));
         assert!(peers[0].ip_mac.contains_key("10.201.5.2"));
+    }
+
+    #[test]
+    fn a_device_that_does_not_answer_any_more_leaves_the_list() {
+        assert!(!is_here("was-here-once"));
+        seen_now("Tablet-1");
+        assert!(is_here("tablet-1") && !forget_older_than(Duration::from_secs(60)) && is_here("TABLET-1"));
+        std::thread::sleep(Duration::from_millis(30));
+        seen_now("phone-1");
+        assert!(forget_older_than(Duration::from_millis(20)));
+        assert!(!is_here("tablet-1") && is_here("phone-1"));
     }
 
     #[test]

@@ -571,7 +571,7 @@ abstract class BasePeerCard extends StatelessWidget {
         _addFavAction(id),
       _listAction(),
       // Only where nothing else takes it out. A device that is near comes back with the next search.
-      if (tab == PeerTabIndex.recent || nearby && !peer.online) ...[
+      if (tab == PeerTabIndex.recent) ...[
         MenuEntryDivider(),
         _removeAction(id),
       ],

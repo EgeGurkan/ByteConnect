@@ -234,7 +234,9 @@ class Peers extends ChangeNotifier {
       }
     });
 
-    evt['offlines'].split(',').forEach((offline) {
+    // Whoever is near answers right now, and leaves that list when it does not.
+    final offlines = loadEvent == LoadEvent.lan ? '' : evt['offlines'];
+    offlines.split(',').forEach((offline) {
       for (var i = 0; i < peers.length; i++) {
         if (peers[i].id == offline) {
           if (peers[i].online) {
@@ -277,7 +279,7 @@ class Peers extends ChangeNotifier {
 
     for (var peer in peers) {
       final state = onlineStates[peer.id];
-      peer.online = state != null && state != false;
+      peer.online = loadEvent == LoadEvent.lan || state != null && state != false;
     }
     event = UpdateEvent.load;
     notifyListeners();

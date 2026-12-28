@@ -861,6 +861,11 @@ pub fn create_shortcut(_id: String) {
 pub fn discover() {
     std::thread::spawn(move || {
         allow_err!(crate::lan::discover());
+        // Also when there is no network to search in.
+        if crate::lan::forget_gone() {
+            #[cfg(feature = "flutter")]
+            crate::flutter_ffi::main_load_lan_peers();
+        }
     });
 }
 
@@ -893,7 +898,7 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
     config::LanPeers::load()
         .peers
         .iter()
-        .filter(|peer| !crate::lan::is_self_cached_peer(peer))
+        .filter(|peer| crate::lan::is_here(&peer.id) && !crate::lan::is_self_cached_peer(peer))
         .map(|peer| {
             HashMap::<&str, String>::from_iter([
                 ("id", peer.id.clone()),
