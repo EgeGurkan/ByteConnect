@@ -45,13 +45,14 @@ Get the files from the [latest release](https://github.com/EgeGurkan/ByteConnect
 | File | For |
 |---|---|
 | `ByteConnect.exe` | Windows (64-bit). One file, runs without installation. It can install itself if you want it to. |
-| `ByteConnect.apk` | Android 5.1 or newer (arm64). |
+| `ByteConnect-<version>-64bit.apk` | Android phones and tablets (arm64), Android 5.1 or newer. |
+| `ByteConnect-<version>-32bit.apk` | TV boxes and old devices with a 32-bit Android (armeabi-v7a), such as many with Android TV or Google TV. |
 
 The files contain nothing personal: every installation creates its own key and ID on its first start.
 
 ## Getting started
 
-1. Open `ByteConnect.exe` on the computer and install `ByteConnect.apk` on the phone. Give each device a name.
+1. Open `ByteConnect.exe` on the computer and install the APK on the phone. Give each device a name.
 2. Enter the **ID** and the **password** of the device you want to reach.
 
 That is all. The *Devices* tab holds the devices you added yourself. *Nearby* shows the devices that answer in the same network right now, *Recent Sessions* lists earlier connections. The list is only a convenience: it neither gives nor blocks access.
@@ -85,10 +86,12 @@ Google Play Protect may refuse the **first** installation with *"App blocked to 
 Installing from a computer works: turn on *USB debugging* on the phone and run
 
 ```
-adb install ByteConnect.apk
+adb install ByteConnect-<version>-64bit.apk
 ```
 
 Later versions are installed by the app itself.
+
+**On a TV** the remote is enough: the arrows move the blue frame, *OK* opens, holding *OK* on a device opens its menu, and *Back* leaves a session. In a session the arrows and *OK* go to the other computer; for the pointer you need a mouse.
 
 ## How devices find each other
 
@@ -222,7 +225,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 
 **Before the first build**
 
-1. Install the libraries of `client/vcpkg.json` with vcpkg and the overlays in `client/res/vcpkg`.
+1. Install the libraries of `client/vcpkg.json` with vcpkg and the overlays in `client/res/vcpkg`. For 32-bit Android use the triplet `arm-neon-android` and call its folder in `installed` `arm-android`.
 2. Create the bridge between Rust and Flutter with `flutter_rust_bridge_codegen` 1.80.1, from `client/src/flutter_ffi.rs`.
 3. Put the 64-bit [`wintun.dll`](https://www.wintun.net/) into `third_party/windows/` and the Amyuni driver into `third_party/windows/usbmmidd_v2/`.
 4. Apply `third_party/flutter/flutter-3.24.5.patch` to the Flutter SDK with `git apply` (change the path of `cmake.exe` in it to yours), and put the files of the [engine of RustDesk](https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip) into its `bin/cache/artifacts/engine/windows-x64-release`.
@@ -231,7 +234,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 **Build**
 
 ```powershell
-.\scripts\build_all.ps1             # dist\ByteConnect.exe and dist\ByteConnect.apk
+.\scripts\build_all.ps1             # dist\ByteConnect.exe and the two APKs
 .\scripts\build_all.ps1 -NoEngine   # when link/, lan/ and rdp/ did not change
 .\scripts\link.ps1 test             # tests of the connection engine
 .\scripts\rdp.ps1 test              # tests of the Remote Desktop sessions

@@ -1,17 +1,17 @@
-param([string]$Out = '')
 . "$PSScriptRoot\env.ps1"
-if (-not $Out) { $Out = "$Root\dist\ByteConnect.apk" }
 $d = $Root; $c = "$d\client"
-$jni = "$c\flutter\android\app\src\main\jniLibs\arm64-v8a"
-New-Item -ItemType Directory -Force $jni, "$d\dist" | Out-Null
-$strip = "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe"
-Copy-Item "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so" $jni -Force
-Copy-Item "$Tools\target-android\aarch64-linux-android\release\liblibrustdesk.so" "$jni\librustdesk.so" -Force
-Copy-Item "$Tools\target-lan-android\aarch64-linux-android\release\libbytelan.so", "$Tools\target-link-android\aarch64-linux-android\release\libbytelink.so", "$Tools\target-rdp-android\aarch64-linux-android\release\libbyterdp.so" $jni -Force
-& $strip --strip-unneeded "$jni\libbytelan.so"
-& $strip --strip-unneeded "$jni\libbytelink.so"
-& $strip --strip-unneeded "$jni\libbyterdp.so"
-& $strip --strip-unneeded "$jni\librustdesk.so"; "strip $LASTEXITCODE"
+New-Item -ItemType Directory -Force "$d\dist" | Out-Null
+$ndk = "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64"
+$strip = "$ndk\bin\llvm-strip.exe"
+foreach ($a in $Abis) {
+  $jni = "$c\flutter\android\app\src\main\jniLibs\$($a.Jni)"
+  New-Item -ItemType Directory -Force $jni | Out-Null
+  Copy-Item "$ndk\sysroot\usr\lib\$($a.Sys)\libc++_shared.so" $jni -Force
+  Copy-Item "$Tools\target-android\$($a.Rust)\release\liblibrustdesk.so" "$jni\librustdesk.so" -Force
+  foreach ($e in 'lan', 'link', 'rdp') { Copy-Item "$Tools\target-$e-android\$($a.Rust)\release\libbyte$e.so" $jni -Force }
+  foreach ($e in 'libbytelan', 'libbytelink', 'libbyterdp', 'librustdesk') { & $strip --strip-unneeded "$jni\$e.so" }
+  "strip $LASTEXITCODE"
+}
 # The licenses have to come with the app.
 $legal = "$c\flutter\android\app\src\main\assets\legal"
 if (Test-Path $legal) { Remove-Item $legal -Recurse -Force }
@@ -20,15 +20,19 @@ Copy-Item "$d\LICENSE" "$legal\LICENSE.txt"; Copy-Item "$d\NOTICE.md" $legal; Co
 Set-Location -LiteralPath "$c\flutter"
 $env:GRADLE_OPTS = '-Dorg.gradle.jvmargs=-Xmx4g'
 # One from before must not pass for the new one.
-$apk = "$c\flutter\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk"
-Remove-Item $apk -ErrorAction SilentlyContinue
-flutter build apk --release --target-platform android-arm64 --split-per-abi 2>&1 | ForEach-Object { "$_" } |
+$built = "$c\flutter\build\app\outputs\flutter-apk"
+Remove-Item "$built\app-*-release.apk", "$d\dist\ByteConnect*.apk" -ErrorAction SilentlyContinue
+flutter build apk --release --target-platform android-arm64,android-arm --split-per-abi 2>&1 | ForEach-Object { "$_" } |
   Where-Object { $_ -notmatch 'available\)$' } | Select-Object -Last 60 | ForEach-Object { if ($_.Length -gt 400) { $_.Substring(0, 400) } else { $_ } }
-if (Test-Path $apk) {
-  Copy-Item $apk $Out -Force
-  $bt = "$env:ANDROID_HOME\build-tools\35.0.0"
-  & "$bt\apksigner.bat" verify --print-certs $Out | Select-Object -First 3
+$version = [regex]::Match((Get-Content "$c\flutter\pubspec.yaml" -Raw), '(?m)^version: ([0-9.]+)').Groups[1].Value
+$bt = "$env:ANDROID_HOME\build-tools\35.0.0"
+foreach ($a in $Abis) {
+  $apk = "$built\app-$($a.Jni)-release.apk"
+  if (-not (Test-Path $apk)) { "FAILED: no apk for $($a.Name)"; continue }
+  $out = "$d\dist\ByteConnect-$version-$($a.Name).apk"
+  Copy-Item $apk $out -Force
+  & "$bt\apksigner.bat" verify --print-certs $out | Select-Object -First 3
   "signature exit $LASTEXITCODE"
-  & "$bt\aapt2.exe" dump badging $Out | Select-String -Pattern "^package|^application-label:|minSdk|sdkVersion|targetSdk|native-code"
-  Get-Item $Out | Select-Object Name, Length
-} else { 'FAILED: no apk' }
+  & "$bt\aapt2.exe" dump badging $out | Select-String -Pattern "^package|^application-label:|minSdk|sdkVersion|targetSdk|native-code|leanback"
+  Get-Item $out | Select-Object Name, Length
+}

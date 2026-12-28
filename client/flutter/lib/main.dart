@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/utils/tv.dart';
 import 'package:flutter_hbb/common/widgets/caret_drag.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
@@ -205,6 +206,7 @@ void runMobileApp() async {
   await initEnv(kAppTypeMain);
   checkUpdate();
   if (isAndroid) androidChannelInit();
+  if (isAndroid) await initTv();
   if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   draggablePositions.load();
   await gFFI.abModel.loadCache();
@@ -581,7 +583,10 @@ Widget _keepScaleBuilder(BuildContext context, Widget? child) {
     data: MediaQuery.of(context).copyWith(
       textScaler: TextScaler.linear(1.0),
     ),
-    child: CaretDrag(child: child ?? Container()),
+    child: CaretDrag(
+        child: isTv
+            ? RemoteFrame(child: child ?? Container())
+            : child ?? Container()),
   );
 }
 

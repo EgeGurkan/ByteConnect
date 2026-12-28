@@ -104,7 +104,9 @@ object AppUpdate {
         val prefs = context.getSharedPreferences(KEY_SHARED_PREFERENCES, Context.MODE_PRIVATE)
         val path = prefs.getString(PREF_DOWNLOADED_PATH, null)
         if (!path.isNullOrEmpty()) {
-            runCatching { File(path).delete() }
+            // The folder has nothing but updates, and every version has a name of its own.
+            val folder = File(path).parentFile
+            runCatching { if (folder?.name == "update") folder.deleteRecursively() else File(path).delete() }
             prefs.edit().remove(PREF_DOWNLOADED_PATH).commit()
         }
     }

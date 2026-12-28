@@ -5,10 +5,12 @@ import 'dart:math' as math;
 
 import 'package:dynamic_layouts/dynamic_layouts.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
 import '../../models/state_model.dart';
+import '../../utils/tv.dart';
 import 'glass.dart';
 
 enum PeerUiType { grid, tile, list }
@@ -157,6 +159,80 @@ class DeviceCardBody extends StatelessWidget {
       padding: const EdgeInsets.only(left: 10, right: 6),
       decoration: decoration,
       child: row,
+    );
+  }
+}
+
+/// Lets the remote of a TV reach a card. Holding OK opens its menu. Elsewhere nothing changes.
+class KeyReach extends StatefulWidget {
+  final double radius;
+  final VoidCallback onTap;
+
+  /// Gets the middle of the card.
+  final void Function(Offset at) onMenu;
+  final Widget child;
+  const KeyReach(
+      {super.key,
+      required this.radius,
+      required this.onTap,
+      required this.onMenu,
+      required this.child});
+
+  @override
+  State<KeyReach> createState() => _KeyReachState();
+}
+
+class _KeyReachState extends State<KeyReach> {
+  bool _shown = false, _down = false;
+
+  static final _keys = {
+    LogicalKeyboardKey.select,
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.gameButtonA,
+  };
+
+  void _menu() {
+    final box = context.findRenderObject() as RenderBox;
+    widget.onMenu(box.localToGlobal(box.size.center(Offset.zero)));
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.contextMenu) {
+      if (event is KeyDownEvent) _menu();
+      return KeyEventResult.handled;
+    }
+    if (!_keys.contains(event.logicalKey)) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) {
+      _down = true;
+    } else if (_down) {
+      // Held: the menu, and letting go does nothing more.
+      _down = false;
+      event is KeyUpEvent ? widget.onTap() : _menu();
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!isTv) return widget.child;
+    return Focus(
+      onKeyEvent: _onKey,
+      onFocusChange: (on) => setState(() {
+        _down = false;
+        _shown = on &&
+            FocusManager.instance.highlightMode ==
+                FocusHighlightMode.traditional;
+      }),
+      child: Container(
+        foregroundDecoration: _shown
+            ? BoxDecoration(
+                border:
+                    Border.all(color: Glass.of(context).accent, width: 2.5),
+                borderRadius: BorderRadius.circular(widget.radius))
+            : null,
+        child: widget.child,
+      ),
     );
   }
 }

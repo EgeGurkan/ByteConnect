@@ -11,7 +11,8 @@ if ($Root -ne $copy) {
   if (-not (Test-Path "$copy\client\target")) { New-Item -ItemType Directory -Force "$Tools\target" | Out-Null; cmd /c mklink /J "$copy\client\target" "$Tools\target" | Out-Null }
   & "$copy\scripts\build_all.ps1" -NoEngine:$NoEngine
   New-Item -ItemType Directory -Force "$Root\dist" | Out-Null
-  Copy-Item "$copy\dist\ByteConnect.exe", "$copy\dist\ByteConnect.apk" "$Root\dist" -Force
+  Remove-Item "$Root\dist\ByteConnect*.apk" -ErrorAction SilentlyContinue
+  Copy-Item "$copy\dist\ByteConnect.exe", "$copy\dist\ByteConnect-*.apk" "$Root\dist" -Force
   return
 }
 $log = "$Tools\release-logs"; New-Item -ItemType Directory -Force $log | Out-Null

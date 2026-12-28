@@ -533,6 +533,7 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(there) }
                     }
                 }
+                "is_tv" -> result.success(packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
                 "lan_status" -> result.success(LanVpnService.status())
                 "lan_other_vpn" -> result.success(LanVpnService.otherVpn(this))
                 "lan_stop" -> {

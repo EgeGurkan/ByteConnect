@@ -14,6 +14,7 @@ import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
+import '../../utils/tv.dart';
 import '../../common.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
@@ -633,7 +634,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return WillPopScope(
       onWillPop: () async {
         // A swipe from the edge happens while working. The menu ends the session.
-        if (_showPcKeyboard) _closePcKeyboard();
+        if (_showPcKeyboard) {
+          _closePcKeyboard();
+        } else if (isTv) {
+          // The remote has no other way to the menu, and nobody swipes on a TV.
+          clientClose(sessionId, gFFI);
+        }
         return false;
       },
       child: Scaffold(

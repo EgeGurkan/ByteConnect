@@ -67,6 +67,21 @@ class _PeerCardState extends State<_PeerCard>
         stateGlobal.isPortrait.isTrue ? _buildPortrait() : _buildLandscape());
   }
 
+  void _menuAtCard(Offset at) {
+    if (gFFI.peerTabModel.multiSelectionMode) return;
+    _menuPos = RelativeRect.fromLTRB(at.dx, at.dy, at.dx, at.dy);
+    _showPeerMenu(super.widget.peer.id);
+  }
+
+  void _tap(Peer peer) {
+    final model = gFFI.peerTabModel;
+    if (!model.multiSelectionMode && isMobile) {
+      widget.connect(context, peer.id);
+    } else {
+      model.select(peer);
+    }
+  }
+
   Widget gestureDetector({required Widget child}) {
     final PeerTabModel peerTabModel = Provider.of(context);
     final peer = super.widget.peer;
@@ -86,27 +101,22 @@ class _PeerCardState extends State<_PeerCard>
         onDoubleTap: peerTabModel.multiSelectionMode || isMobile
             ? null
             : () => widget.connect(context, peer.id),
-        onTap: () {
-          if (peerTabModel.multiSelectionMode) {
-            peerTabModel.select(peer);
-          } else {
-            if (isMobile) {
-              widget.connect(context, peer.id);
-            } else {
-              peerTabModel.select(peer);
-            }
-          }
-        },
+        onTap: () => _tap(peer),
         onLongPress: () => peerTabModel.select(peer),
         child: child);
   }
 
   Widget _buildPortrait() {
     final peer = super.widget.peer;
-    return GlassPanel(
-        radius: 16,
-        padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
-        child: gestureDetector(child: _buildPeerTile(context, peer, null)));
+    return KeyReach(
+      radius: 16,
+      onTap: () => _tap(peer),
+      onMenu: _menuAtCard,
+      child: GlassPanel(
+          radius: 16,
+          padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
+          child: gestureDetector(child: _buildPeerTile(context, peer, null))),
+    );
   }
 
   Widget _buildLandscape() {
@@ -138,10 +148,15 @@ class _PeerCardState extends State<_PeerCard>
           ),
         );
       },
-      child: gestureDetector(
-          child: Obx(() => peerCardUiType.value == PeerUiType.grid
-              ? _buildPeerCard(context, peer, deco)
-              : _buildPeerTile(context, peer, deco))),
+      child: KeyReach(
+        radius: _cardRadius,
+        onTap: () => _tap(peer),
+        onMenu: _menuAtCard,
+        child: gestureDetector(
+            child: Obx(() => peerCardUiType.value == PeerUiType.grid
+                ? _buildPeerCard(context, peer, deco)
+                : _buildPeerTile(context, peer, deco))),
+      ),
     );
   }
 

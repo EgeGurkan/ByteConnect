@@ -10,8 +10,8 @@ if ($Do -ne 'android') {
 if ($Do -ne 'win') {
   # With crt-static cargo leaves the .so out without a word.
   Remove-Item env:RUSTFLAGS -EA 0
-  $env:CARGO_TARGET_DIR="$Tools\target-lan-android"; $env:CFLAGS_aarch64_linux_android='--target=aarch64-linux-android21'; $env:CXXFLAGS_aarch64_linux_android='--target=aarch64-linux-android21'
-  $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'
-  cargo ndk --platform 21 --target aarch64-linux-android build --release --lib 2>&1 | % { "$_" } | ? { $_ -match '^error|Finished' }
+  $env:CARGO_TARGET_DIR="$Tools\target-lan-android"
+  foreach ($a in $Abis) { Set-AbiFlags $a 21; Set-AbiCurve $a
+    cargo ndk --platform 21 --target $a.Rust build --release --lib 2>&1 | % { "$_" } | ? { $_ -match '^error|Finished' } }
 }
-Get-ChildItem "$Tools\target-lan\release\*.exe","$Tools\target-lan-android\aarch64-linux-android\release\*.so" | % { "$($_.Name) $($_.Length) $($_.LastWriteTime)" }
+Get-ChildItem "$Tools\target-lan\release\*.exe","$Tools\target-lan-android\*\release\*.so" | % { "$($_.Name) $($_.Length) $($_.LastWriteTime)" }

@@ -179,6 +179,12 @@ class _RdpCardState extends State<RdpCard> {
     );
   }
 
+  void _menuAtCard(Offset at) {
+    if (widget.mayBeMarked && rdpMarked.value != null) return;
+    _at(at);
+    _menu();
+  }
+
   void _remove() => deleteConfirmDialog(() async {
         await rdpDevices.remove(d.key);
       }, '${translate('Delete')}: ${d.title}');
@@ -255,21 +261,32 @@ class _RdpCardState extends State<RdpCard> {
         final kind = deviceCardKind;
         final all = widget.mayBeMarked ? rdpMarked.value : null;
         final marked = all?.contains(d.key);
+        void tap() {
+          if (all == null) {
+            connectRdp(d);
+          } else {
+            rdpMarked.value =
+                marked! ? all.difference({d.key}) : {...all, d.key};
+          }
+        }
+
         final touch = GestureDetector(
           behavior: HitTestBehavior.opaque,
           onSecondaryTapDown: (e) => _at(e.globalPosition),
           onSecondaryTap: all == null ? _menu : null,
-          onTap: all == null
-              ? () => connectRdp(d)
-              : () => rdpMarked.value =
-                  marked! ? all.difference({d.key}) : {...all, d.key},
+          onTap: tap,
           child: _body(kind, marked),
         );
         if (kind == DeviceCardKind.phone) {
-          return GlassPanel(
-              radius: 16,
-              padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
-              child: touch);
+          return KeyReach(
+            radius: 16,
+            onTap: tap,
+            onMenu: _menuAtCard,
+            child: GlassPanel(
+                radius: 16,
+                padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
+                child: touch),
+          );
         }
         return MouseRegion(
           onEnter: (_) => setState(() => _hover = true),
@@ -283,7 +300,11 @@ class _RdpCardState extends State<RdpCard> {
                   width: 1.5),
               borderRadius: BorderRadius.circular(deviceCardRadius(kind)),
             ),
-            child: touch,
+            child: KeyReach(
+                radius: deviceCardRadius(kind),
+                onTap: tap,
+                onMenu: _menuAtCard,
+                child: touch),
           ),
         );
       });

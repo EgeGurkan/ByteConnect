@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Signs dist/ByteConnect.exe and dist/ByteConnect.apk and publishes them as a GitHub release.
+"""Signs dist/ByteConnect.exe and the two dist/ByteConnect-<version>-*.apk and publishes them as a GitHub release.
 
 Signed metadata (`byteconnect-update.json`, `.sig`, and `latest.json`) is stored on the dedicated
-`updates` branch so GitHub Releases only lists `ByteConnect.exe` and `ByteConnect.apk` (just like
+`updates` branch so GitHub Releases only lists the installable files (just like
 Byte Notes). Pass `--with-release-sidecar` if you also want the sidecars attached to the Release.
 
 The version comes from client/Cargo.toml. The release stays a draft until every file is there, so the
@@ -86,12 +86,17 @@ def main():
         sys.exit(f"Cargo.toml says {version}, pubspec.yaml says {pubspec}")
     tag = f"v{version}"
     dist = ROOT / "dist"
-    exe, apk = dist / "ByteConnect.exe", dist / "ByteConnect.apk"
+    exe = dist / "ByteConnect.exe"
+    # The second word is what a device calls its own processor (`current_update_arch` of the app).
+    apks = {"aarch64": dist / f"ByteConnect-{version}-64bit.apk", "arm": dist / f"ByteConnect-{version}-32bit.apk"}
+    files = [exe, *apks.values()]
+    if missing := [f.name for f in files if not f.is_file()]:
+        sys.exit("build first, missing: " + ", ".join(missing))
 
     stage = Path(os.environ.get("BYTECONNECT_TOOLS", r"C:\rdbuild")) / "stage/ByteConnect"
     if not stage.is_dir():
         sys.exit(f"{stage} is missing: build first")
-    if private := found_in([exe, apk, stage]):
+    if private := found_in([*files, stage]):
         sys.exit("private content in: " + ", ".join(private))
 
     seed = (ROOT / "signing/update-key.txt").read_text().strip()
@@ -108,10 +113,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="byteconnect-publish-") as tmp_dir:
         tmp = Path(tmp_dir)
         metadata, signature = tmp / "byteconnect-update.json", tmp / "byteconnect-update.json.sig"
-        tool("sign", "--artifact", "windows", "x86_64", "exe", exe, "--artifact", "android", "aarch64", "apk", apk,
+        tool("sign", "--artifact", "windows", "x86_64", "exe", exe,
+             *(x for arch, apk in apks.items() for x in ("--artifact", "android", arch, "apk", apk)),
              "--published-at", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "--metadata-out", metadata, "--signature-out", signature, *same)
-        tool("verify", "--metadata", metadata, "--signature", signature, "--artifact", exe, "--artifact", apk, *same)
+        tool("verify", "--metadata", metadata, "--signature", signature, *(x for f in files for x in ("--artifact", f)), *same)
         print(f"signed {tag}")
         if args.dry_run:
             return
@@ -130,7 +136,7 @@ def main():
         release = api("POST", "releases", {"tag_name": tag, "target_commitish": args.commit, "name": f"Byte Connect {version}",
                                            "body": args.notes, "draft": True})
         upload = release["upload_url"].split("{")[0]
-        assets = (exe, apk, metadata, signature) if args.with_release_sidecar else (exe, apk)
+        assets = [*files, metadata, signature] if args.with_release_sidecar else files
         for file in assets:
             asset = api("POST", f"{upload}?name={file.name}", file.read_bytes(), "application/octet-stream")
             if asset["size"] != file.stat().st_size:

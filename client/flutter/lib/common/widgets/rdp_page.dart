@@ -16,6 +16,7 @@ import '../../models/input_model.dart';
 import '../../models/rdp_keys.dart';
 import '../../models/rdp_model.dart';
 import '../../utils/android_documents.dart';
+import '../../utils/tv.dart';
 import 'glass.dart';
 import 'rdp_view.dart';
 import 'toolbar.dart' show mayUseMicrophone;
@@ -372,6 +373,27 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
             _s.putFiles(paths) ? 'rdp-files-ready' : 'rdp-files-not-possible'),
         timeout: const Duration(seconds: 5));
     _focus.requestFocus();
+  }
+
+  /// On a TV the key to go back is the only way out. Some mice have it too, so it asks first.
+  void _askToClose() {
+    gFFI.dialogManager.show((setState, close, context) {
+      void leave() {
+        close();
+        if (mounted) widget.onClose();
+      }
+
+      return CustomAlertDialog(
+        title: Text(translate('Close')),
+        content: Text(translate('Are you sure to close the connection?')),
+        actions: [
+          dialogButton('Cancel', onPressed: close, isOutline: true),
+          dialogButton('OK', onPressed: leave),
+        ],
+        onSubmit: leave,
+        onCancel: close,
+      );
+    });
   }
 
   Future<void> _send() async {
@@ -820,6 +842,8 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
           _closeKeyboard();
         } else if (!open) {
           widget.onClose();
+        } else if (isTv) {
+          _askToClose();
         }
       },
       child: Scaffold(
