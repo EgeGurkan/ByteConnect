@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import 'glass.dart';
+import 'device_card.dart';
 
 const kByteConnectRepoUrl = 'https://github.com/EgeGurkan/ByteConnect';
 const kByteConnectLicenseUrl =
@@ -41,9 +42,13 @@ class LegalFooterLink extends StatelessWidget {
 
     Widget link(String label, String url) => MouseRegion(
           cursor: SystemMouseCursors.click,
-          child: GestureDetector(
+          child: KeyReach(
+            radius: 4,
             onTap: () => _openExternal(url),
-            child: Text(label, style: linkStyle),
+            child: GestureDetector(
+              onTap: () => _openExternal(url),
+              child: Text(label, style: linkStyle),
+            ),
           ),
         );
 

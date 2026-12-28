@@ -122,6 +122,12 @@ class InputService : AccessibilityService() {
 
     private val volumeController: VolumeController by lazy { VolumeController(applicationContext.getSystemService(AUDIO_SERVICE) as AudioManager) }
 
+    /** Only on a TV. Before Android 13 no app may press the arrows, so there a touch stays a touch. */
+    private val tvPointer: TvPointer? by lazy {
+        val isTv = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        if (isTv && Build.VERSION.SDK_INT >= 33) TvPointer(this) { x, y, ms -> performClick(x, y, ms) } else null
+    }
+
     /**
      * Handles a remote mouse event on the gesture path. [mask] is the
      * button/phase mask of the mouse protocol ([MOUSE_TYPE_WHEEL] ticks carry
@@ -130,6 +136,7 @@ class InputService : AccessibilityService() {
      */
     @RequiresApi(Build.VERSION_CODES.N)
     fun onMouseInput(mask: Int, _x: Int, _y: Int) {
+        if (Build.VERSION.SDK_INT >= 33 && tvPointer?.mouse(mask, _x, _y, SCREEN_INFO.scale) == true) return
         val x = max(0, _x)
         val y = max(0, _y)
 
@@ -282,6 +289,7 @@ class InputService : AccessibilityService() {
 
     @RequiresApi(Build.VERSION_CODES.N)
     fun onTouchInput(mask: Int, _x: Int, _y: Int) {
+        if (Build.VERSION.SDK_INT >= 33) tvPointer?.let { return it.touch(mask, _x, _y, SCREEN_INFO.scale) }
         when (mask) {
             TOUCH_PAN_UPDATE -> {
                 mouseX -= _x * SCREEN_INFO.scale
@@ -951,6 +959,7 @@ class InputService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (Build.VERSION.SDK_INT >= 33) tvPointer?.close()
         ctx = null
         notifyInputState()
         return super.onUnbind(intent)

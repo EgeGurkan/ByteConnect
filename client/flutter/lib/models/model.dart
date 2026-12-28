@@ -211,10 +211,8 @@ class FfiModel with ChangeNotifier {
   }
 
   toggleTouchMode() {
-    if (!isPeerAndroid) {
-      _touchMode = !_touchMode;
-      notifyListeners();
-    }
+    _touchMode = !_touchMode;
+    notifyListeners();
   }
 
   updatePermission(Map<String, dynamic> evt, String id) {
@@ -1405,7 +1403,7 @@ class FfiModel with ChangeNotifier {
 
     final connType = parent.target?.connType;
     if (isPeerAndroid) {
-      _touchMode = true;
+      _touchMode = bind.mainGetLocalOption(key: kOptionTouchModeAndroid) != 'N';
     } else {
       // `kOptionTouchMode` is originally peer option, but it is moved to local option later.
       // We check local option first, if not set, then check peer option.
@@ -1888,14 +1886,10 @@ class VirtualMouseMode with ChangeNotifier {
 
   VirtualMouseMode(this.ffiModel);
 
-  bool _shouldShow() => !ffiModel.isPeerAndroid;
-
   setShowVirtualMouse(bool b) {
     if (b == _showVirtualMouse) return;
-    if (_shouldShow()) {
-      _showVirtualMouse = b;
-      notifyListeners();
-    }
+    _showVirtualMouse = b;
+    notifyListeners();
   }
 
   setVirtualMouseScale(double s) {
@@ -1908,10 +1902,8 @@ class VirtualMouseMode with ChangeNotifier {
 
   setShowVirtualJoystick(bool b) {
     if (b == _showVirtualJoystick) return;
-    if (_shouldShow()) {
-      _showVirtualJoystick = b;
-      notifyListeners();
-    }
+    _showVirtualJoystick = b;
+    notifyListeners();
   }
 
   void loadOptions() {

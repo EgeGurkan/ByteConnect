@@ -266,7 +266,8 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!ffi.ffiModel.isPeerMobile) {
+    // With the pointer, a finger that stays is the right button on a phone too: it holds there.
+    if (!ffi.ffiModel.isPeerMobile || !handleTouch) {
       if (handleTouch) {
         final isMoved = await ffi.cursorModel
             .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
@@ -518,7 +519,8 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
+  get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid &&
+          handleTouch
       ? null
       : (d) {
           _mouseScrollIntegral += d.delta.dy / 4;

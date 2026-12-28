@@ -170,6 +170,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      unawaited(_placePointer());
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {
@@ -804,6 +805,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                           icon: Icon(Icons.keyboard),
                                           onPressed: openKeyboard),
                                       _pcKeyboardButton(),
+                                      _mouseOrTouchButton(),
                                       IconButton(
                                         color: Colors.white,
                                         icon: const Icon(Icons.build),
@@ -822,15 +824,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                               key:
                                                   kOptionHideToolbarKeyboardSettings) !=
                                           'Y')
-                                        IconButton(
-                                          color: Colors.white,
-                                          icon: Icon(gFFI.ffiModel.touchMode
-                                              ? Icons.touch_app
-                                              : Icons.mouse),
-                                          onPressed: () => setState(() =>
-                                              _showGestureHelp =
-                                                  !_showGestureHelp),
-                                        ),
+                                        _mouseOrTouchButton(),
                                     ]) +
                           (isWeb
                               ? []
@@ -890,6 +884,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _mouseOrTouchButton() => IconButton(
+        color: Colors.white,
+        icon: Icon(gFFI.ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
+        onPressed: () => setState(() => _showGestureHelp = !_showGestureHelp),
+      );
+
+  /// A phone or TV does not say where its pointer is, so it starts in the middle.
+  Future<void> _placePointer() async {
+    if (!gFFI.ffiModel.isPeerAndroid || gFFI.ffiModel.touchMode) return;
+    final cursor = gFFI.cursorModel;
+    if (cursor.x > 0 &&
+        cursor.y > 0 &&
+        cursor.getVisibleRect().contains(cursor.offset)) {
+      return cursor.syncCursorPosition();
+    }
+    final size = gFFI.canvasModel.getSize();
+    await cursor.move(size.width / 2, size.height / 2);
+  }
+
   Widget _pcKeyboardButton() => IconButton(
         color: Colors.white,
         tooltip: translate('pc-keyboard'),
@@ -898,7 +911,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   bool get showCursorPaint =>
-      !gFFI.ffiModel.isPeerAndroid &&
+      !(gFFI.ffiModel.isPeerAndroid && gFFI.ffiModel.touchMode) &&
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
@@ -1190,7 +1203,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onTouchModeChange: (t) {
                 gFFI.ffiModel.toggleTouchMode();
                 final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
-                bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
+                bind.mainSetLocalOption(
+                    key: gFFI.ffiModel.isPeerAndroid
+                        ? kOptionTouchModeAndroid
+                        : kOptionTouchMode,
+                    value: v);
+                unawaited(_placePointer());
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,
@@ -1496,7 +1514,8 @@ class CursorPaint extends StatelessWidget {
       return Offstage();
     }
 
-    final minSize = 12.0;
+    // A phone has many small dots, and its pointer would hardly be seen.
+    final minSize = ffiModel.isPeerAndroid ? 48.0 : 12.0;
     double mins =
         minSize / (image.width > image.height ? image.width : image.height);
     double factor = 1.0;
@@ -1508,8 +1527,8 @@ class CursorPaint extends StatelessWidget {
     return CustomPaint(
       painter: ImagePainter(
           image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
+          x: m.x * factor - hotx + c.x / s2,
+          y: m.y * factor - hoty + (c.y + adjust) / s2,
           scale: s2),
     );
   }

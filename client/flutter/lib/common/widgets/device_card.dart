@@ -1,6 +1,7 @@
 // How a device looks in the lists. The cards of Byte Connect and the ones of RDP computers are drawn by the
 // same widgets, so they have the same size and the same places for everything.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dynamic_layouts/dynamic_layouts.dart';
@@ -169,13 +170,13 @@ class KeyReach extends StatefulWidget {
   final VoidCallback onTap;
 
   /// Gets the middle of the card.
-  final void Function(Offset at) onMenu;
+  final void Function(Offset at)? onMenu;
   final Widget child;
   const KeyReach(
       {super.key,
       required this.radius,
       required this.onTap,
-      required this.onMenu,
+      this.onMenu,
       required this.child});
 
   @override
@@ -184,6 +185,13 @@ class KeyReach extends StatefulWidget {
 
 class _KeyReachState extends State<KeyReach> {
   bool _shown = false, _down = false;
+  Timer? _hold;
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    super.dispose();
+  }
 
   static final _keys = {
     LogicalKeyboardKey.select,
@@ -194,7 +202,7 @@ class _KeyReachState extends State<KeyReach> {
 
   void _menu() {
     final box = context.findRenderObject() as RenderBox;
-    widget.onMenu(box.localToGlobal(box.size.center(Offset.zero)));
+    widget.onMenu?.call(box.localToGlobal(box.size.center(Offset.zero)));
   }
 
   KeyEventResult _onKey(FocusNode _, KeyEvent event) {
@@ -205,10 +213,16 @@ class _KeyReachState extends State<KeyReach> {
     if (!_keys.contains(event.logicalKey)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
       _down = true;
-    } else if (_down) {
-      // Held: the menu, and letting go does nothing more.
+      _hold?.cancel();
+      _hold = Timer(const Duration(milliseconds: 550), () {
+        // Letting go does nothing more.
+        _down = false;
+        if (mounted) _menu();
+      });
+    } else if (event is KeyUpEvent && _down) {
       _down = false;
-      event is KeyUpEvent ? widget.onTap() : _menu();
+      _hold?.cancel();
+      widget.onTap();
     }
     return KeyEventResult.handled;
   }
@@ -220,6 +234,7 @@ class _KeyReachState extends State<KeyReach> {
       onKeyEvent: _onKey,
       onFocusChange: (on) => setState(() {
         _down = false;
+        _hold?.cancel();
         _shown = on &&
             FocusManager.instance.highlightMode ==
                 FocusHighlightMode.traditional;

@@ -19,6 +19,7 @@ import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
 import '../../utils/android_documents.dart';
 import 'home_page.dart';
+import '../../utils/tv.dart';
 
 class ServerPage extends StatefulWidget implements PageShape {
   @override
@@ -795,6 +796,9 @@ void androidChannelInit() {
             AndroidPermissionManager.complete(type, result);
             break;
           }
+        case "tv_back_held":
+          changeRemoteWay();
+          break;
         case "on_update_install_ended":
           onUpdateInstallEnded();
           break;

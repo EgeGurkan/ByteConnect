@@ -16,6 +16,7 @@ import 'package:settings_ui/settings_ui.dart';
 
 
 import '../../common.dart';
+import '../../common/widgets/device_card.dart';
 import '../../common/widgets/device_name.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/function_row.dart';
@@ -25,6 +26,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/android_documents.dart';
+import '../../utils/tv.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
@@ -601,7 +603,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         style: Theme.of(context).textTheme.bodySmall),
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: GestureDetector(
+                      child: InkWell(
                         onTap: _ignoreBatteryOpt
                             ? null
                             : () async {
@@ -778,7 +780,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       platform: DevicePlatform.iOS,
       lightTheme: glassTheme,
       darkTheme: glassTheme,
-      sections: [
+      sections: _forRemote([
         SettingsSection(title: Text(translate("Settings")), tiles: [
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
@@ -1149,7 +1151,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             padding: EdgeInsets.fromLTRB(16, 12, 16, 20),
           ),
         ),
-      ],
+      ]),
     );
     return settings;
   }
@@ -1296,7 +1298,7 @@ class __DisplayPageState extends State<_DisplayPage> {
         title: Text(translate('Display Settings')),
         centerTitle: true,
       ),
-      body: SettingsList(sections: [
+      body: SettingsList(sections: _forRemote([
         SettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(
@@ -1359,7 +1361,7 @@ class __DisplayPageState extends State<_DisplayPage> {
           tiles:
               otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList(),
         ),
-      ]),
+      ])),
     );
   }
 
@@ -1497,4 +1499,36 @@ SettingsTile _getPopupDialogRadioEntry({
       child: Obx(() => Text(translate(valueText.value))),
     ),
   );
+}
+
+/// The rows without a switch only know fingers, so the remote of a TV would pass over them.
+List<AbstractSettingsSection> _forRemote(
+        List<AbstractSettingsSection> sections) =>
+    !isTv
+        ? sections
+        : [
+            for (final s in sections)
+              s is SettingsSection
+                  ? SettingsSection(
+                      key: s.key,
+                      title: s.title,
+                      margin: s.margin,
+                      tiles: [for (final t in s.tiles) _RemoteRow(t)])
+                  : s
+          ];
+
+class _RemoteRow extends AbstractSettingsTile {
+  final AbstractSettingsTile row;
+  const _RemoteRow(this.row);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = row;
+    if (t is! SettingsTile ||
+        t.tileType == SettingsTileType.switchTile ||
+        t.onPressed == null ||
+        !t.enabled) return t;
+    return KeyReach(
+        radius: 12, onTap: () => t.onPressed!(context), child: t);
+  }
 }

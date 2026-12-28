@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
+import 'device_card.dart';
 
 /// Displays a password masked as exact-length asterisks (`*`), revealing the real characters
 /// with a smooth staggered wave animation on hover (desktop / pointer) or tap (touch),
@@ -188,10 +189,14 @@ class _RevealablePasswordTextState extends State<RevealablePasswordText>
         );
 
         if (widget.enableTapReveal) {
-          interactive = GestureDetector(
-            behavior: HitTestBehavior.opaque,
+          interactive = KeyReach(
+            radius: 8,
             onTap: _onTap,
-            child: interactive,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _onTap,
+              child: interactive,
+            ),
           );
         }
 

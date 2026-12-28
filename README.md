@@ -91,7 +91,9 @@ adb install ByteConnect-<version>-64bit.apk
 
 Later versions are installed by the app itself.
 
-**On a TV** the remote is enough: the arrows move the blue frame, *OK* opens, holding *OK* on a device opens its menu, and *Back* leaves a session. In a session the arrows and *OK* go to the other computer; for the pointer you need a mouse.
+**On a TV** the remote is enough. The arrows move a blue frame from button to button, *OK* opens, holding *OK* on a device opens its menu, and a text field opens the keyboard only with *OK*. Hold *Back* for a pointer that works like a mouse: *OK* clicks, holding *OK* is the right button, and pushing against the edge scrolls. A session starts with the pointer; there, holding *Back* sends the arrows to the other device instead, and *Back* leaves.
+
+When another device controls a TV (Android 13 or newer), a click presses the button under it, dragging and the wheel become the arrows of the remote, and the TV shows a pointer. From a phone or tablet you choose between *Mouse mode* and *Touch mode* in the bar of the session, for every Android device you control.
 
 ## How devices find each other
 

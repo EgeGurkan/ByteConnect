@@ -42,6 +42,7 @@ late List<String> kBootArgs;
 
 Future<void> main(List<String> args) async {
   earlyAssert();
+  if (isAndroid) QuietBinding();
   WidgetsFlutterBinding.ensureInitialized();
 
   debugPrint("launch with ${args.length} args");

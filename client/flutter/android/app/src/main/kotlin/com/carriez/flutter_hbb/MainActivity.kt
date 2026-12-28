@@ -187,8 +187,12 @@ class MainActivity : FlutterActivity() {
         if (!hasFocus) keys.clear()
     }
 
+    private val isTv by lazy { packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }
+    private val tvRemote = TvRemote { flutterMethodChannel?.invokeMethod("tv_back_held", null) }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (FunctionRow.take(event)) return true
+        if (isTv) tvRemote.take(event) { super.dispatchKeyEvent(it) }?.let { return it }
         val inSession = keyTarget === this
         val key = if (inSession) keys.repair(event) else event
         if (key.action == KeyEvent.ACTION_DOWN && currentFocus == null &&
@@ -533,7 +537,11 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(there) }
                     }
                 }
-                "is_tv" -> result.success(packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
+                "is_tv" -> result.success(isTv)
+                "tv_arrows" -> {
+                    tvRemote.arrows = call.arguments as? Boolean ?: false
+                    result.success(true)
+                }
                 "lan_status" -> result.success(LanVpnService.status())
                 "lan_other_vpn" -> result.success(LanVpnService.otherVpn(this))
                 "lan_stop" -> {
