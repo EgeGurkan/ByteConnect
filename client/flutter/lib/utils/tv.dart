@@ -260,8 +260,13 @@ double? wayTo(TraversalDirection way, Rect from, Rect to) {
       (from.contains(to.center) && to.width < from.width ||
           to.contains(from.center) && from.width < to.width);
   if (!nested && b.top < a.center.dy) return null;
-  // To the side only what is in the same line, more or less.
-  if (sideways && aside > a.width * 2) return null;
+  if (sideways) {
+    // Only what is in the same line.
+    if (aside > 8) return null;
+  } else if (from.contains(to.center)) {
+    // The small button of a card. Up and down go from card to card.
+    return null;
+  }
   // What is in the same line comes first, and down the next line before the one after it.
   return math.max(0.0, b.top - a.bottom) * (sideways ? 1 : 3) +
       aside * (sideways ? 12 : 0.6) +
@@ -303,6 +308,21 @@ void _go(TraversalDirection way) {
     found.add((away, sameList, n, r));
   }
   found.sort((a, b) => a.$1.compareTo(b.$1));
+
+  // Up and down in a form go from text field to text field. A button inside of one, such as the eye of a
+  // password, begins higher than its text and would come first.
+  if (from != null &&
+      found.isNotEmpty &&
+      (way == TraversalDirection.up || way == TraversalDirection.down)) {
+    final first = found.first.$4;
+    final field = found.indexWhere((f) =>
+        (f.$4.center.dy - first.center.dy).abs() < 16 &&
+        f.$4.right <= first.left + 8 &&
+        f.$4.left < from.right &&
+        f.$4.right > from.left &&
+        f.$3.context!.findAncestorStateOfType<EditableTextState>() != null);
+    if (field > 0) found.insert(0, found.removeAt(field));
+  }
 
   void take(FocusNode n) {
     n.requestFocus();

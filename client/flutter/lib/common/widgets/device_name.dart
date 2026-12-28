@@ -100,5 +100,5 @@ void _nameDialog({required bool first, required VoidCallback done}) {
       onSubmit: submit,
       onCancel: first ? null : close,
     );
-  }, tag: 'device-name');
+  }, tag: 'device-name', backDismiss: !first);
 }

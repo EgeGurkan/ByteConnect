@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/device_card.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/tv.dart';
@@ -170,6 +171,68 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('a form goes from field to field, and to the eye beside',
+      (tester) async {
+    await begin(tester);
+    var seen = 0;
+    final name = FocusNode(), password = FocusNode();
+    await tester.pumpWidget(app(Column(children: [
+      TextField(focusNode: name, autofocus: true),
+      TextField(
+          focusNode: password,
+          decoration: InputDecoration(
+              labelText: 'Password',
+              suffixIcon: IconButton(
+                  onPressed: () => seen++,
+                  icon: const Icon(Icons.visibility)))),
+      ElevatedButton(onPressed: () {}, child: const Text('OK')),
+    ])));
+    await tester.pump();
+    await press(tester, down);
+    expect(password.hasPrimaryFocus, isTrue);
+    await press(tester, right);
+    await press(tester, LogicalKeyboardKey.select);
+    expect(seen, 1);
+    await press(tester, left);
+    expect(password.hasPrimaryFocus, isTrue);
+    await press(tester, down);
+    await press(tester, up);
+    expect(password.hasPrimaryFocus, isTrue);
+    await press(tester, up);
+    expect(name.hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets('a card opens, and its three dots open the menu', (tester) async {
+    await begin(tester);
+    final done = <String>[];
+    await tester.pumpWidget(app(Align(
+        alignment: Alignment.topLeft,
+        child: KeyReach(
+            radius: 8,
+            onTap: () => done.add('open'),
+            onMenu: (_) => done.add('menu'),
+            child: Container(
+                width: 220,
+                height: 130,
+                color: Colors.white,
+                child: Align(
+                    alignment: Alignment.topRight,
+                    child: InkWell(
+                        onTap: () {}, child: const Icon(Icons.more_horiz, size: 28))))))));
+    await tester.pump();
+    for (final key in [
+      down,
+      LogicalKeyboardKey.select,
+      right,
+      LogicalKeyboardKey.select,
+      left,
+      LogicalKeyboardKey.select
+    ]) {
+      await press(tester, key);
+    }
+    expect(done, ['open', 'menu', 'open']);
+  });
+
   test('what is nearer in a direction', () {
     const from = Rect.fromLTWH(100, 100, 50, 30);
     double? way(TraversalDirection d, double x, double y) =>
@@ -178,8 +241,16 @@ void main() {
     expect(way(TraversalDirection.down, 100, 150)!,
         lessThan(way(TraversalDirection.down, 300, 150)!));
     expect(way(TraversalDirection.right, 200, 100)!,
-        lessThan(way(TraversalDirection.right, 200, 140)!));
+        lessThan(way(TraversalDirection.right, 200, 135)!));
     expect(way(TraversalDirection.left, 20, 100), isNotNull);
     expect(way(TraversalDirection.up, 100, 40), isNotNull);
+    // The next line is not to the side.
+    expect(way(TraversalDirection.right, 200, 145), isNull);
+    // The menu of a card is on its right.
+    const card = Rect.fromLTWH(0, 200, 220, 130);
+    const menu = Rect.fromLTWH(180, 210, 30, 30);
+    expect(wayTo(TraversalDirection.up, card, menu), isNull);
+    expect(wayTo(TraversalDirection.right, card, menu), isNotNull);
+    expect(wayTo(TraversalDirection.left, menu, card), isNotNull);
   });
 }

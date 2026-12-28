@@ -200,17 +200,25 @@ class _KeyReachState extends State<KeyReach> {
     LogicalKeyboardKey.gameButtonA,
   };
 
-  void _menu() {
-    final box = context.findRenderObject() as RenderBox;
+  void _menu([BuildContext? button]) {
+    final box = (button ?? context).findRenderObject() as RenderBox;
     widget.onMenu?.call(box.localToGlobal(box.size.center(Offset.zero)));
   }
 
-  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event.logicalKey == LogicalKeyboardKey.contextMenu) {
       if (event is KeyDownEvent) _menu();
       return KeyEventResult.handled;
     }
     if (!_keys.contains(event.logicalKey)) return KeyEventResult.ignored;
+    if (!node.hasPrimaryFocus) {
+      // The button with the three dots, the only one inside of a card.
+      if (widget.onMenu == null) return KeyEventResult.ignored;
+      if (event is KeyDownEvent) {
+        _menu(FocusManager.instance.primaryFocus?.context);
+      }
+      return KeyEventResult.handled;
+    }
     if (event is KeyDownEvent) {
       _down = true;
       _hold?.cancel();
