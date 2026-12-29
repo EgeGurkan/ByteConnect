@@ -50,7 +50,10 @@ Widget _round(IconData icon, String tip, VoidCallback? onTap,
           child: SizedBox(
               width: size,
               height: size,
-              child: Icon(icon, size: size * 0.5, color: ink ?? Colors.white)),
+              child: Icon(icon,
+                  size: size * 0.5,
+                  color: ink ??
+                      (onTap == null ? Colors.white38 : Colors.white))),
         ),
       ),
     );
@@ -83,7 +86,7 @@ class _RingCard extends StatelessWidget {
     final room = r.place.isRoom ? callPlaceName(r.place) : null;
     final answer = [
       (Icons.call_end_rounded, 'call-decline', _red, callModel.decline),
-      if (r.kind == CallKind.video)
+      if (r.kind == CallKind.video && callModel.hasCam)
         (Icons.videocam_rounded, 'call-join-video', _green,
             () => callModel.accept(video: true)),
       (Icons.call_rounded, 'call-join', _green, () => callModel.accept()),
@@ -122,7 +125,7 @@ class _RingCard extends StatelessWidget {
                 Text(
                     room == null
                         ? translate('call-${r.kind.name}')
-                        : '${r.name}: ${translate('call-in-room')}',
+                        : '${r.name}: ${translate(lanModel.status.value.room(r.place.rid!)?.isGroup ?? false ? 'call-in-group' : 'call-in-room')}',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 14, color: g.textDim)),
                 const SizedBox(height: 24),
@@ -284,8 +287,9 @@ class CallButtons extends StatelessWidget {
           GlassIconButton(
               icon: Icons.videocam_rounded,
               iconSize: 19,
-              tooltip: translate('call-video'),
-              onPressed: () => go(CallKind.video)),
+              tooltip: translate(callModel.hasCam ? 'call-video' : 'camera-none'),
+              onPressed:
+                  callModel.hasCam ? () => go(CallKind.video) : null),
           GlassIconButton(
               icon: Icons.screen_share_rounded,
               iconSize: 18,
@@ -531,7 +535,7 @@ class CallControls extends StatelessWidget {
         final m = callModel, place = m.active?.place;
         if (place == null) return const SizedBox.shrink();
         const off = Color(0x55FFFFFF);
-        final all = <(IconData, String, VoidCallback, Color?)>[
+        final all = <(IconData, String, VoidCallback?, Color?)>[
           (
             m.micOn ? Icons.mic_rounded : Icons.mic_off_rounded,
             m.micOn ? 'call-mute' : 'call-unmute',
@@ -546,8 +550,12 @@ class CallControls extends StatelessWidget {
           ),
           (
             m.camOn ? Icons.videocam_rounded : Icons.videocam_off_rounded,
-            m.camOn ? 'call-camera-off' : 'call-camera-on',
-            m.toggleCam,
+            m.camOn
+                ? 'call-camera-off'
+                : m.hasCam
+                    ? 'call-camera-on'
+                    : 'camera-none',
+            m.camOn || m.hasCam ? m.toggleCam : null,
             m.camOn ? _green : null
           ),
           if (isAndroid && m.camOn)

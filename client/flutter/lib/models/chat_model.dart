@@ -350,6 +350,27 @@ class ChatModel with ChangeNotifier {
     _togglingCMSidePage = false;
   }
 
+  /// A chat of a session that is over, which the user opened on the page of the chats.
+  MessageKey? page;
+
+  void openOnPage(MessageKey key) {
+    page = key;
+    changeCurrentKey(key);
+  }
+
+  /// Back to the list of the chats.
+  void leavePage() {
+    page = null;
+    _currentKey = MessageKey('', -2);
+    notifyListeners();
+  }
+
+  void removeChat(MessageKey key) {
+    _messages.remove(key);
+    if (_currentKey == key) return leavePage();
+    notifyListeners();
+  }
+
   changeCurrentKey(MessageKey key) {
     updateConnIdOfKey(key);
     String? peerName;

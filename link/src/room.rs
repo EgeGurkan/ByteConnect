@@ -217,6 +217,10 @@ pub struct Room {
     pub members: BTreeMap<String, Member>,
     pub asks: BTreeMap<String, Ask>,
     pub chat: Vec<Line>,
+    /// Only a chat of several devices: no network, no password, and nobody asks to come in. A member adds
+    /// whom it knows. Stays what it was from the beginning.
+    #[serde(skip_serializing_if = "is_false")]
+    pub group: bool,
 }
 
 pub fn clean(name: &str, what: &str) -> Res<String> {
@@ -280,6 +284,25 @@ impl Room {
         Ok(r)
     }
 
+    /// A chat of several devices. Without a name the app shows who is in it.
+    pub fn group(name: &str, key: &str, my_name: &str, place: Place) -> Res<Self> {
+        let mut r = Self {
+            rid: random_hex(16),
+            subnet: rand::random::<u8>() % 254 + 1,
+            net: Field::new(Net::random()),
+            group: true,
+            ..Default::default()
+        };
+        r.rename(name)?;
+        r.let_in(key, my_name, place)?;
+        Ok(r)
+    }
+
+    /// The name that a room may have. A group needs none.
+    fn name_for(&self, name: &str) -> Res<String> {
+        if self.group && name.trim().is_empty() { Ok(String::new()) } else { clean(name, if self.group { "Ad" } else { "Oda adı" }) }
+    }
+
     pub fn password_fits(&self, password: &str) -> bool {
         PasswordHash::new(&self.password.v)
             .map_or(false, |h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
@@ -301,7 +324,7 @@ impl Room {
     }
 
     pub fn rename(&mut self, name: &str) -> Res<()> {
-        self.name.set(clean(name, "Oda adı")?);
+        self.name.set(self.name_for(name)?);
         Ok(())
     }
 
@@ -327,9 +350,9 @@ impl Room {
         if o.rid.len() != 32 || !(1..=254).contains(&o.subnet) {
             return None;
         }
-        let mut r = Self { rid: o.rid.clone(), subnet: o.subnet, discoverable: default_discoverable(), ..Default::default() };
+        let mut r = Self { rid: o.rid.clone(), subnet: o.subnet, discoverable: default_discoverable(), group: o.group, ..Default::default() };
         r.merge(o);
-        (!r.name.v.is_empty() && !r.net.v.secret.is_empty()).then_some(r)
+        ((r.group || !r.name.v.is_empty()) && !r.net.v.secret.is_empty()).then_some(r)
     }
 
     pub fn is_called(&self, name: &str) -> bool {
@@ -375,7 +398,11 @@ impl Room {
         let host = self.free_host(wish)?;
         let now_called = name_of(name, &place.device);
         let old = self.members.remove(key);
-        let joined = now_ms().max(old.as_ref().map_or(0, |m| m.gone.max(m.joined) + 1));
+        let mut joined = now_ms().max(old.as_ref().map_or(0, |m| m.gone.max(m.joined) + 1));
+        if self.group {
+            // The clock of whoever wrote last may be ahead. What was written before stays unseen.
+            joined = joined.max(self.chat.last().map_or(0, |l| l.at + 1));
+        }
         // It may be called differently than the last time that it was here.
         let mut name = old.map(|m| m.name).unwrap_or_default();
         if name.v != now_called {
@@ -448,7 +475,11 @@ impl Room {
             return Err("Çok hızlı yazıyorsunuz, biraz bekleyin".into());
         }
         let name = self.members.get(key).map(|m| m.name.v.clone()).unwrap_or_default();
-        let at = now.max(self.chat.last().map_or(0, |l| l.at + 1));
+        let mut at = now.max(self.chat.last().map_or(0, |l| l.at + 1));
+        if self.group {
+            // And everybody who is in sees it, also when the clock of this device is behind.
+            at = self.inside().map(|(_, m)| m.joined).fold(at, u64::max);
+        }
         let line = Line { id, who: key.into(), name, at, text: text.into(), file, ..Default::default() };
         self.chat.push(line.clone());
         self.trim_chat();
@@ -534,7 +565,7 @@ impl Room {
             return;
         }
         let latest = now_ms() + MAX_AHEAD_MS;
-        if clean(&o.name.v, "").map_or(false, |n| n == o.name.v) {
+        if self.name_for(&o.name.v).map_or(false, |n| n == o.name.v) {
             self.name.merge(o.name);
         }
         if PasswordHash::new(&o.password.v).is_ok() {
@@ -768,6 +799,32 @@ mod tests {
         assert_eq!(b.chat.len(), 1);
         assert!(a.say(&key('a'), "  ").is_err() && a.say(&key('a'), &"x".repeat(MAX_LINE + 1)).is_err());
         assert!((0..30).any(|_| a.say(&key('a'), "x").is_err()), "nobody floods the room");
+    }
+
+    #[test]
+    fn a_group_needs_no_name_and_hides_what_was_before() {
+        let mut a = Room::group(" ", &key('a'), "PC", place("pc")).unwrap();
+        assert!(a.group && a.name.v.is_empty() && Room::group(&"x".repeat(41), &key('a'), "PC", place("pc")).is_err());
+        // Somebody whose clock is ahead wrote before.
+        a.say(&key('a'), "önce").unwrap();
+        a.chat[0].at += 60_000;
+        a.let_in(&key('b'), "Telefon", place("phone")).unwrap();
+        let mut b = Room::accept(a.for_member(&key('b'))).unwrap();
+        assert!(b.group && b.chat.is_empty());
+        b.say(&key('b'), "sonra").unwrap();
+        a.say(&key('a'), "ben de").unwrap();
+        meet(('a', &mut a), ('b', &mut b));
+        assert_eq!(b.chat.iter().map(|l| l.text.as_str()).collect::<BTreeSet<_>>(), BTreeSet::from(["ben de", "sonra"]));
+        b.rename("Aile").unwrap();
+        meet(('a', &mut a), ('b', &mut b));
+        assert_eq!(a.name.v, "Aile");
+        a.rename("").unwrap();
+        meet(('a', &mut a), ('b', &mut b));
+        assert_eq!(b.name.v, "");
+        // A room of the LAN bridge does not become one, and older versions see the same digest there.
+        let mut r = room();
+        r.merge(Room { group: true, ..r.clone() });
+        assert!(!r.group && !serde_json::to_string(&r).unwrap().contains("group"));
     }
 
     #[test]

@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/widgets/call_view.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/common/widgets/add_device.dart';
+import 'package:flutter_hbb/common/widgets/chats.dart';
 import 'package:flutter_hbb/common/widgets/address_book.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/lan_bridge.dart';
@@ -21,6 +22,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/lan_model.dart';
 import 'package:flutter_hbb/models/link_model.dart';
+import 'package:flutter_hbb/models/message_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/rdp_model.dart';
 
@@ -94,6 +96,7 @@ class _PeerTabPageState extends State<PeerTabPage>
           hint == null ? _refreshBridge() : lanModel.refresh(),
     ),
     _TabEntry(const RdpDevicesView()),
+    _TabEntry(const DeviceChats()),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -213,6 +216,17 @@ class _PeerTabPageState extends State<PeerTabPage>
                             CallDot(() => callModel.rooms, size: 8),
                             // Somebody waits at the door of the room.
                             if (lanModel.hasNews)
+                              Container(
+                                  width: 8,
+                                  height: 8,
+                                  margin: const EdgeInsets.only(right: 7),
+                                  decoration: const BoxDecoration(
+                                      color: Glass.error,
+                                      shape: BoxShape.circle)),
+                          ],
+                          if (t == PeerTabIndex.chat.index) ...[
+                            CallDot(() => callModel.everywhere, size: 8),
+                            if (messageModel.unreadSum + lanModel.unreadSum > 0)
                               Container(
                                   width: 8,
                                   height: 8,
@@ -769,6 +783,8 @@ class _PeerTabPageState extends State<PeerTabPage>
         const PeerSortDropdown(isRdp: true),
       ];
     }
+    // The chats have their own search and their button in the list.
+    if (model.currentTab == PeerTabIndex.chat.index) return const [];
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),

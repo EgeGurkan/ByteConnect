@@ -454,6 +454,7 @@ abstract class BasePeersView extends StatelessWidget {
       case PeerTabIndex.group:
       case PeerTabIndex.rdp:
       case PeerTabIndex.bridge:
+      case PeerTabIndex.chat:
         peers = gFFI.groupModel.peersModel;
         break;
     }

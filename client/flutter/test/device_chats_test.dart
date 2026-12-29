@@ -2,8 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/chats.dart';
 import 'package:flutter_hbb/common/widgets/device_card.dart';
-import 'package:flutter_hbb/common/widgets/device_messages.dart';
 import 'package:flutter_hbb/common/widgets/message_files.dart';
 import 'package:flutter_hbb/common/widgets/rdp_devices.dart';
 import 'package:flutter_hbb/generated_bridge.dart';

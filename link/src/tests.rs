@@ -2033,3 +2033,110 @@ async fn a_file_in_a_room_reaches_every_member() {
     // Who sent it is away. The next one still gets it when somebody else has it.
     assert_eq!(files_on_disk(&b).len(), 1);
 }
+
+/// The only group of this device.
+fn group(d: &Dev) -> Value {
+    room(d, json!({ "do": "status" }))["groups"][0].clone()
+}
+
+fn group_texts(d: &Dev) -> Vec<String> {
+    let s = room(d, json!({ "do": "chat", "rid": group(d)["rid"] }));
+    s["messages"].as_array().map_or(vec![], |all| all.iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect())
+}
+
+fn tell(d: &Dev, text: &str) {
+    assert_eq!(room(d, json!({ "do": "say", "rid": group(d)["rid"], "text": text }))["ok"], true);
+}
+
+fn in_group(d: &Dev) -> usize {
+    group(d)["members"].as_array().map_or(0, Vec::len)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_grows_shrinks_and_shows_nothing_from_before() {
+    let with = |id: &str| Settings { lan: 21300, ..settings(id) };
+    let (a, b, c) = (dev(with("pc")).await, dev(with("phone")).await, dev(with("tablet")).await);
+    meet(&a, &b).await;
+    meet(&a, &c).await;
+    until("all see all", || sees(&a, "phone") && sees(&a, "tablet") && sees(&b, "pc") && sees(&c, "pc")).await;
+
+    assert_eq!(room(&a, json!({ "do": "group-create", "nodes": ["x"] }))["error"], "group-nobody");
+    let r = room(&a, json!({ "do": "group-create", "room": "", "nodes": [b.node(), a.node()] }));
+    assert_eq!((r["ok"].clone(), r["away"].clone(), r["old"].clone()), (json!(true), json!(null), json!(null)));
+    assert_eq!((in_group(&a), in_group(&b), group(&b)["by"].as_str()), (2, 2, Some("pc adı")));
+    // It is no room of the LAN bridge: no network, and nobody comes in by asking.
+    for d in [&a, &b] {
+        assert_eq!(room(d, json!({ "do": "status" }))["rooms"], json!([]));
+        assert!(blocking(d, json!({ "op": "room-settings" })).is_null());
+    }
+    assert!(room(&c, json!({ "do": "ask", "target": "pc" }))["error"].is_string());
+    assert!(room(&c, json!({ "do": "ask", "target": "pc", "rid": r["rid"] }))["error"].is_string());
+    tell(&a, "bir");
+    until("the phone reads it", || group_texts(&b) == ["bir"]).await;
+
+    // Somebody new sees only what comes from now on. The phone does not know the tablet.
+    assert_eq!(room(&a, json!({ "do": "group-add", "rid": r["rid"], "nodes": [c.node()] }))["ok"], true);
+    until("three are in", || in_group(&a) == 3 && in_group(&b) == 3 && in_group(&c) == 3).await;
+    assert_eq!(group_texts(&c), Vec::<String>::new());
+    tell(&c, "iki");
+    until("all read it", || group_texts(&a) == ["bir", "iki"] && group_texts(&b) == ["bir", "iki"]).await;
+    assert_eq!(room(&b, json!({ "do": "rename-room", "rid": r["rid"], "room": "Aile" }))["ok"], true);
+    until("the name is there", || group(&c)["name"] == "Aile" && group(&a)["name"] == "Aile").await;
+
+    // Taken out: what was written stays there, and nothing new comes.
+    let id = group(&a)["members"].as_array().unwrap().iter().find(|m| m["device"] == "phone").unwrap()["id"].clone();
+    assert_eq!(room(&a, json!({ "do": "kick", "rid": r["rid"], "member": id }))["ok"], true);
+    until("the phone is out", || group(&b)["over"] == true && in_group(&c) == 2).await;
+    tell(&a, "üç");
+    until("the tablet reads it", || group_texts(&c) == ["iki", "üç"]).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(group_texts(&b), ["bir", "iki"]);
+    assert!(room(&b, json!({ "do": "say", "rid": r["rid"], "text": "x" }))["error"].is_string());
+    assert!(room(&b, json!({ "do": "rename-room", "rid": r["rid"], "room": "x" }))["error"].is_string());
+
+    // Let in again, it goes on in the same chat, without what was written meanwhile.
+    assert_eq!(room(&a, json!({ "do": "group-add", "rid": r["rid"], "nodes": [b.node()] }))["ok"], true);
+    until("the phone is back", || group(&b)["over"] == false && in_group(&c) == 3 && in_group(&b) == 3).await;
+    tell(&a, "dört");
+    until("the phone reads again", || group_texts(&b) == ["bir", "iki", "dört"]).await;
+
+    // Who deletes the chat is out, and does not come back by the copy of another member.
+    assert_eq!(room(&c, json!({ "do": "leave", "rid": r["rid"] }))["ok"], true);
+    until("the others know", || in_group(&a) == 2 && in_group(&b) == 2).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!(group(&c).is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_was_away_gets_the_group_later() {
+    let (a, b, c) = (dev(settings("pc")).await, dev(settings("phone")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    meet(&a, &c).await;
+    // This one has the computer in its list. The computer is a stranger to nobody here.
+    until("all see all", || sees(&a, "phone") && sees(&a, "tablet") && sees(&b, "pc") && sees(&c, "pc")).await;
+    let node = c.node();
+    c.stop().await;
+    let r = room(&a, json!({ "do": "group-create", "room": "Ekip", "nodes": [b.node(), node] }));
+    assert_eq!((r["ok"].clone(), r["away"].clone()), (json!(true), json!(["tablet adı"])));
+    tell(&a, "hoş geldin");
+    let c = dev(c.s.clone()).await;
+    hear(&a, &c).await;
+    hear(&c, &a).await;
+    until("the tablet has it", || group_texts(&c) == ["hoş geldin"]).await;
+    // Also after a restart, and a file goes to everybody.
+    a.stop().await;
+    let a = dev(a.s.clone()).await;
+    assert_eq!((group(&a)["name"].as_str(), group_texts(&a)), (Some("Ekip"), vec!["hoş geldin".to_owned()]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_brings_nobody_into_a_group() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    hear(&a, &b).await;
+    hear(&b, &a).await;
+    // Only one of them knows the other.
+    assert_eq!(a.call(json!({ "op": "add", "id": "phone" })).await["ok"], true);
+    until("the phone is there", || sees(&a, "phone")).await;
+    assert_eq!(room(&a, json!({ "do": "group-create", "nodes": [b.node()] }))["error"], "group-strangers");
+    assert!(group(&a).is_null() && group(&b).is_null());
+}

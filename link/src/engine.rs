@@ -1219,7 +1219,7 @@ impl Engine {
                     .unwrap_or_else(|| no("failed"));
                 wire::send(&mut s, &reply).await?;
             }
-            "wake" if friend || self.is_member(&who) => {
+            "wake" if friend || self.is_lan_member(&who) => {
                 let mut macs: Vec<String> = serde_json::from_value(call.v["macs"].take()).unwrap_or_default();
                 let target_id = call.v["id"].as_str().unwrap_or_default().to_owned();
                 let target_node = call.v["node"].as_str().unwrap_or_default().to_owned();

@@ -237,6 +237,24 @@ class CallModel with WidgetsBindingObserver {
 
   /// Goes up with every change. What shows a call looks at it.
   final changes = 0.obs;
+
+  /// False on a device without a camera, where nobody can turn one on. As long as nobody knows, there may
+  /// be one.
+  bool hasCam = true;
+
+  /// A camera may be plugged in at any time.
+  Future<void> lookForCam() async {
+    try {
+      final all = await navigator.mediaDevices.enumerateDevices();
+      final has = all.any((d) => d.kind == 'videoinput');
+      if (has == hasCam) return;
+      hasCam = has;
+      changed();
+    } catch (e) {
+      debugPrint('cameras: $e');
+    }
+  }
+
   final ring = Rxn<CallRing>();
   ActiveCall? active;
 
@@ -319,6 +337,8 @@ class CallModel with WidgetsBindingObserver {
       lanModel.status.value.rooms.map((r) => CallPlace.room(r.rid));
 
   Iterable<CallPlace> get everywhere => rooms.followedBy([
+        for (final r in lanModel.status.value.groups)
+          if (!r.over) CallPlace.room(r.rid),
         for (final d in linkModel.status.devices)
           if (d.node.isNotEmpty) CallPlace.device(d.node)
       ]);
@@ -350,6 +370,10 @@ class CallModel with WidgetsBindingObserver {
       }
     }();
     Timer.periodic(const Duration(seconds: 2), (_) => _tidy());
+    unawaited(lookForCam());
+    ever(openChat, (p) => p == null ? null : lookForCam());
+    Timer.periodic(const Duration(seconds: 10),
+        (_) => active == null && openChat.value == null ? null : lookForCam());
     if (isAndroid) WidgetsBinding.instance.addObserver(this);
     unawaited(askFastestRate());
     watchPip();
@@ -390,9 +414,11 @@ class CallModel with WidgetsBindingObserver {
     final place = rid == null ? CallPlace.device(node) : CallPlace.room(rid);
     final call = callNumber(place, me);
     // Somebody who is not in the room has nothing to say about its calls.
+    final room = rid == null ? null : lanModel.status.value.room(rid);
+    // Whoever was taken out of it may still say that it hung up.
     if (rid != null &&
-        lanModel.status.value.room(rid)?.members.any((m) => m.node == node) !=
-            true) {
+        v['t'] != 'bye' &&
+        (room == null || room.over || !room.members.any((m) => m.node == node))) {
       return;
     }
     switch (v['t']) {
@@ -429,12 +455,12 @@ class CallModel with WidgetsBindingObserver {
             .room(rid)
             ?.members
             .firstWhereOrNull((m) => m.node == node);
-    if (member != null && member.name.isNotEmpty) return member.name;
+    if (member != null && member.name.isNotEmpty) return memberName(member);
     final known = linkModel.status.devices
         .firstWhereOrNull((d) => d.node == node || d.id == id);
     if (known != null) return known.title;
     // Not a device of the list, but a member of some room.
-    final met = lanModel.status.value.rooms
+    final met = lanModel.status.value.all
         .expand((r) => r.members)
         .where((m) => m.node == node && m.name.isNotEmpty)
         .firstOrNull;
@@ -566,8 +592,13 @@ class CallModel with WidgetsBindingObserver {
 
   void _ringNow(CallRing r) {
     ring.value = r;
-    final what = translate(r.place.isRoom ? 'call-in-room' : 'call-${r.kind.name}');
-    final room = r.place.isRoom ? lanModel.status.value.room(r.place.rid!)?.name : null;
+    final there = r.place.isRoom ? lanModel.status.value.room(r.place.rid!) : null;
+    final what = translate(!r.place.isRoom
+        ? 'call-${r.kind.name}'
+        : there?.isGroup ?? false
+            ? 'call-in-group'
+            : 'call-in-room');
+    final room = there?.name;
     notifyUser(room ?? r.name, room == null ? what : '${r.name}: $what',
         () => showCallRing());
     showCallRing();
@@ -876,6 +907,7 @@ class CallModel with WidgetsBindingObserver {
       _endRing();
     }
     _declined.remove(number);
+    if (kind == CallKind.video && !hasCam) kind = CallKind.audio;
     this.sound = SoundChoice.saved();
     deaf = false;
     // Listening and watching work without one.
@@ -1141,12 +1173,15 @@ class CallModel with WidgetsBindingObserver {
       await _holdAndroid();
     } catch (e) {
       debugPrint('camera: $e');
+      final half = camStream;
       camStream = null;
+      if (half != null) await _stopStream(half);
       showToast(translate('no-camera'));
     }
   }
 
   Future<void> toggleCam() async {
+    if (!camOn && !hasCam) return;
     if (camOn) {
       final s = camStream;
       camStream = null;

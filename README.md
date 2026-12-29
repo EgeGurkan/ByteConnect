@@ -160,13 +160,21 @@ Devices that know each other, and members of the same room, can write to each ot
 - **Emoji:** the button beside the text field, in every chat.
 - **Edit and delete:** right-click a message, or hold it on Android. Your own messages change or go on all devices, those of others go from this device only. The bin in the title empties a chat on this device. Versions before 1.7.6 keep the old text.
 
-All of it works in the chat of a room too. There, every member keeps the files and fetches them from whichever member has them, up to 500 MB for each room. An older version sees only the name of a file in a room.
+All chats stand in one list: the *Chats* tab on Windows and the *Chats* page on Android, with a search over names and messages. Whatever was written in last is on top.
+
+- **New chat:** choose one person, or several for a **group chat**. A group can have a name. Up to 50 groups are possible, with up to 100 devices in each.
+- **People:** everybody in a group can add and remove others, rename it and see who is in it. Whoever is added sees only what is written from then on. Whoever is removed keeps the chat to read, and nothing new comes. A device that is off gets the group once it is back, from any member that knows it.
+- **Add somebody to the chat with one device:** that starts a new group. The chat of the two stays as it is.
+- **Delete a chat:** right-click it on Windows, or swipe it to either side or hold it on Android. The messages go from this device only. With a group you leave it too; a LAN room stays, and its chat shows again with the next message.
+- Every device in a group needs version 1.7.9. An older one gets the group after its update.
+
+All of it works in the chat of a group or a room too. There, every member keeps the files and fetches them from whichever member has them, up to 500 MB for each of them. An older version sees only the name of a file in a room.
 
 ## Calls and shared screens
 
-The chat of a device and of a room has buttons for a **voice call**, a **video call** and **sharing a screen**.
+The chat of a device, a group or a room has buttons for a **voice call**, a **video call** and **sharing a screen**.
 
-- **It rings** on the other devices, with *Join* and *Decline*. In a room anybody can come in later, as long as the call goes on.
+- **It rings** on the other devices, with *Join* and *Decline*. In a room or a group anybody can come in later, as long as the call goes on.
 - **It goes on** when you close the chat or use another app. A green bar leads back; only the red button ends it for you.
 - **Share** a whole screen or one window on Windows, and the screen or, on Android 14 and newer, one app on Android. Choose the resolution and up to 240 pictures a second; what your screen does not have cannot be chosen. The sound can go along and be turned off and on meanwhile (Android 10 and newer). The voices of the call are left out of it.
 - **Several people** can share at once. A shared screen stands as a card in the chat, and you see it once you press *Join* on the card, several of them beside each other. That also leads into the call if you are not in it yet. Each picture, also of a camera, can fill the screen or go into a small window that stays on top, and arrows lead from one to the next there. On Android 8 and newer it goes into that window by itself when you leave the app.
@@ -176,7 +184,7 @@ The chat of a device and of a room has buttons for a **voice call**, a **video c
 - **Noise suppression:** off, WebRTC (as before), a noise gate, RNNoise, GTCRN or DeepFilterNet. It works on your device, nothing is sent anywhere for it. A device that is too slow for one of the last two changes to RNNoise by itself.
 - **Pictures and sound:** screens and cameras stand in boxes above the chat, and on a phone in a row that you swipe or move with the arrows. What a device can send is shared out among all who look. Sound always keeps its full quality and goes first.
 - **People:** a tap on a name in the call makes that person louder, quieter or mute, only for you. The headphones button turns off everybody and your microphone.
-- **In the background:** voice and shared screen go on when the phone is locked or another app is open, and when the window on Windows is minimized or in the notification area. The camera pauses until you are back. Android 15 and newer may end a shared screen when the phone locks.
+- **In the background:** voice and shared screen go on when the phone is locked or another app is open, and when the window on Windows is minimized or in the notification area. The camera pauses until you are back. On a device without a camera its buttons cannot be pressed. Android 15 and newer may end a shared screen when the phone locks.
 - **A green dot** marks a room or device with a call. It blinks while you have not taken it.
 - **Private:** voice and picture go over the same connection as everything else, encrypted from device to device and once more by WebRTC. Nobody in between can listen, and no member learns the address of another one from a call.
 

@@ -7,6 +7,9 @@ import 'package:get/get.dart';
 
 import '../common.dart';
 import '../common/widgets/device_messages.dart';
+import '../mobile/pages/home_page.dart';
+import 'call_model.dart';
+import 'link_model.dart';
 import 'message_model.dart';
 import 'peer_tab_model.dart';
 import 'platform_model.dart';
@@ -99,7 +102,23 @@ class LanRoom {
   }
 
   String get rid => _json['rid'] ?? '';
-  String get name => _json['name'] ?? '';
+
+  /// Only a chat of several devices, without a network.
+  bool get isGroup => _json['group'] == true;
+
+  /// A member took this device out. What was written before can still be read.
+  bool get over => _json['over'] == true;
+
+  /// Who brought this device into the group.
+  String get by => _json['by'] ?? '';
+
+  /// What somebody called it. A group may have no name.
+  String get givenName => _json['name'] ?? '';
+  String get name {
+    if (!isGroup || givenName.isNotEmpty) return givenName;
+    final others = members.where((m) => !m.me).map(memberName).join(', ');
+    return others.isEmpty ? translate('group-alone') : others;
+  }
   String get ip => _address(_json['ip']);
 
   /// What the user chose for this room.
@@ -133,6 +152,56 @@ class LanRoom {
 
   bool isOnline(LanMember m) =>
       m.me ? state == 'on' : (state == 'on' ? nodes.containsKey(m.ip) : m.seen);
+}
+
+/// What the user calls this device, or else what the others call it.
+String memberName(LanMember m) {
+  final own = linkModel.status.devices
+          .firstWhereOrNull((d) => d.node == m.node && m.node.isNotEmpty)
+          ?.alias ??
+      '';
+  return own.isNotEmpty && !m.me ? own : (m.name.isEmpty ? m.device : m.name);
+}
+
+/// How bringing people into a group went.
+class Gathered {
+  final String? error, rid;
+
+  /// Who does not have it yet, for the user to read.
+  final String? note;
+  const Gathered({this.error, this.rid, this.note});
+
+  static Gathered from(Map<String, dynamic> reply) {
+    if (reply['ok'] != true) {
+      return Gathered(error: translate(reply['error'] ?? 'Failed'));
+    }
+    final notes = [
+      for (final how in ['away', 'old', 'strangers'])
+        if (reply[how] is List && (reply[how] as List).isNotEmpty)
+          '${(reply[how] as List).join(', ')}: ${translate('group-$how-tip')}'
+    ];
+    return Gathered(
+        rid: reply['rid'], note: notes.isEmpty ? null : notes.join('\n'));
+  }
+}
+
+/// Chats that the user deleted. They show again as soon as something is written there. A group is gone for
+/// good, so it is not here.
+final hiddenChats = <String>{}.obs;
+const _optionHidden = 'chats-hidden';
+
+void _readHidden() {
+  try {
+    hiddenChats.addAll((jsonDecode(bind.mainGetLocalOption(key: _optionHidden))
+            as List)
+        .map((e) => '$e'));
+  } catch (_) {}
+}
+
+void hideEmptyChat(String key) {
+  if (!hiddenChats.add(key)) return;
+  bind.mainSetLocalOption(
+      key: _optionHidden, value: jsonEncode(hiddenChats.toList()));
 }
 
 /// A request that no member has answered yet.
@@ -172,6 +241,13 @@ class LanStatus {
 
   late final List<LanRoom> rooms =
       _maps(json['rooms']).map((r) => LanRoom(r, _network)).toList();
+
+  /// Chats of several devices. They are no part of the LAN bridge.
+  late final List<LanRoom> groups =
+      _maps(json['groups']).map((r) => LanRoom(r, const {})).toList();
+
+  /// Whatever has a chat for more than two.
+  List<LanRoom> get all => [...rooms, ...groups];
   late final List<LanWish> waiting =
       _maps(json['waiting']).map(LanWish.new).toList();
 
@@ -184,7 +260,10 @@ class LanStatus {
       _maps(json['invited']).map(LanInvitation.new).toList();
   String get state => _network['state'] ?? 'off';
 
-  LanRoom? room(String rid) => rooms.firstWhereOrNull((r) => r.rid == rid);
+  /// A room of the LAN bridge or a group.
+  LanRoom? room(String rid) =>
+      rooms.firstWhereOrNull((r) => r.rid == rid) ??
+      groups.firstWhereOrNull((r) => r.rid == rid);
 }
 
 class RoomMessage {
@@ -361,19 +440,25 @@ class LanModel {
   String _lastRaw = '';
 
   bool get _visible =>
-      gFFI.peerTabModel.currentTab == PeerTabIndex.bridge.index;
+      [PeerTabIndex.bridge.index, PeerTabIndex.chat.index]
+          .contains(gFFI.peerTabModel.currentTab) ||
+      (HomePage.homeKey.currentState?.isChatPageCurrentTab ?? false);
 
   /// Somebody waits at the door of a room, invites this device, or wrote something.
   bool get hasNews =>
       status.value.invitations.isNotEmpty ||
       status.value.rooms.any((r) => r.requests.isNotEmpty) ||
-      unread.values.any((n) => n > 0);
+      status.value.rooms.any((r) => (unread[r.rid] ?? 0) > 0);
+
+  /// In all rooms and groups.
+  int get unreadSum => unread.values.fold(0, (a, b) => a + b);
 
   bool isOn(LanRoom r) => on.value && r.on;
 
   void start() {
     if (_started || isWeb || isIOS) return;
     _started = true;
+    _readHidden();
     () async {
       while (true) {
         try {
@@ -417,9 +502,14 @@ class LanModel {
       next = LanStatus(json);
       _lastRaw = combinedRaw;
       status.value = next;
+      _tellGroups(next);
       _tellRequests(next);
       _tellNewMembers(next);
       await _pullChats(next);
+      final call = callModel.active?.place.rid;
+      if (call != null && (next.room(call)?.over ?? false)) {
+        await callModel.leave();
+      }
     }
     if (isAndroid &&
         on.value &&
@@ -715,7 +805,7 @@ class LanModel {
       chats.removeWhere((k, _) => s.room(k) == null);
       unread.removeWhere((k, _) => s.room(k) == null);
     }
-    for (final r in s.rooms) {
+    for (final r in s.all) {
       final was = _chatChanges[r.rid];
       _chatChanges[r.rid] = r.chatChanges;
       if (was != null && was != r.chatChanges) await _chatAgain(r.rid);
@@ -725,7 +815,7 @@ class LanModel {
       _addChat(r, await _ask({'op': 'chat', 'rid': r.rid, 'after': last}),
           tell: had != null);
     }
-    for (final r in s.rooms) {
+    for (final r in s.all) {
       chats.putIfAbsent(r.rid, () => []);
     }
   }
@@ -750,7 +840,8 @@ class LanModel {
   /// Writes an own message anew, or deletes one: an own one for everybody, another one only here.
   /// Returns an error message or null.
   Future<String?> change(String rid, RoomMessage m, String? text) async {
-    final reply = await _ask(text == null && !m.mine
+    final here = !m.mine || (status.value.room(rid)?.over ?? false);
+    final reply = await _ask(text == null && here
         ? {'op': 'hide', 'rid': rid, 'n': m.id}
         : {
             'op': 'change',
@@ -761,6 +852,32 @@ class LanModel {
     if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
     await refresh();
     return null;
+  }
+
+  Future<Gathered> createGroup(List<String> nodes, String name) async =>
+      Gathered.from(await ask('group-create', {'nodes': nodes, 'room': name}));
+
+  Future<Gathered> addToGroup(String rid, List<String> nodes) async =>
+      Gathered.from(await ask('group-add', {'rid': rid, 'nodes': nodes}));
+
+  /// Whoever is in a room or a group with this device may write to it, also without a session before.
+  Future<String?> know(String node) async {
+    for (final r in status.value.all.where((r) => !r.over)) {
+      final m = r.members.firstWhereOrNull((m) => m.node == node);
+      if (m != null) return await call('know', {'rid': r.rid, 'member': m.id});
+    }
+    return translate('chat-not-seen');
+  }
+
+  /// Out of the list. A group is left for that, a room of the LAN bridge stays as it is.
+  Future<String?> deleteChat(LanRoom r) async {
+    if (!r.isGroup) {
+      hideEmptyChat(r.rid);
+      await clearChat(r.rid);
+      return null;
+    }
+    if (callModel.active?.place.rid == r.rid) await callModel.leave();
+    return await call('leave', {'rid': r.rid});
   }
 
   /// Empties the chat of a room on this device.
@@ -850,6 +967,17 @@ class LanModel {
     _inside = {
       for (final r in s.rooms) r.rid: {for (final m in r.members) m.id}
     };
+  }
+
+  /// Says that somebody brought this device into a group.
+  void _tellGroups(LanStatus s) {
+    for (final r in s.groups) {
+      if (_known.add('group ${r.rid}') && !_first && r.by.isNotEmpty) {
+        notifyUser(r.name, '${r.by} ${translate('group-added-you-tip')}',
+            () => showRoomChat(r.rid),
+            event: true);
+      }
+    }
   }
 
   void _tellRequests(LanStatus s) {

@@ -753,6 +753,18 @@ class OverlayKeyState {
   GlobalKey<OverlayState>? get key => _overlayKey;
 }
 
+/// Tells a dialog whether another one lies above it.
+class _DialogPlace extends InheritedWidget {
+  final bool Function() isOnTop;
+  const _DialogPlace({required this.isOnTop, required super.child});
+
+  static bool isTop(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_DialogPlace>()?.isOnTop() ?? true;
+
+  @override
+  bool updateShouldNotify(_DialogPlace old) => false;
+}
+
 class OverlayDialogManager {
   final Map<String, Dialog> _dialogs = {};
   var _overlayKeyState = OverlayKeyState();
@@ -845,7 +857,10 @@ class OverlayDialogManager {
               child: StatefulBuilder(builder: (context, setState) {
                 return Listener(
                   onPointerUp: (_) => innerClicked = true,
-                  child: builder(setState, close, overlayState.context),
+                  child: _DialogPlace(
+                    isOnTop: () => _dialogs.keys.lastOrNull == dialogTag,
+                    child: builder(setState, close, overlayState.context),
+                  ),
                 );
               })));
       // The user can still move the window, make it another size, and close it.
@@ -1075,8 +1090,10 @@ class CustomAlertDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     // request focus
     FocusScopeNode scopeNode = FocusScopeNode();
+    // Not from the one above it: the two would take the keyboard away from each other for ever.
+    final isTop = _DialogPlace.isTop(context);
     Future.delayed(Duration.zero, () {
-      if (!scopeNode.hasFocus) scopeNode.requestFocus();
+      if (isTop && !scopeNode.hasFocus) scopeNode.requestFocus();
     });
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);

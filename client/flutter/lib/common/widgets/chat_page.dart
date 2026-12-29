@@ -8,9 +8,11 @@ import 'package:provider/provider.dart';
 
 import '../../mobile/pages/home_page.dart';
 import '../../models/call_model.dart';
+import '../../models/lan_model.dart';
 import 'call_view.dart';
-import 'device_messages.dart';
+import 'chats.dart';
 import 'emoji_panel.dart';
+import 'glass.dart';
 
 enum ChatPageType {
   mobileMain,
@@ -26,12 +28,14 @@ class ChatPage extends StatelessWidget implements PageShape {
   }
 
   @override
-  final title = translate("Chat");
+  final title = translate('chats-title');
 
   @override
   final icon = Stack(clipBehavior: Clip.none, children: [
     Obx(() => unreadTopRightBuilder(
-        RxInt(gFFI.chatModel.mobileUnreadSum.value + messageModel.unreadSum))),
+        RxInt(gFFI.chatModel.mobileUnreadSum.value +
+            messageModel.unreadSum +
+            lanModel.unreadSum))),
     Positioned(
         left: -14,
         top: 0,
@@ -42,52 +46,7 @@ class ChatPage extends StatelessWidget implements PageShape {
   ]);
 
   @override
-  final appBarActions = [
-    PopupMenuButton<MessageKey>(
-        tooltip: "",
-        icon: unreadTopRightBuilder(gFFI.chatModel.mobileUnreadSum,
-            icon: Icon(Icons.group)),
-        itemBuilder: (context) {
-          // only mobile need [appBarActions], just bind gFFI.chatModel
-          final chatModel = gFFI.chatModel;
-          return chatModel.messages.entries.map((entry) {
-            final key = entry.key;
-            final user = entry.value.chatUser;
-            final client = gFFI.serverModel.clients
-                .firstWhereOrNull((e) => e.id == key.connId);
-            final connected =
-                gFFI.serverModel.clients.any((e) => e.id == key.connId);
-            return PopupMenuItem<MessageKey>(
-              child: Row(
-                children: [
-                  Icon(
-                          key.isOut
-                              ? Icons.call_made_rounded
-                              : Icons.call_received_rounded,
-                          color: MyTheme.accent)
-                      .marginOnly(right: 6),
-                  Text("${user.firstName}   ${user.id}"),
-                  if (connected)
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color.fromARGB(255, 46, 205, 139)),
-                    ).marginSymmetric(horizontal: 2),
-                  if (client != null)
-                    unreadMessageCountBuilder(client.unreadChatMessageCount)
-                        .marginOnly(left: 4)
-                ],
-              ),
-              value: key,
-            );
-          }).toList();
-        },
-        onSelected: (key) {
-          gFFI.chatModel.changeCurrentKey(key);
-        })
-  ];
+  final appBarActions = <Widget>[];
 
   @override
   Widget build(BuildContext context) {
@@ -108,11 +67,10 @@ class ChatPage extends StatelessWidget implements PageShape {
                       true;
           if (type == ChatPageType.mobileMain &&
               readOnly &&
-              (chatModel.messages[chatModel.currentKey]?.chatMessages ?? [])
-                  .isEmpty) {
-            return const DeviceChats();
+              chatModel.page != chatModel.currentKey) {
+            return DeviceChats(sessions: chatModel);
           }
-          return Container(
+          final chat = Container(
               color: Theme.of(context).scaffoldBackgroundColor,
               child: Stack(
                 children: [
@@ -205,6 +163,31 @@ class ChatPage extends StatelessWidget implements PageShape {
                   }),
                 ],
               ).paddingOnly(bottom: 8));
+          if (type != ChatPageType.mobileMain) return chat;
+          final user = chatModel.currentUser;
+          final known = messageModel.nameOf(chatModel.currentKey.peerId);
+          final said = user?.firstName ?? '';
+          return Column(children: [
+            Row(children: [
+              GlassIconButton(
+                  size: 44,
+                  iconSize: 22,
+                  icon: Icons.arrow_back_rounded,
+                  tooltip: translate('Back'),
+                  onPressed: chatModel.leavePage),
+              const SizedBox(width: 4),
+              Expanded(
+                  child: Text(
+                      known != chatModel.currentKey.peerId || said.isEmpty
+                          ? known
+                          : said,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w600))),
+            ]).marginSymmetric(horizontal: 8),
+            Expanded(child: chat),
+          ]);
         },
       ),
     );

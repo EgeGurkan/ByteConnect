@@ -17,6 +17,7 @@ import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
 import '../../models/message_model.dart';
 import 'call_view.dart';
+import 'chats.dart';
 import 'dialog.dart';
 import 'emoji_panel.dart';
 import 'glass.dart';
@@ -56,6 +57,9 @@ class ChatLine {
 
   /// Writes it anew, or deletes it when there is no text. Returns an error message or null.
   final Future<String?> Function(String? text)? change;
+
+  /// The others do not hear of a change any more.
+  final bool onlyHere;
   const ChatLine(this.mine, this.at, this.text,
       {this.name,
       this.state,
@@ -67,7 +71,8 @@ class ChatLine {
       this.save,
       this.came,
       this.edited = false,
-      this.change});
+      this.change,
+      this.onlyHere = false});
 }
 
 void showDeviceMessages(String id) {
@@ -78,7 +83,8 @@ void showDeviceMessages(String id) {
         messageModel.openChat = id;
         messageModel.markRead(id);
       },
-      title: messageModel.nameOf(id),
+      title: () => messageModel.nameOf(id),
+      actions: () => deviceChatActions(id),
       icon: Icons.chat_bubble_outline_rounded,
       empty: 'no-messages-tip',
       lines: () => [
@@ -109,15 +115,19 @@ void showRoomChat(String rid) {
     return n is int ? n : null;
   }
 
+  LanRoom? room() => lanModel.status.value.room(rid);
+  final group = room()?.isGroup ?? false;
   _showChat(
       place: CallPlace.room(rid),
       onOpen: () {
         lanModel.openChat = rid;
         lanModel.markChatRead(rid);
       },
-      title: lanModel.status.value.room(rid)?.name ?? '',
-      icon: Icons.forum_outlined,
-      empty: 'no-room-messages-tip',
+      title: () => room()?.name ?? '',
+      actions: () => room() == null ? const [] : roomChatActions(room()!),
+      closed: () => room()?.over ?? group ? 'group-over' : null,
+      icon: group ? Icons.group_rounded : Icons.forum_outlined,
+      empty: group ? 'no-group-messages-tip' : 'no-room-messages-tip',
       lines: () => [
             for (final m in lanModel.chats[rid] ?? const <RoomMessage>[])
               ChatLine(m.mine, m.at, m.text,
@@ -128,6 +138,7 @@ void showRoomChat(String rid) {
                   save: (dir) => lanModel.saveFile(rid, m.id, dir),
                   edited: m.edited,
                   change: (text) => lanModel.change(rid, m, text),
+                  onlyHere: room()?.over ?? false,
                   onFile: () async {
                     final n = came(m);
                     _tell(n != null
@@ -164,14 +175,14 @@ void _tell(String? text) {
 }
 
 /// How large the chat is, and how far it stays away from the edges. It takes nearly the whole window, with
-/// the same margin at the sides and below. Only on a phone that stands it is as high as it has to be.
+/// the same margin at the sides and below. On a phone that is a narrow one, because every dot counts there.
 ({double width, double height, EdgeInsets margin, bool wide, bool pictures})
     _shape(BuildContext context, CallPlace? place) {
   final media = MediaQuery.of(context), all = media.size;
   final inCall = place != null && callModel.isActive(place);
   final pictures = inCall && callModel.pictures > 0;
   final keyboard = media.viewInsets.bottom;
-  if (all.width < 700 || callPopup) {
+  if (callPopup) {
     final high = all.height - keyboard - (all.height < 600 ? 150 : 200);
     return (
       width: 440,
@@ -184,8 +195,9 @@ void _tell(String? text) {
       pictures: pictures
     );
   }
+  final narrow = all.width < 700;
   // The line for the gestures of a tablet widens all of them, the buttons of an older one only the lower.
-  final edge = max(14.0, min(media.padding.bottom, 32.0));
+  final edge = narrow ? 8.0 : max(14.0, min(media.padding.bottom, 32.0));
   final margin = EdgeInsets.fromLTRB(
       max(edge, media.padding.left),
       isDesktop ? edge : max(edge, media.padding.top + 6),
@@ -206,7 +218,7 @@ void _tell(String? text) {
                 inside.vertical)
             .floorToDouble()),
     margin: margin,
-    wide: pictures,
+    wide: pictures && !narrow,
     pictures: pictures
   );
 }
@@ -216,7 +228,11 @@ const _titleHeight = 34.0;
 void _showChat({
   required CallPlace? place,
   required VoidCallback onOpen,
-  required String title,
+  required String Function() title,
+  required List<ChatAction> Function() actions,
+
+  /// Why nobody can write here any more, or null.
+  String? Function()? closed,
   required IconData icon,
   required String empty,
   required List<ChatLine> Function() lines,
@@ -290,13 +306,31 @@ void _showChat({
     final narrow = MediaQuery.of(context).size.width < 520;
 
     final g = Glass.of(context);
+    // Looks at the rooms also where the answer does not depend on them.
+    String? isClosed() {
+      lanModel.status.value;
+      return closed?.call();
+    }
+
+    /// The bin, where there is something to throw away.
+    List<ChatAction> tidy() => [
+          if (clear != null && lines().isNotEmpty)
+            (
+              Icons.delete_outline_rounded,
+              'Clear chat',
+              () => deleteConfirmDialog(
+                  clear, '${translate('Clear chat')}: ${title()}')
+            )
+        ];
     final talk = Column(children: [
       if (place != null)
-        ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: shape.height * 0.66),
-          child: SingleChildScrollView(
-              child: CallPanel(place, call, flat: shape.width >= 700)),
-        ),
+        Obx(() => isClosed() != null
+            ? const SizedBox.shrink()
+            : ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: shape.height * 0.66),
+                child: SingleChildScrollView(
+                    child: CallPanel(place, call, flat: shape.width >= 700)),
+              )),
       Expanded(
           child: Obx(() => chatLines(context, lines(), empty, (m) {
                 editing.value = m;
@@ -335,7 +369,13 @@ void _showChat({
                       input.clear();
                     }),
               ]))),
-      Obx(() => voice.recording.value
+      Obx(() => isClosed() != null
+          ? Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text(translate(isClosed()!),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, height: 1.4, color: g.textDim)))
+          : voice.recording.value
           ? RecordingRow(voice,
               onCancel: voice.cancel,
               onSend: () => attach((send) => voice.finish(send)))
@@ -401,7 +441,7 @@ void _showChat({
                         onPressed: sending.value ? null : submit),
                 ]);
               })),
-      Obx(() => emoji.value && !voice.recording.value
+      Obx(() => emoji.value && !voice.recording.value && isClosed() == null
           ? EmojiPanel(onPick: (e) => insertText(input, e))
           : const SizedBox.shrink()),
     ]);
@@ -417,18 +457,43 @@ void _showChat({
                 // The window goes along, like with its own bar.
                 onPanStart:
                     isDesktop ? (_) => windowManager.startDragging() : null,
-                child: Text(title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis))),
-        if (place != null) CallButtons(place, call),
-        if (clear != null)
-          Obx(() => lines().isEmpty
-              ? const SizedBox.shrink()
-              : GlassIconButton(
-                  icon: Icons.delete_outline_rounded,
-                  iconSize: 18,
-                  tooltip: translate('Clear chat'),
-                  onPressed: () => deleteConfirmDialog(
-                      clear, '${translate('Clear chat')}: $title'))),
+                child: Obx(() {
+                  lanModel.status.value;
+                  return Text(title(),
+                      maxLines: 1, overflow: TextOverflow.ellipsis);
+                }))),
+        if (place != null)
+          Obx(() => isClosed() == null
+              ? CallButtons(place, call)
+              : const SizedBox.shrink()),
+        // On a phone the name needs the room.
+        if (narrow)
+          Obx(() {
+            lanModel.status.value;
+            final all = [...actions(), ...tidy()];
+            if (all.isEmpty) return const SizedBox.shrink();
+            return Builder(
+                builder: (at) => GlassIconButton(
+                    icon: Icons.more_vert_rounded,
+                    tooltip: translate('More'),
+                    onPressed: () {
+                      final box = at.findRenderObject() as RenderBox;
+                      _menuAbove(context,
+                          box.localToGlobal(box.size.bottomLeft(Offset.zero)), all);
+                    }));
+          })
+        else
+          Obx(() {
+            lanModel.status.value;
+            return Row(mainAxisSize: MainAxisSize.min, children: [
+              for (final (icon, text, act) in [...actions(), ...tidy()])
+                GlassIconButton(
+                    icon: icon,
+                    iconSize: 18,
+                    tooltip: translate(text),
+                    onPressed: act),
+            ]);
+          }),
         GlassIconButton(
             icon: Icons.close_rounded,
             tooltip: translate('Close'),
@@ -483,142 +548,8 @@ Widget _dropZone(
   );
 }
 
-/// The rooms, and the devices with their last message, the newest on top. A tap opens the messages.
-class DeviceChats extends StatelessWidget {
-  const DeviceChats({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final g = Glass.of(context);
-    return Obx(() {
-      final last = {
-        for (final c in messageModel.chats.entries)
-          if (c.value.isNotEmpty) c.key: c.value.last
-      };
-      final ids = {
-        ...last.keys.toList()
-          ..sort((a, b) => last[b]!.at.compareTo(last[a]!.at)),
-        for (final p in gFFI.groupModel.peers) p.id
-      }.toList();
-      // The rows are built later, where nothing sees that they need this.
-      final unread = Map.of(messageModel.unread);
-      final rooms = lanModel.status.value.rooms;
-      final said = Map.of(lanModel.chats), news = Map.of(lanModel.unread);
-      if (ids.isEmpty && rooms.isEmpty) {
-        return Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.chat_outlined, size: 40, color: g.textDim),
-            const SizedBox(height: 14),
-            Text(translate('session-chat-tip'),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: g.textDim, height: 1.5)),
-          ]).marginSymmetric(horizontal: 32),
-        );
-      }
-      return ListView.separated(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        itemCount: rooms.length + ids.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 8),
-        itemBuilder: (context, i) {
-          if (i < rooms.length) {
-            final r = rooms[i], line = said[r.rid]?.lastOrNull;
-            return _row(g,
-                icon: Icons.forum_outlined,
-                title: r.name,
-                text: line == null
-                    ? null
-                    : line.mine
-                        ? line.summary
-                        : '${line.name}: ${line.summary}',
-                at: line?.at,
-                count: news[r.rid] ?? 0,
-                place: CallPlace.room(r.rid),
-                onTap: () => showRoomChat(r.rid));
-          }
-          final id = ids[i - rooms.length];
-          final node = linkModel.status.device(id)?.node ?? '';
-          return _row(g,
-              icon: Icons.chat_bubble_outline_rounded,
-              title: messageModel.nameOf(id),
-              text: last[id]?.summary,
-              at: last[id]?.at,
-              count: unread[id] ?? 0,
-              place: node.isEmpty ? null : CallPlace.device(node),
-              onTap: () => showDeviceMessages(id));
-        },
-      );
-    });
-  }
-
-  Widget _row(Glass g,
-      {required IconData icon,
-      required String title,
-      required String? text,
-      required DateTime? at,
-      required int count,
-      required CallPlace? place,
-      required VoidCallback onTap}) {
-    return GlassPanel(
-      padding: EdgeInsets.zero,
-      child: Material(
-        color: Colors.transparent,
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(concentricRadius(
-            outerRadius: kGlassRadius,
-            padding: 0,
-            outerBorder: 1,
-            ownRadius: kGlassRadius,
-          ))),
-          onTap: onTap,
-          leading: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (place != null) CallDot(() => [place], size: 10),
-            Icon(icon, color: g.accent),
-          ]),
-          title: Text(title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontWeight: FontWeight.w600, color: g.text)),
-          subtitle: Text.rich(
-              withEmoji(text ?? translate('no-messages-tip').split('\n').first,
-                  TextStyle(
-                      color: count > 0 ? g.text : g.textDim,
-                      fontWeight: count > 0 ? FontWeight.w600 : null)),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis),
-          trailing: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (at != null)
-                  Text(_timeOf(at),
-                      style: TextStyle(fontSize: 12, color: g.textDim)),
-                if (count > 0)
-                  Container(
-                    margin: const EdgeInsets.only(top: 4),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(
-                        color: Glass.error,
-                        borderRadius: BorderRadius.circular(9)),
-                    child: Text(count > 99 ? '99+' : '$count',
-                        style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white)),
-                  ),
-              ]),
-          ),
-          if (place != null) CallStrip(place),
-        ]),
-      ),
-    );
-  }
-}
-
 /// The time, with the date in front when it was not today.
-String _timeOf(DateTime at) {
+String chatTime(DateTime at) {
   two(int n) => n.toString().padLeft(2, '0');
   final now = DateTime.now();
   final time = '${two(at.hour)}:${two(at.minute)}';
@@ -626,9 +557,28 @@ String _timeOf(DateTime at) {
   return today ? time : '${two(at.day)}.${two(at.month)} $time';
 }
 
-/// What can be done with a message. A menu of the app itself would be behind the chat.
-void _lineMenu(
-    BuildContext context, Offset at, ChatLine m, void Function(ChatLine) edit) {
+/// What can be done with a message.
+void _lineMenu(BuildContext context, Offset at, ChatLine m,
+        void Function(ChatLine) edit) =>
+    _menuAbove(context, at, [
+      if (m.file == null)
+        (
+          Icons.copy_rounded,
+          'message-copy',
+          () => Clipboard.setData(ClipboardData(text: m.text))
+        ),
+      if (m.mine && m.file == null && m.change != null && !m.onlyHere)
+        (Icons.edit_rounded, 'Edit', () => edit(m)),
+      if (m.change != null)
+        (
+          Icons.delete_outline_rounded,
+          m.mine && !m.onlyHere ? 'message-delete-all' : 'message-delete-here',
+          () async => _tell(await m.change!(null))
+        ),
+    ]);
+
+/// A menu above the chat. One of the app itself would be behind it.
+void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
   final overlay = globalKey.currentState?.overlay;
   if (overlay == null) return;
   final g = Glass.of(context), size = MediaQuery.of(context).size;
@@ -641,22 +591,6 @@ void _lineMenu(
     menu.remove();
   }
 
-  final all = <(IconData, String, VoidCallback)>[
-    if (m.file == null)
-      (
-        Icons.copy_rounded,
-        'message-copy',
-        () => Clipboard.setData(ClipboardData(text: m.text))
-      ),
-    if (m.mine && m.file == null && m.change != null)
-      (Icons.edit_rounded, 'Edit', () => edit(m)),
-    if (m.change != null)
-      (
-        Icons.delete_outline_rounded,
-        m.mine ? 'message-delete-all' : 'message-delete-here',
-        () async => _tell(await m.change!(null))
-      ),
-  ];
   if (all.isEmpty) return;
   const width = 230.0;
   final height = all.length * 46.0 + 12;
@@ -792,7 +726,7 @@ Widget chatLines(BuildContext context, List<ChatLine> all, String empty,
                   TextSpan(children: [
                     TextSpan(
                         text: [
-                      _timeOf(m.at),
+                      chatTime(m.at),
                       if (m.edited) translate('message-edited'),
                       if (m.sent != null)
                         '%${m.sent}'

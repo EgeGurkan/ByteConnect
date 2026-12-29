@@ -75,13 +75,15 @@ void main() {
       PeerTabIndex.lan,
       PeerTabIndex.group,
       PeerTabIndex.rdp,
+      PeerTabIndex.chat,
       PeerTabIndex.bridge,
       PeerTabIndex.ab
     ]);
     for (final old in [
       [0, 1, 2, 3, 4, 5],
       [0, 1, 2, 4, 3, 5],
-      [0, 1, 4, 2, 3, 5, 6]
+      [0, 1, 4, 2, 3, 5, 6],
+      [0, 1, 2, 4, 6, 5, 3]
     ]) {
       expect(PeerTabModel.isFormerDefault(old), true);
     }

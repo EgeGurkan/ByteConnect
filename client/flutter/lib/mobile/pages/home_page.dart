@@ -4,13 +4,11 @@ import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
 import '../../common.dart';
-import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/chat_page.dart';
 import '../../common/widgets/device_name.dart';
 import '../../common/widgets/floating_notice.dart';
 import '../../common/widgets/glass.dart';
 import '../../common/widgets/look_switches.dart';
-import '../../models/message_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import 'connection_page.dart';
@@ -85,7 +83,7 @@ class HomePageState extends State<HomePage> {
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             centerTitle: false,
-            title: appTitle(),
+            title: const Text('Byte Connect'),
             actions: [
               ..._pages.elementAt(_selectedIndex).appBarActions,
               const LanguageButton(),
@@ -133,58 +131,6 @@ class HomePageState extends State<HomePage> {
             ],
           ),
         )));
-  }
-
-  Widget appTitle() {
-    final currentUser = gFFI.chatModel.currentUser;
-    final currentKey = gFFI.chatModel.currentKey;
-    if (isChatPageCurrentTab &&
-        currentUser != null &&
-        currentKey.peerId.isNotEmpty) {
-      final connected =
-          gFFI.serverModel.clients.any((e) => e.id == currentKey.connId);
-      final own = messageModel.nameOf(currentUser.id);
-      final said = currentUser.firstName ?? '';
-      final name = own != currentUser.id
-          ? own
-          : (said.isEmpty ? formatID(currentUser.id) : said);
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Tooltip(
-            message: currentKey.isOut
-                ? translate('Outgoing connection')
-                : translate('Incoming connection'),
-            child: Icon(
-              currentKey.isOut
-                  ? Icons.call_made_rounded
-                  : Icons.call_received_rounded,
-            ),
-          ),
-          Expanded(
-            child: Center(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Flexible(
-                      child: Text(name,
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  if (connected)
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color.fromARGB(255, 133, 246, 199)),
-                    ).marginSymmetric(horizontal: 2),
-                ],
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-    return const Text('Byte Connect');
   }
 }
 

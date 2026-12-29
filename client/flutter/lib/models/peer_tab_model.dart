@@ -18,13 +18,14 @@ enum PeerTabIndex {
   group,
   bridge,
   rdp,
+  chat,
 }
 
 class PeerTabModel with ChangeNotifier {
   WeakReference<FFI> parent;
   int get currentTab => _currentTab;
   int _currentTab = 0; // index in tabNames
-  static const int maxTabCount = 7;
+  static const int maxTabCount = 8;
   static const List<String> tabNames = [
     'Recent sessions',
     'Favorites',
@@ -33,6 +34,7 @@ class PeerTabModel with ChangeNotifier {
     'Accessible devices',
     'LAN Bridge',
     'rdp-title',
+    'chats-title',
   ];
   static const List<IconData> icons = [
     Icons.history_rounded,
@@ -42,6 +44,7 @@ class PeerTabModel with ChangeNotifier {
     Icons.devices_rounded,
     Icons.hub_rounded,
     Icons.desktop_windows_rounded,
+    Icons.chat_rounded,
   ];
   List<bool> isEnabled = List.from([
     true,
@@ -51,6 +54,8 @@ class PeerTabModel with ChangeNotifier {
     !bind.isDisableGroupPanel(),
     !isWeb && !isIOS,
     isWindows || isAndroid,
+    // Android has a page of its own for them.
+    isDesktop,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
   List<bool> get isVisibleEnabled => () {
@@ -61,8 +66,8 @@ class PeerTabModel with ChangeNotifier {
         return list;
       }();
 
-  /// Recent, favorites, nearby, my devices, RDP, LAN bridge. The address book does not show.
-  static const defaultOrder = [0, 1, 2, 4, 6, 5, 3];
+  /// Recent, favorites, nearby, my devices, RDP, chats, LAN bridge. The address book does not show.
+  static const defaultOrder = [0, 1, 2, 4, 6, 7, 5, 3];
   final List<int> orders = defaultOrder.toList(growable: false);
   List<int> get visibleEnabledOrderedIndexs =>
       orders.where((e) => isVisibleEnabled[e]).toList();
@@ -84,7 +89,8 @@ class PeerTabModel with ChangeNotifier {
   static bool isFormerDefault(List<dynamic> order) => const {
         '01245',
         '01425',
-        '014256'
+        '014256',
+        '012465'
       }.contains(order.where((i) => i != PeerTabIndex.ab.index).join());
 
   PeerTabModel(this.parent) {
@@ -117,7 +123,12 @@ class PeerTabModel with ChangeNotifier {
         List<dynamic> decodeList = jsonDecode(option);
         final former = isFormerDefault(decodeList);
         while (decodeList.length >= 5 && decodeList.length < maxTabCount) {
-          decodeList.add(decodeList.length);
+          // The chats go beside RDP, wherever the user has put that.
+          final next = decodeList.length;
+          final rdp = decodeList.indexOf(PeerTabIndex.rdp.index);
+          next == PeerTabIndex.chat.index && rdp >= 0
+              ? decodeList.insert(rdp + 1, next)
+              : decodeList.add(next);
         }
         if (decodeList.length == maxTabCount && !former) {
           var sortedList = decodeList.toList();
