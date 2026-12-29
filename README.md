@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/icon.png" alt="Byte Connect icon" width="112" height="112"><br>
   <strong>Byte Connect</strong><br>
-  Remote control, Remote Desktop (RDP), file transfer, messages and virtual LAN rooms for <b>Windows</b> and <b>Android</b>. No account, no server of your own.
+  Remote control, Remote Desktop (RDP), file transfer, messages and virtual LAN rooms. No account, no server of your own.
 </p>
 
 <p align="center">
