@@ -11,7 +11,7 @@
   <a href="#license"><b>License</b></a>
 </p>
 
-<img width="1237" height="797" alt="GUI" src="https://github.com/user-attachments/assets/82a93e53-003a-402a-af3d-7c9d183d8f39" />
+<img width="1237" height="797" alt="GUI" src="https://github.com/user-attachments/assets/465f6b66-0721-4979-b2e4-05080027e7ee" />
 
 ---
 
