@@ -1233,7 +1233,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("person-tip", "Farkı yalnız siz duyarsınız. Sonraki aramalarda da geçerlidir."),
         ("person-unmute", "Susturmayı kaldır"),
         ("person-volume", "Bu kişinin ses gücü"),
-        ("sound-and-picture", "Ses ve görüntü"),
+        ("sound-and-picture", "Ses ve Görüntü"),
         ("sound-call-tip", "Yalnız bu arama için. Her aramanın nasıl başlayacağı ayarlardadır."),
         ("sound-calls", "Aramalar"),
         ("sound-camera", "Kamera"),

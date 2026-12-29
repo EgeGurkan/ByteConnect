@@ -889,7 +889,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("person-tip", "Only you hear the difference. It is kept for the next calls."),
         ("person-unmute", "Unmute"),
         ("person-volume", "Volume of this person"),
-        ("sound-and-picture", "Sound and picture"),
+        ("sound-and-picture", "Sound and Picture"),
         ("sound-call-tip", "For this call only. The settings say how every call begins."),
         ("sound-calls", "Calls"),
         ("sound-camera", "Camera"),

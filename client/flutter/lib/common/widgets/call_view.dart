@@ -537,6 +537,23 @@ double _ratioOf(RTCVideoRenderer? r) =>
         ? 16 / 9
         : r.value.aspectRatio;
 
+/// A screen or a camera of somebody else that is on this device now.
+class CallSource {
+  /// Says which one it is as long as the call goes on.
+  final String id;
+  final String name;
+  final RTCVideoRenderer picture;
+  const CallSource(this.id, this.name, this.picture);
+}
+
+/// Everything that the big picture and the small window can show, in the order of the boxes.
+List<CallSource> callSources() => [
+      for (final p in callModel.screens)
+        CallSource('screen:${p.node}', p.name, callModel.screenOf(p.node)!),
+      for (final p in callModel.cams)
+        CallSource('cam:${p.node}', p.name, callModel.camOf(p.node)!),
+    ];
+
 /// All screens and cameras of the call. They share the place in boxes. On a phone they keep their size
 /// and stand in a row that scrolls.
 class CallPictures extends StatelessWidget {
@@ -555,12 +572,12 @@ class CallPictures extends StatelessWidget {
           for (final p in m.cams)
             (
               _ratioOf(m.camOf(p.node)),
-              _cam(m.camOf(p.node)!, p.name, () => _showStage(cam: p.node))
+              _cam(m.camOf(p.node)!, p.name, id: 'cam:${p.node}')
             ),
           if (m.camOn)
             (
               _ratioOf(m.myCam),
-              _cam(m.myCam, translate('call-me'), null, mirror: true)
+              _cam(m.myCam, translate('call-me'), mirror: true)
             ),
         ];
         if (all.isEmpty) return const SizedBox.shrink();
@@ -605,23 +622,39 @@ class CallPictures extends StatelessWidget {
         ),
       ]);
 
-  Widget _cam(RTCVideoRenderer r, String name, VoidCallback? onTap,
-          {bool mirror = false}) =>
+  /// The small window and the whole screen.
+  Widget _larger(String id) => Positioned(
+        right: 8,
+        bottom: 8,
+        child: Row(children: [
+          _round(Icons.picture_in_picture_alt_rounded, 'screen-popup',
+              () => _showStage(id, popup: true),
+              size: 36, color: Colors.black54),
+          const SizedBox(width: 8),
+          _round(Icons.fullscreen_rounded, 'screen-full', () => _showStage(id),
+              size: 36, color: Colors.black54),
+        ]),
+      );
+
+  /// Without an [id] it is the own one, which nobody needs any larger.
+  Widget _cam(RTCVideoRenderer r, String name,
+          {String? id, bool mirror = false}) =>
       _box([
         GestureDetector(
-            onTap: onTap,
+            onTap: id == null ? null : () => _showStage(id),
             child: RTCVideoView(r,
                 mirror: mirror,
                 objectFit: row
                     ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
                     : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)),
         _name(name),
+        if (id != null) _larger(id),
       ]);
 
   Widget _screen(CallPeer p) => _box([
         GestureDetector(
-            onTap: row ? () => _showStage(node: p.node) : null,
-            onDoubleTap: row ? null : () => _showStage(node: p.node),
+            onTap: row ? () => _showStage('screen:${p.node}') : null,
+            onDoubleTap: row ? null : () => _showStage('screen:${p.node}'),
             child: RTCVideoView(callModel.screenOf(p.node)!)),
         _name(p.name),
         Positioned(
@@ -631,19 +664,7 @@ class CallPictures extends StatelessWidget {
               () => callModel.watch(p.node, false),
               size: 32, color: Colors.black54),
         ),
-        Positioned(
-          right: 8,
-          bottom: 8,
-          child: Row(children: [
-            _round(Icons.picture_in_picture_alt_rounded, 'screen-popup',
-                () => _showStage(popup: true, node: p.node),
-                size: 36, color: Colors.black54),
-            const SizedBox(width: 8),
-            _round(Icons.fullscreen_rounded, 'screen-full',
-                () => _showStage(node: p.node),
-                size: 36, color: Colors.black54),
-          ]),
-        ),
+        _larger('screen:${p.node}'),
       ]);
 }
 
@@ -651,7 +672,10 @@ class CallPictures extends StatelessWidget {
 /// back, so that the user sees that there is more.
 class PictureRow extends StatefulWidget {
   final List<Widget> all;
-  const PictureRow(this.all, {super.key});
+
+  /// How much of the width one of them has.
+  final double part;
+  const PictureRow(this.all, {super.key, this.part = 0.86});
 
   @override
   State<PictureRow> createState() => _PictureRowState();
@@ -698,7 +722,7 @@ class _PictureRowState extends State<PictureRow> {
         final all = widget.all;
         if (all.length == 1) return all.first;
         // A piece of the next one is always there.
-        final width = box.maxWidth * 0.86;
+        final width = box.maxWidth * widget.part;
         return Stack(fit: StackFit.expand, children: [
           ListView.separated(
             controller: _scroll,
@@ -750,11 +774,14 @@ class _PictureRowState extends State<PictureRow> {
 }
 
 /// How many pictures beside each other show the smallest of them as large as possible. A phone that stands
-/// needs another place than a wide screen. [ratios]: width by height of each.
-int columnsFor(List<double> ratios, double width, double height) {
-  var best = 1, most = -1.0;
-  for (var n = 1; n <= ratios.length; n++) {
+/// needs another place than a wide screen. [ratios]: width by height of each. No more than [most] stand
+/// beside each other and [mostRows] below each other.
+int columnsFor(List<double> ratios, double width, double height,
+    {int? most, int? mostRows}) {
+  var best = 1, largest = -1.0;
+  for (var n = 1; n <= min(ratios.length, most ?? ratios.length); n++) {
     final rows = (ratios.length / n).ceil();
+    if (mostRows != null && rows > mostRows) continue;
     var least = double.infinity;
     for (final (i, r) in ratios.indexed) {
       // The last row has more room when it is not full.
@@ -762,14 +789,35 @@ int columnsFor(List<double> ratios, double width, double height) {
       final h = min(height / rows, width / beside / r);
       least = min(least, h * h * r);
     }
-    if (least > most * 1.001) (best, most) = (n, least);
+    if (least > largest * 1.001) (best, largest) = (n, least);
   }
   return best;
 }
 
+/// How many boxes have room beside and below each other before they get too small to see something.
+({int columns, int rows}) roomFor(double width, double height) {
+  final rows = max(1, height ~/ 160);
+  // They are only narrow where there is no second line for them.
+  return (columns: max(1, width ~/ (rows > 1 ? 340 : 270)), rows: rows);
+}
+
 Widget _grid(List<(double, Widget)> all) => LayoutBuilder(builder: (context, box) {
+      final room = roomFor(box.maxWidth, box.maxHeight);
+      if (all.length > room.columns * room.rows) {
+        // Too many for one look: they keep their size and the arrows lead to the others.
+        return PictureRow([
+          for (var from = 0; from < all.length; from += room.rows)
+            Column(children: [
+              for (var i = from; i < from + room.rows; i++) ...[
+                if (i > from) const SizedBox(height: 6),
+                Expanded(child: i < all.length ? all[i].$2 : const SizedBox()),
+              ]
+            ]),
+        ], part: 1 / (room.columns + 0.12));
+      }
       final columns = columnsFor(
-          [for (final (ratio, _) in all) ratio], box.maxWidth, box.maxHeight);
+          [for (final (ratio, _) in all) ratio], box.maxWidth, box.maxHeight,
+          most: room.columns, mostRows: room.rows);
       final rows = (all.length / columns).ceil();
       return Column(children: [
         for (var r = 0; r < rows; r++)
@@ -796,23 +844,93 @@ Rect? _before;
 bool _wasMaximized = false;
 final _pinned = true.obs;
 
-/// Shows one screen or one camera over everything.
-Future<void> _showStage({bool popup = false, String? cam, String? node}) async {
+/// Which of the [callSources] the big picture or the small window shows.
+final _shown = ''.obs;
+
+/// It came with the small window of Android and goes with it.
+bool _forPip = false;
+
+/// Android has made the app a small window.
+final _inPip = false.obs;
+
+CallSource? _shownSource() {
+  final all = callSources();
+  return all.firstWhereOrNull((s) => s.id == _shown.value) ?? all.firstOrNull;
+}
+
+/// To the next picture of the call, or with -1 to the one before.
+void stepCallStage(int by) {
+  final all = callSources();
+  if (all.length < 2) return;
+  final at = all.indexWhere((s) => s.id == _shownSource()?.id);
+  _shown.value = all[(at + by) % all.length].id;
+  if (_small && isDesktop) _fitWindow();
+  callModel.changed();
+}
+
+double _stageRatio() =>
+    _ratioOf(_shownSource()?.picture).clamp(0.42, 2.39).toDouble();
+
+/// The small window of a computer takes the shape of the next picture and stays as large as it is.
+Future<void> _fitWindow() async {
+  final ratio = _stageRatio();
+  final now = await windowManager.getBounds();
+  if (!_small) return;
+  final w = sqrt(now.width * now.height * ratio);
+  await windowManager.setBounds(
+      Rect.fromLTWH(now.right - w, now.top, w, w / ratio));
+}
+
+/// Tells Android during a call whether there is something to see. Then the app becomes a small window
+/// when the user goes to another one.
+void watchPip() {
+  if (!isAndroid) return;
+  Object? told;
+  tell() {
+    final all = callSources();
+    final now = [
+      all.isNotEmpty,
+      callModel.active != null,
+      all.length > 1,
+      (_stageRatio() * 1000).round(),
+    ];
+    if ('$now' == told) return;
+    told = '$now';
+    gFFI.invokeMethod('pip_state', now);
+  }
+
+  ever(callModel.changes, (_) => tell());
+}
+
+/// The app became a small window, or is a large one again.
+void pipMode(bool on) {
+  _inPip.value = on;
+  if (on) {
+    if (_stage != null || callModel.active == null) return;
+    _forPip = true;
+    _overlay?.insert(
+        _stage = OverlayEntry(builder: (context) => const _Stage(popup: true)));
+  } else if (_forPip) {
+    _closeStage();
+  }
+}
+
+/// Shows one of the [callSources] over everything.
+Future<void> _showStage(String id, {bool popup = false}) async {
   await _closeStage();
   // The keyboard of a phone would cover half of it.
   FocusManager.instance.primaryFocus?.unfocus();
-  _overlay?.insert(_stage = OverlayEntry(
-      builder: (context) => _Stage(popup: popup, cam: cam, node: node)));
-  final r = cam != null
-      ? callModel.camOf(cam)
-      : callModel.screenOf(node ?? '');
-  final ratio = _ratioOf(r).clamp(0.42, 2.39).toDouble();
+  _shown.value = id;
+  final ratio = _stageRatio();
+  if (isAndroid && popup) {
+    // Android tells when it is small, and [pipMode] shows the picture then.
+    callModel.changed();
+    if (await gFFI.invokeMethodWithResult<bool>('pip') ?? false) return;
+  }
+  _overlay?.insert(
+      _stage = OverlayEntry(builder: (context) => _Stage(popup: popup)));
   if (isAndroid) {
-    if (popup) {
-      await gFFI.invokeMethod('pip', [(ratio * 1000).round(), 1000]);
-    } else {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    }
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   } else if (popup) {
     callPopup = _small = true;
     _wasMaximized = await windowManager.isMaximized();
@@ -834,6 +952,7 @@ Future<void> _closeStage() async {
   final was = _stage;
   if (was == null) return;
   _stage = null;
+  _forPip = false;
   was.remove();
   if (isAndroid) {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -858,8 +977,7 @@ void leaveCallStage() {
 
 class _Stage extends StatefulWidget {
   final bool popup;
-  final String? cam, node;
-  const _Stage({required this.popup, this.cam, this.node});
+  const _Stage({required this.popup});
 
   @override
   State<_Stage> createState() => _StageState();
@@ -892,6 +1010,25 @@ class _StageState extends State<_Stage> {
     return true;
   }
 
+  /// The call goes on, but there is nothing to see at the moment.
+  Widget _onlyVoices() => Material(
+        color: Colors.black,
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.graphic_eq_rounded, size: 34, color: _green),
+                const SizedBox(height: 8),
+                Text(callPlaceName(callModel.active!.place),
+                    style: const TextStyle(fontSize: 15, color: Colors.white)),
+              ]),
+            ),
+          ),
+        ),
+      );
+
   void _wake() {
     _hide?.cancel();
     _hide = Timer(const Duration(seconds: 3), () {
@@ -903,15 +1040,14 @@ class _StageState extends State<_Stage> {
   @override
   Widget build(BuildContext context) => Obx(() {
         callModel.changes.value;
-        final p = callModel.screens.firstWhereOrNull((p) => p.node == widget.node);
-        final r = widget.cam != null
-            ? callModel.camOf(widget.cam!)
-            : callModel.screenOf(p?.node ?? '');
+        final s = _shownSource(), r = s?.picture;
         if (r == null) {
-          // Nobody shares any more.
+          if (_inPip.value && callModel.active != null) return _onlyVoices();
+          // Nobody shows anything any more.
           WidgetsBinding.instance.addPostFrameCallback((_) => _closeStage());
           return const SizedBox.shrink();
         }
+        final many = callSources().length > 1;
         return LayoutBuilder(builder: (context, box) {
           final small = box.maxWidth < 360 || box.maxHeight < 240;
           return Focus(
@@ -927,6 +1063,17 @@ class _StageState extends State<_Stage> {
               if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {
                 _closeStage();
                 return KeyEventResult.handled;
+              }
+              if (isDesktop && many && e is KeyDownEvent) {
+                final way = switch (e.logicalKey) {
+                  LogicalKeyboardKey.arrowRight => 1,
+                  LogicalKeyboardKey.arrowLeft => -1,
+                  _ => 0
+                };
+                if (way != 0) {
+                  stepCallStage(way);
+                  return KeyEventResult.handled;
+                }
               }
               return KeyEventResult.ignored;
             },
@@ -980,14 +1127,30 @@ class _StageState extends State<_Stage> {
                                     child: CallControls((e) {
                                       if (e != null) showToast(e);
                                     }, size: widget.popup ? 34 : 44)))),
-                      if (!small && p != null)
+                      if (many)
+                        for (final (way, icon, tip) in [
+                          (-1, Icons.chevron_left_rounded, 'picture-before'),
+                          (1, Icons.chevron_right_rounded, 'picture-next'),
+                        ])
+                          Align(
+                            alignment: Alignment(way.toDouble(), 0),
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              child: _round(icon, tip, () {
+                                _wake();
+                                stepCallStage(way);
+                              }, size: small ? 34 : 46, color: Colors.black54),
+                            ),
+                          ),
+                      if (!small || many)
                         Positioned(
                             left: 12,
                             top: 12,
                             right: 110,
                             child: Align(
                                 alignment: Alignment.topLeft,
-                                child: _label(p.name))),
+                                child: _label(s!.name))),
                     ],
                   ]),
                 ),

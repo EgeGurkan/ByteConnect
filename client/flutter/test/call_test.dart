@@ -77,12 +77,14 @@ void main() {
           for (final q in ScreenQuality.sizesFor(s)) '${q.name}${q.may ? '' : ' no'}'
         ];
     expect(names(const Size(1920, 1080)),
-        ['854×480', '1280×720', '1920×1080', '2560×1440 no', '3840×2160 no']);
+        ['1280×720', '1920×1080', '2560×1440 no', '3840×2160 no']);
     expect(names(const Size(2800, 1752)), [
-      '768×480', '1150×720', '1726×1080', '2302×1440', '2800×1752', '3840×2160 no'
+      '1150×720', '1726×1080', '2302×1440', '2800×1752', '3840×2160 no'
     ]);
     // A phone that stands.
-    expect(names(const Size(1080, 2400)).take(3), ['480×1066', '720×1600', '1080×2400']);
+    expect(names(const Size(1080, 2400)).take(2), ['720×1600', '1080×2400']);
+    // What an older version kept.
+    expect(ScreenQuality.from('480x60').toString(), '720x60');
     expect(names(const Size(5120, 2880)).last, '5120×2880');
     expect(ScreenQuality.sizesFor(null).every((q) => q.may), isTrue);
     expect('${const ScreenQuality(2160, 240).fitting(const Size(1920, 1080), 60)}', '0x60');
@@ -143,6 +145,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(left(), start);
   });
+  test('boxes go to the next line before they get narrow', () {
+    // The window of a computer, a tablet that lies, and a TV.
+    expect(roomFor(1130, 400), (columns: 3, rows: 2));
+    expect(roomFor(1230, 380), (columns: 3, rows: 2));
+    expect(roomFor(880, 210), (columns: 3, rows: 1));
+    const phone = 0.75, wide = 16 / 9;
+    int beside(List<double> all) =>
+        columnsFor(all, 1130, 400, most: 3, mostRows: 2);
+    expect(beside([wide]), 1);
+    expect(beside([phone, phone, phone]), 3);
+    expect(beside([phone, phone, phone, phone]), 2);
+    expect(beside([wide, wide, wide, wide, wide, phone]), 3);
+  });
+
   test('an emoji goes where the cursor is', () {
     final c = TextEditingController(text: 'ab');
     insertText(c, '😀');

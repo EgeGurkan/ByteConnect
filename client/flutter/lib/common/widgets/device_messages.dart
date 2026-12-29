@@ -11,6 +11,7 @@ import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
+import '../../consts.dart';
 import '../../models/call_model.dart';
 import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
@@ -159,26 +160,55 @@ void _tell(String? text) {
   _noteEnd = Timer(const Duration(seconds: 4), () => _note.value = '');
 }
 
-/// How large the chat is. On a computer it takes nearly the whole window, and so it does everywhere when
-/// there are pictures to show above it.
-({double width, double height, bool wide, bool pictures}) _shape(
-    BuildContext context, CallPlace? place) {
-  final all = MediaQuery.of(context).size;
+/// How large the chat is, and how far it stays away from the edges. It takes nearly the whole window, with
+/// the same margin at the sides and below. Only on a phone that stands it is as high as it has to be.
+({double width, double height, EdgeInsets margin, bool wide, bool pictures})
+    _shape(BuildContext context, CallPlace? place) {
+  final media = MediaQuery.of(context), all = media.size;
   final inCall = place != null && callModel.isActive(place);
   final pictures = inCall && callModel.pictures > 0;
-  final wide = pictures && all.width >= 900;
-  final large = wide || isDesktop && !callPopup;
-  final high = all.height -
-      MediaQuery.of(context).viewInsets.bottom -
-      (isDesktop ? 170 : all.height < 600 ? 150 : 200);
+  final keyboard = media.viewInsets.bottom;
+  if (all.width < 700 || callPopup) {
+    final high = all.height - keyboard - (all.height < 600 ? 150 : 200);
+    return (
+      width: 440,
+      height:
+          max(120, pictures ? high : min(high, inCall ? 560.0 : 400.0)),
+      margin: all.width < 520
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 16)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+      wide: false,
+      pictures: pictures
+    );
+  }
+  // The line for the gestures of a tablet widens all of them, the buttons of an older one only the lower.
+  final edge = max(14.0, min(media.padding.bottom, 32.0));
+  final margin = EdgeInsets.fromLTRB(
+      max(edge, media.padding.left),
+      isDesktop ? edge : max(edge, media.padding.top + 6),
+      max(edge, media.padding.right),
+      max(edge, media.padding.bottom));
+  final title = MyTheme.dialogTitlePadding(),
+      inside = MyTheme.dialogContentPadding(actions: false);
   return (
-    width: large ? max(300, all.width - (isDesktop ? 110 : 130)) : 440,
+    width: (all.width - margin.horizontal - inside.horizontal).floorToDouble(),
     height: max(
-        120, large || pictures ? high : min(high, inCall ? 560.0 : 400.0)),
-    wide: wide,
+        120,
+        (all.height -
+                (isDesktop ? kMainBarHeight : 0) -
+                keyboard -
+                margin.vertical -
+                title.vertical -
+                _titleHeight -
+                inside.vertical)
+            .floorToDouble()),
+    margin: margin,
+    wide: pictures,
     pictures: pictures
   );
 }
+
+const _titleHeight = 34.0;
 
 void _showChat({
   required CallPlace? place,
@@ -373,7 +403,9 @@ void _showChat({
           : const SizedBox.shrink()),
     ]);
     return CustomAlertDialog(
-      title: Row(children: [
+      title: SizedBox(
+          height: _titleHeight,
+          child: Row(children: [
         Icon(icon, size: 20, color: g.accent),
         const SizedBox(width: 10),
         Expanded(
@@ -398,13 +430,9 @@ void _showChat({
             icon: Icons.close_rounded,
             tooltip: translate('Close'),
             onPressed: close),
-      ]),
+      ])),
       contentBoxConstraints: BoxConstraints(maxWidth: shape.width),
-      insetPadding: narrow
-          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 16)
-          : isDesktop
-              ? const EdgeInsets.symmetric(horizontal: 16, vertical: 12)
-              : null,
+      insetPadding: shape.margin,
       content: _dropZone(
         width: shape.width,
         height: shape.height,

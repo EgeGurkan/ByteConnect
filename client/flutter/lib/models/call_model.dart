@@ -91,11 +91,13 @@ class ScreenQuality {
   final int fps;
   const ScreenQuality(this.height, this.fps);
 
-  static const heights = [480, 720, 1080, 1440, 2160, 0];
+  static const heights = [720, 1080, 1440, 2160, 0];
   static const rates = [15, 30, 60, 120, 240];
 
   static ScreenQuality from(String text) {
     final p = text.split('x').map(int.tryParse).toList();
+    // An older version had one that is smaller than the smallest of today.
+    if (p.first == 480) p.first = heights.first;
     return p.length == 2 && heights.contains(p[0]) && rates.contains(p[1])
         ? ScreenQuality(p[0]!, p[1]!)
         : const ScreenQuality(1080, 30);
@@ -146,15 +148,13 @@ class ScreenQuality {
     final h = height == 0 || short > 0 && short < height ? short : height;
     final base = h == 0
         ? 8000
-        : h <= 480
-            ? 1300
-            : h <= 720
-                ? 2500
-                : h <= 1080
-                    ? 5000
-                    : h <= 1440
-                        ? 8000
-                        : 14000;
+        : h <= 720
+            ? 2500
+            : h <= 1080
+                ? 5000
+                : h <= 1440
+                    ? 8000
+                    : 14000;
     final by = switch (fps) { 15 => 0.65, 60 => 1.6, 120 => 2.2, 240 => 3.0, _ => 1.0 };
     return (base * by * 1000).round();
   }
@@ -324,6 +324,7 @@ class CallModel with WidgetsBindingObserver {
     Timer.periodic(const Duration(seconds: 2), (_) => _tidy());
     if (isAndroid) WidgetsBinding.instance.addObserver(this);
     unawaited(askFastestRate());
+    watchPip();
     FlutterWebRTCEvents.onScreenShareEnded(() => stopScreen());
   }
 
@@ -899,14 +900,13 @@ class CallModel with WidgetsBindingObserver {
 
   Future<void> _openCam() async {
     try {
-      final few = !(active?.place.isRoom ?? false);
       camStream = await navigator.mediaDevices.getUserMedia({
         'audio': false,
         'video': {
           if (sound.camera.isEmpty) 'facingMode': 'user',
           'mandatory': {
-            'minWidth': few ? '1280' : '640',
-            'minHeight': few ? '720' : '480',
+            'minWidth': '1280',
+            'minHeight': '720',
             'minFrameRate': '24',
           },
           'optional': [

@@ -1,10 +1,8 @@
 package com.carriez.flutter_hbb
 
 import android.Manifest
-import android.app.Activity
 import android.app.Notification
 import android.app.PendingIntent
-import android.app.PictureInPictureParams
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -24,7 +22,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.util.Rational
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -148,19 +145,6 @@ class CallService : Service() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "ringing: $e")
-            }
-        }
-
-        /** Makes the app a small window above the others. Returns whether this device can. */
-        fun small(activity: Activity, width: Int, height: Int): Boolean {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-            return try {
-                activity.enterPictureInPictureMode(
-                    PictureInPictureParams.Builder().setAspectRatio(Rational(width, height)).build()
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "small window: $e")
-                false
             }
         }
     }

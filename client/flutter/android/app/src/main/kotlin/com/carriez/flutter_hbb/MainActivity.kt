@@ -191,8 +191,33 @@ class MainActivity : FlutterActivity() {
     private val tvRemote = TvRemote { flutterMethodChannel?.invokeMethod("tv_back_held", null) }
 
     /** Back on the first page closes the app. During a call it only goes behind the others. */
-    override fun popSystemNavigator(): Boolean =
-        if (CallService.talks) moveTaskToBack(true) else super.popSystemNavigator()
+    override fun popSystemNavigator(): Boolean = when {
+        !CallService.talks -> super.popSystemNavigator()
+        CallPip.ready && CallPip.enter(this) -> true
+        else -> moveTaskToBack(true)
+    }
+
+    /** When this app opened a page of Android itself, such as the one that chooses a file. */
+    private var opened = 0L
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        opened = android.os.SystemClock.uptimeMillis()
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
+    /** From Android 12 on the system does this by itself, see [CallPip]. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val own = android.os.SystemClock.uptimeMillis() - opened < 1500
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && CallPip.ready && !own) CallPip.enter(this)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    override fun onPictureInPictureModeChanged(small: Boolean, config: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(small, config)
+        CallPip.listen(applicationContext, small) { flutterMethodChannel?.invokeMethod("pip_step", it) }
+        flutterMethodChannel?.invokeMethod("pip_mode", small)
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (CallService.rings && (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
@@ -363,6 +388,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         documentPicker.close()
+        CallPip.listen(applicationContext, false) {}
         if (isFinishing) screenTurn.set(null)
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:
@@ -555,11 +581,10 @@ class MainActivity : FlutterActivity() {
                     CallService.ring(applicationContext, call.arguments as? Boolean ?: false)
                     result.success(true)
                 }
-                "pip" -> {
-                    val size = call.arguments as? List<*>
-                    result.success(
-                        CallService.small(this, size?.getOrNull(0) as? Int ?: 16, size?.getOrNull(1) as? Int ?: 9)
-                    )
+                "pip" -> result.success(CallPip.enter(this))
+                "pip_state" -> {
+                    CallPip.set(this, call.arguments as? List<*>, isTv)
+                    result.success(true)
                 }
                 "tv_arrows" -> {
                     tvRemote.arrows = call.arguments as? Boolean ?: false

@@ -12,6 +12,7 @@ import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
+import '../../common/widgets/call_view.dart';
 import '../../common.dart';
 import '../../consts.dart';
 import '../../models/link_model.dart';
@@ -801,6 +802,12 @@ void androidChannelInit() {
             AndroidPermissionManager.complete(type, result);
             break;
           }
+        case "pip_mode":
+          pipMode(arguments == true);
+          break;
+        case "pip_step":
+          stepCallStage(arguments as int);
+          break;
         case "tv_back_held":
           changeRemoteWay();
           break;
