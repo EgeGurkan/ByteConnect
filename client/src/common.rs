@@ -376,6 +376,21 @@ pub fn set_sound_input(device: String) {
     }
 }
 
+/// The device that the user chose in the settings under "Sound and picture", when it is there now.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+pub fn chosen_sound_device(
+    option: &str,
+    all: Option<impl Iterator<Item = cpal::Device>>,
+) -> Option<cpal::Device> {
+    use cpal::traits::DeviceTrait;
+    let name = Config::get_option(option);
+    if name.is_empty() {
+        return None;
+    }
+    // The calls and this part know a device by nearly the same name.
+    all?.find(|d| d.name().map_or(false, |n| n == name || n.contains(&name) || name.contains(&n)))
+}
+
 /// Get system's default sound input device name.
 #[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -384,7 +399,8 @@ pub fn get_default_sound_input() -> Option<String> {
     {
         use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
-        let dev = host.default_input_device();
+        let dev = chosen_sound_device("sound-input", host.input_devices().ok())
+            .or_else(|| host.default_input_device());
         return if let Some(dev) = dev {
             match dev.name() {
                 Ok(name) => Some(name),

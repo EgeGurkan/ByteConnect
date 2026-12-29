@@ -8,8 +8,8 @@ foreach ($a in $Abis) {
   New-Item -ItemType Directory -Force $jni | Out-Null
   Copy-Item "$ndk\sysroot\usr\lib\$($a.Sys)\libc++_shared.so" $jni -Force
   Copy-Item "$Tools\target-android\$($a.Rust)\release\liblibrustdesk.so" "$jni\librustdesk.so" -Force
-  foreach ($e in 'lan', 'link', 'rdp') { Copy-Item "$Tools\target-$e-android\$($a.Rust)\release\libbyte$e.so" $jni -Force }
-  foreach ($e in 'libbytelan', 'libbytelink', 'libbyterdp', 'librustdesk') { & $strip --strip-unneeded "$jni\$e.so" }
+  foreach ($e in 'lan', 'link', 'rdp', 'noise') { Copy-Item "$Tools\target-$e-android\$($a.Rust)\release\libbyte$e.so" $jni -Force }
+  foreach ($e in 'libbytelan', 'libbytelink', 'libbyterdp', 'libbytenoise', 'librustdesk') { & $strip --strip-unneeded "$jni\$e.so" }
   "strip $LASTEXITCODE"
 }
 # The licenses have to come with the app.

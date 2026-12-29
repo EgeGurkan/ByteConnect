@@ -246,6 +246,7 @@ pub struct Engine {
     last_wall: Mutex<std::time::SystemTime>,
     pub(crate) wrong: Mutex<HashMap<String, Vec<Instant>>>,
     pub(crate) files: Files,
+    pub(crate) calls: crate::calls::Calls,
 }
 
 /// Reads a file, or its second copy when the first one is damaged. Without that a broken disk or a power
@@ -289,6 +290,8 @@ pub(crate) fn transport() -> QuicTransportConfig {
         .stream_receive_window((8u32 << 20).into())
         .receive_window(FROM_STRANGER.0.into())
         .send_window(8 << 20)
+        // What a call sends has to be fresh. On a slow way the oldest goes, instead of a long queue.
+        .datagram_send_buffer_size(crate::calls::QUEUE)
         .build()
 }
 
@@ -346,6 +349,7 @@ impl Engine {
             last_wall: Mutex::new(std::time::SystemTime::now()),
             wrong: Default::default(),
             files: Default::default(),
+            calls: Default::default(),
         });
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
@@ -1104,6 +1108,7 @@ impl Engine {
     }
 
     async fn serve(self: Arc<Self>, c: Connection) {
+        tokio::spawn(self.clone().read_packets(c.clone()));
         while let Ok((s, r)) = c.accept_bi().await {
             let (me, c) = (self.clone(), c.clone());
             tokio::spawn(async move { me.handle(&c, s, r).await.ok() });
@@ -1137,7 +1142,9 @@ impl Engine {
         };
         let who = c.remote_id().to_string();
         let mut friend = self.book.lock().unwrap().is_friend(&who);
-        if !friend && matches!(call.s.as_str(), "say" | "seen" | "file") {
+        // A call to this device alone is like a message. One in a room does not make the two known.
+        let rings = call.s == "signal" && call.v["room"].is_null();
+        if !friend && (rings || matches!(call.s.as_str(), "say" | "seen" | "file")) {
             friend = self.know_member(&who).await;
         }
         let me = self.settings();
@@ -1249,6 +1256,10 @@ impl Engine {
                 let should_send = has_lan && (same_lan || force || target_ips.is_empty());
                 let sent = should_send && wake::send_on_lans(&macs, &own_lans, &target_ips);
                 wire::send(&mut s, &json!({ "ok": sent, "same_lan": same_lan, "lan": has_lan })).await?;
+            }
+            "signal" if friend || self.is_member(&who) => {
+                let reply = self.signal_came(who, call.v);
+                wire::send(&mut s, &reply).await?;
             }
             _ if !friend => wire::send(&mut s, &no("stranger")).await?,
             "hello" => {
@@ -1370,8 +1381,8 @@ impl Engine {
         if v["put"].is_object() {
             return self.put_file(&v["put"], tcp).await.ok();
         }
-        if v["get"].is_u64() {
-            return self.get_file(v["get"].as_u64()?, tcp).await.ok();
+        if v["get"].is_u64() || v["get"].is_object() {
+            return self.get_file(&v["get"], tcp).await.ok();
         }
         let to = v["to"].as_str().unwrap_or_default().to_owned();
         let mut connected = self.ask_device(&to, "desk", json!({ "to": to })).await;
@@ -1450,7 +1461,7 @@ impl Engine {
         all
     }
 
-    async fn punch(self: Arc<Self>, c: Connection) -> Option<()> {
+    pub(crate) async fn punch(self: Arc<Self>, c: Connection) -> Option<()> {
         sleep(Duration::from_millis(2500)).await;
         if wire::way(&c).0 || c.close_reason().is_some() || !self.punched.lock().unwrap().insert(c.stable_id()) {
             return None;
@@ -1717,6 +1728,11 @@ impl Engine {
         self.stir.notify_one();
     }
 
+    /// Looks again soon at what is to be done.
+    pub(crate) fn stir_soon(&self) {
+        self.stir.notify_one();
+    }
+
     /// There is something new for this device.
     pub(crate) fn hurry_to(&self, id: &str) {
         if let Some(t) = self.touch.lock().unwrap().get_mut(&canonical(id)) {
@@ -1730,7 +1746,7 @@ impl Engine {
             .map(|d| {
                 let way = d.node.parse().ok().and_then(|n| self.live(n)).map(|c| wire::way(&c));
                 json!({
-                    "id": d.card.id, "name": d.card.name, "alias": d.alias, "user": d.card.user, "os": d.card.os,
+                    "id": d.card.id, "node": d.node, "name": d.card.name, "alias": d.alias, "user": d.card.user, "os": d.card.os,
                     "listed": d.listed, "known": d.known, "online": way.is_some(),
                     "direct": way.map_or(false, |w| w.0), "ms": way.map_or(0, |w| w.1),
                     "seen": d.seen, "wake": !d.card.macs.is_empty(),
@@ -2576,6 +2592,10 @@ impl Engine {
             }
             "wake" => self.wake(&v).await,
             "claim" => self.claim(&text("id")).await,
+            "signal" => self.signal(&v).await,
+            "signals" => self.signals(&v).await,
+            "call-open" => self.open_tunnel(&v).await,
+            "call-close" => self.close_tunnel(&v),
             "room" => self.room_op(v).await,
             "room-settings" => self.room_settings(),
             _ => json!({ "error": "Failed" }),

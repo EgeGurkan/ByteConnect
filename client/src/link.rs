@@ -91,8 +91,21 @@ fn pass(f: impl Fn(&Api) -> Call, v: &Value) -> Value {
     }
 }
 
+static IN_USE: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
+
+/// Whether somebody works with the window right now, or a call or a file is under way. The window says so
+/// again and again, and an update waits meanwhile.
+pub fn window_is_in_use() -> bool {
+    IN_USE.lock().unwrap().map_or(false, |(at, long)| at.elapsed() < long)
+}
+
 /// Asks the engine in this process.
 pub fn call(mut v: Value) -> Value {
+    if v["op"] == "in-use" {
+        let long = Duration::from_millis(v["ms"].as_u64().unwrap_or(0).min(60_000));
+        *IN_USE.lock().unwrap() = Some((Instant::now(), long));
+        return json!({ "ok": true });
+    }
     if v["op"] == "wake" && v.get("lan_nets").is_none() {
         if let Some(nets) = crate::lan::local_lan_nets() {
             v["lan_nets"] = json!(nets);
@@ -158,7 +171,11 @@ fn put_file(v: &Value) -> ResultType<Value> {
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();
     let name: String = path.file_name().unwrap_or_default().to_string_lossy().chars().take(200).collect();
-    let (mut tcp, reply) = at_the_entry(json!({ "put": { "to": v["to"], "name": name, "size": size } }))?;
+    let mut put = json!({ "to": v["to"], "name": name, "size": size });
+    if v["rid"].is_string() {
+        put["rid"] = v["rid"].clone();
+    }
+    let (mut tcp, reply) = at_the_entry(json!({ "put": put }))?;
     if reply["ok"] != true {
         return Ok(reply);
     }
@@ -184,7 +201,7 @@ fn get_file(v: &Value) -> ResultType<Value> {
         bail!("no folder");
     }
     std::fs::create_dir_all(&dir)?;
-    let (mut tcp, reply) = at_the_entry(json!({ "get": v["id"] }))?;
+    let (mut tcp, reply) = at_the_entry(json!({ "get": if v["rid"].is_string() { json!({ "rid": v["rid"], "line": v["id"] }) } else { v["id"].clone() } }))?;
     if reply["ok"] != true {
         return Ok(reply);
     }

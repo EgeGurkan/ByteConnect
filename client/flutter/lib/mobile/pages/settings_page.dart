@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter_hbb/common/widgets/check_update_button.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/common/widgets/sound_settings.dart';
+import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/common/widgets/legal_notice.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -938,6 +940,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               showThemeSettings(gFFI.dialogManager);
             },
           ),
+          if (callModel.supported)
+            SettingsTile.navigation(
+              leading: const Icon(Icons.mic_none_rounded),
+              title: Text(translate('sound-and-picture')),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onPressed: (context) => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const _SoundPage())),
+            ),
           if (!disabledSettings)
             SettingsTile.navigation(
               leading: Icon(Icons.keyboard_outlined),
@@ -1266,6 +1276,34 @@ class ScanButton extends StatelessWidget {
       },
     );
   }
+}
+
+class _SoundPage extends StatelessWidget {
+  const _SoundPage();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.arrow_back_ios)),
+          title: Text(translate('sound-and-picture')),
+          centerTitle: true,
+        ),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 620),
+                child: GlassPanel(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+                    child: SoundSettings.saved()),
+              ),
+            ),
+          ),
+        ),
+      );
 }
 
 class _DisplayPage extends StatefulWidget {

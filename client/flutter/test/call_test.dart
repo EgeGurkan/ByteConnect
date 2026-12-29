@@ -1,0 +1,99 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_hbb/common/widgets/emoji_panel.dart';
+import 'package:flutter_hbb/common/widgets/voice_message.dart';
+import 'package:flutter_hbb/models/call_model.dart';
+import 'package:flutter_hbb/models/message_model.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('both sides come to the same call', () {
+    const a = 'aaaa', b = 'bbbb';
+    final one = callNumber(const CallPlace.device(b), a);
+    expect(one, callNumber(const CallPlace.device(a), b));
+    expect(one, matches(RegExp(r'^[0-9a-f]{16}$')));
+    expect(one, isNot(callNumber(const CallPlace.device('cccc'), a)));
+    // A room has one call, whoever looks.
+    final room = callNumber(const CallPlace.room('r1'), a);
+    expect(room, callNumber(const CallPlace.room('r1'), b));
+    expect(room, isNot(callNumber(const CallPlace.room('r2'), a)));
+  });
+
+  const sdp = 'v=0\r\n'
+      'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+      'a=candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host\r\n'
+      'a=fmtp:111 minptime=10;useinbandfec=1\r\n'
+      'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+      'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+      'a=end-of-candidates\r\n'
+      'a=fmtp:111 minptime=10;useinbandfec=1\r\n';
+
+  test('no address leaves the device', () {
+    final s = withoutAddresses(sdp);
+    expect(s, isNot(contains('192.168')));
+    expect(s, isNot(contains('candidate')));
+    expect(s, contains('m=video 9'));
+    expect(s.endsWith('\r\n'), isTrue);
+  });
+
+  test('the sound of a screen has two channels, a voice has one', () {
+    final parts = withMusic(sdp).split('m=audio');
+    expect(parts[1], isNot(contains('stereo')));
+    expect(parts[2], contains('stereo=1;sprop-stereo=1;maxaveragebitrate=128000'));
+    const one = 'v=0\r\nm=audio 9\r\na=fmtp:111 minptime=10\r\n';
+    expect(withMusic(one), one);
+  });
+
+  test('the quality of a screen is remembered, and nonsense is not', () {
+    for (final h in ScreenQuality.heights) {
+      for (final f in ScreenQuality.rates) {
+        final q = ScreenQuality.from('${ScreenQuality(h, f)}');
+        expect([q.height, q.fps], [h, f]);
+      }
+    }
+    for (final bad in ['', 'x', '1x2', '1080x30x5']) {
+      expect(ScreenQuality.from(bad).toString(), '1080x30');
+    }
+    expect(const ScreenQuality(1080, 60).bitsFor(1080),
+        greaterThan(const ScreenQuality(1080, 30).bitsFor(1080)));
+    // A small screen does not need the bits of a large one.
+    expect(const ScreenQuality(2160, 30).bitsFor(720),
+        const ScreenQuality(0, 30).bitsFor(720));
+  });
+
+  test('only what the screen has can be chosen', () {
+    names(Size s) => [
+          for (final q in ScreenQuality.sizesFor(s)) '${q.name}${q.may ? '' : ' no'}'
+        ];
+    expect(names(const Size(1920, 1080)),
+        ['854×480', '1280×720', '1920×1080', '2560×1440 no', '3840×2160 no']);
+    expect(names(const Size(2800, 1752)), [
+      '768×480', '1150×720', '1726×1080', '2302×1440', '2800×1752', '3840×2160 no'
+    ]);
+    // A phone that stands.
+    expect(names(const Size(1080, 2400)).take(3), ['480×1066', '720×1600', '1080×2400']);
+    expect(names(const Size(5120, 2880)).last, '5120×2880');
+    expect(ScreenQuality.sizesFor(null).every((q) => q.may), isTrue);
+    expect('${const ScreenQuality(2160, 240).fitting(const Size(1920, 1080), 60)}', '0x60');
+    expect('${const ScreenQuality(720, 120).fitting(const Size(1920, 1080), 119.9)}', '720x120');
+    expect('${const ScreenQuality(720, 120).fitting(null, 0)}', '720x120');
+  });
+
+  test('a voice message is known by its name', () {
+    expect(voiceLength(const MessageFile('voice-2026-12-28-22-13-05-7s.ogg', 9)),
+        const Duration(seconds: 7));
+    expect(voiceLength(const MessageFile('voice.ogg', 9)), isNull);
+    expect(voiceLength(const MessageFile('voice-1-7s.ogg.exe', 9)), isNull);
+    expect(voiceLength(null), isNull);
+    expect(clock(const Duration(seconds: 67)), '1:07');
+  });
+
+  test('an emoji goes where the cursor is', () {
+    final c = TextEditingController(text: 'ab');
+    insertText(c, '😀');
+    expect(c.text, 'ab😀');
+    c.selection = const TextSelection(baseOffset: 0, extentOffset: 2);
+    insertText(c, '👍');
+    expect(c.text, '👍😀');
+    expect(c.selection.baseOffset, '👍'.length);
+  });
+}

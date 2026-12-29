@@ -7,11 +7,16 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../models/call_model.dart';
 import '../../models/lan_model.dart';
+import '../../models/link_model.dart';
 import '../../models/message_model.dart';
+import 'call_view.dart';
 import 'dialog.dart';
+import 'emoji_panel.dart';
 import 'glass.dart';
 import 'message_files.dart';
+import 'voice_message.dart';
 
 const _tag = 'device-messages';
 
@@ -31,12 +36,31 @@ class ChatLine {
   /// How much of the file the other side has, in percent.
   final int? sent;
   final VoidCallback? onFile;
+
+  /// The same line has the same one always.
+  final String id;
+
+  /// Brings the file into a folder, once it is on this device.
+  final SaveTo? save;
+
+  /// How much of the file is on this device in percent, or null when it is all there.
+  final int? came;
   const ChatLine(this.mine, this.at, this.text,
-      {this.name, this.state, this.receipt, this.file, this.sent, this.onFile});
+      {this.name,
+      this.state,
+      this.receipt,
+      this.file,
+      this.sent,
+      this.onFile,
+      this.id = '',
+      this.save,
+      this.came});
 }
 
 void showDeviceMessages(String id) {
+  final node = linkModel.status.device(id)?.node ?? '';
   _showChat(
+      place: node.isEmpty ? null : CallPlace.device(node),
       onOpen: () {
         messageModel.openChat = id;
         messageModel.markRead(id);
@@ -51,6 +75,8 @@ void showDeviceMessages(String id) {
                   receipt: messageModel.receiptOf(m),
                   file: m.file,
                   sent: messageModel.sending[m.id],
+                  id: '$id ${m.id} ${m.at.millisecondsSinceEpoch}',
+                  save: (dir) => messageModel.saveFile(m.id, dir),
                   onFile: () async => _tell(await openMessageFile(m)))
           ],
       send: (text) => messageModel.send(id, text),
@@ -63,7 +89,13 @@ void showDeviceMessages(String id) {
 
 /// Everybody in a room of the LAN bridge.
 void showRoomChat(String rid) {
+  int? came(RoomMessage m) {
+    final n = lanModel.status.value.room(rid)?.files['${m.id}'];
+    return n is int ? n : null;
+  }
+
   _showChat(
+      place: CallPlace.room(rid),
       onOpen: () {
         lanModel.openChat = rid;
         lanModel.markChatRead(rid);
@@ -73,9 +105,23 @@ void showRoomChat(String rid) {
       empty: 'no-room-messages-tip',
       lines: () => [
             for (final m in lanModel.chats[rid] ?? const <RoomMessage>[])
-              ChatLine(m.mine, m.at, m.text, name: m.name)
+              ChatLine(m.mine, m.at, m.text,
+                  name: m.name,
+                  file: m.file,
+                  came: m.file == null ? null : came(m),
+                  id: '$rid ${m.id} ${m.at.millisecondsSinceEpoch}',
+                  save: (dir) => lanModel.saveFile(rid, m.id, dir),
+                  onFile: () async {
+                    final n = came(m);
+                    _tell(n != null
+                        ? translate(n < 0 ? 'file-gone' : 'file-on-its-way')
+                        : await openMessageFile(
+                            DeviceMessage(m.id, m.at, '', file: m.file),
+                            save: (dir) => lanModel.saveFile(rid, m.id, dir)));
+                  })
           ],
       send: (text) => lanModel.say(rid, text),
+      sendFile: (path) => lanModel.sendFile(rid, path),
       onClose: () {
         if (lanModel.openChat == rid) lanModel.openChat = null;
       });
@@ -96,7 +142,27 @@ void _tell(String? text) {
   _noteEnd = Timer(const Duration(seconds: 4), () => _note.value = '');
 }
 
+/// How large the chat is: with a shared screen it gets as much place as there is.
+({double width, double height, bool wide, bool screen}) _shape(
+    BuildContext context, CallPlace? place) {
+  final all = MediaQuery.of(context).size;
+  final inCall = place != null && callModel.isActive(place);
+  final screen = inCall && callModel.screens.isNotEmpty;
+  final wide = screen && all.width >= 900;
+  final high = all.height -
+      MediaQuery.of(context).viewInsets.bottom -
+      (all.height < 600 ? 150 : 200);
+  return (
+    width: wide ? (all.width - 130).clamp(760, 1500).toDouble() : 440,
+    height: (wide ? high : high.clamp(200, screen ? 720 : (inCall ? 560 : 400)))
+        .toDouble(),
+    wide: wide,
+    screen: screen
+  );
+}
+
 void _showChat({
+  required CallPlace? place,
   required VoidCallback onOpen,
   required String title,
   required IconData icon,
@@ -107,10 +173,14 @@ void _showChat({
   Future<void> Function()? clear,
   required VoidCallback onClose,
 }) {
-  final input = TextEditingController();
+  final input = EmojiController();
   final focus = FocusNode();
   final error = ''.obs;
   final sending = false.obs;
+  final emoji = false.obs;
+  final voice = VoiceRecorder();
+  Worker? watch;
+  Object? shown;
   _note.value = '';
   _leaveChat?.call();
   gFFI.dialogManager.dismissByTag(_tag);
@@ -118,10 +188,15 @@ void _showChat({
   gone = () {
     if (_leaveChat != gone) return;
     _leaveChat = null;
+    watch?.dispose();
+    voice.cancel();
+    voicePlayer.stop();
+    if (callModel.openChat.value == place) callModel.openChat.value = null;
     onClose();
   };
   _leaveChat = gone;
   onOpen();
+  callModel.openChat.value = place;
 
   gFFI.dialogManager.show((setState, close, context) {
     submit() async {
@@ -146,13 +221,110 @@ void _showChat({
       }
     }
 
+    final shape = _shape(context, place);
+    shown = shape;
+    watch ??= ever(callModel.changes, (_) {
+      // The size of the dialog is only chosen here.
+      if (context.mounted && _shape(context, place) != shown) setState(() {});
+    });
+    call(String? e) => error.value = e ?? '';
+    final narrow = MediaQuery.of(context).size.width < 520;
+
     final g = Glass.of(context);
+    final talk = Column(children: [
+      if (place != null)
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: shape.height * 0.66),
+          child: SingleChildScrollView(child: CallPanel(place, call)),
+        ),
+      Expanded(child: Obx(() => _list(context, lines(), empty))),
+      Obx(() {
+        final text = error.isEmpty ? _note.value : error.value;
+        if (text.isEmpty) return const SizedBox(height: 10);
+        return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(text,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 13, color: error.isEmpty ? g.text : Glass.error)));
+      }),
+      Obx(() => voice.recording.value
+          ? RecordingRow(voice,
+              onCancel: voice.cancel,
+              onSend: () => attach((send) => voice.finish(send)))
+          : ValueListenableBuilder(
+              valueListenable: input,
+              builder: (context, text, _) {
+                final empty = text.text.trim().isEmpty;
+                final size = narrow ? 36.0 : 42.0;
+                return Row(children: [
+                  if (sendFile != null)
+                    GlassIconButton(
+                        size: size,
+                        iconSize: 20,
+                        icon: Icons.attach_file_rounded,
+                        tooltip: translate('Send file'),
+                        onPressed:
+                            sending.value ? null : () => attach(pickAndSend)),
+                  emojiButton(() => emoji.toggle(), size: size),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: TextField(
+                      controller: input,
+                      focusNode: focus,
+                      // On a phone the keyboard would cover half of the chat before anybody wants to
+                      // write.
+                      autofocus: isDesktop && !callPopup,
+                      minLines: 1,
+                      maxLines: 3,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => submit(),
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(MessageModel.maxLength)
+                      ],
+                      decoration: InputDecoration(
+                          isDense: narrow,
+                          hintText: translate('Write a message'),
+                          hintStyle:
+                              const TextStyle(overflow: TextOverflow.ellipsis),
+                          hintMaxLines: 1),
+                    ).workaroundFreezeLinuxMint(),
+                  ),
+                  const SizedBox(width: 6),
+                  // Where there is little room, one of them is enough at a time.
+                  if (sendFile != null && (!narrow || empty))
+                    GlassIconButton(
+                        size: 42,
+                        iconSize: 20,
+                        filled: narrow,
+                        icon: Icons.mic_rounded,
+                        color: narrow ? g.accent : null,
+                        tooltip: translate('voice-record'),
+                        onPressed: sending.value
+                            ? null
+                            : () async => call(await voice.start())),
+                  if (!narrow || !empty || sendFile == null)
+                    GlassIconButton(
+                        size: 42,
+                        iconSize: 20,
+                        filled: true,
+                        icon: Icons.send_rounded,
+                        color: g.accent,
+                        tooltip: translate('Send'),
+                        onPressed: sending.value ? null : submit),
+                ]);
+              })),
+      Obx(() => emoji.value && !voice.recording.value
+          ? EmojiPanel(onPick: (e) => insertText(input, e))
+          : const SizedBox.shrink()),
+    ]);
     return CustomAlertDialog(
       title: Row(children: [
         Icon(icon, size: 20, color: g.accent),
         const SizedBox(width: 10),
         Expanded(
             child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+        if (place != null) CallButtons(place, call),
         if (clear != null)
           Obx(() => lines().isEmpty
               ? const SizedBox.shrink()
@@ -167,61 +339,30 @@ void _showChat({
             tooltip: translate('Close'),
             onPressed: close),
       ]),
-      contentBoxConstraints: const BoxConstraints(maxWidth: 440),
+      contentBoxConstraints: BoxConstraints(maxWidth: shape.width),
+      insetPadding: narrow
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 16)
+          : null,
       content: _dropZone(
+        width: shape.width,
+        height: shape.height,
         onDrop: sendFile == null
             ? null
             : (paths) => attach((send) => sendAll(paths, send)),
-        child: Column(children: [
-          Expanded(child: Obx(() => _list(context, lines(), empty))),
-          Obx(() {
-            final text = error.isEmpty ? _note.value : error.value;
-            if (text.isEmpty) return const SizedBox(height: 10);
-            return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(text,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: 13,
-                        color: error.isEmpty ? g.text : Glass.error)));
-          }),
-          Row(children: [
-            if (sendFile != null) ...[
-              Obx(() => GlassIconButton(
-                  size: 42,
-                  iconSize: 20,
-                  icon: Icons.attach_file_rounded,
-                  tooltip: translate('Send file'),
-                  onPressed: sending.value ? null : () => attach(pickAndSend))),
-              const SizedBox(width: 4),
-            ],
-            Expanded(
-              child: TextField(
-                controller: input,
-                focusNode: focus,
-                autofocus: true,
-                minLines: 1,
-                maxLines: 3,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => submit(),
-                inputFormatters: [
-                  LengthLimitingTextInputFormatter(MessageModel.maxLength)
-                ],
-                decoration:
-                    InputDecoration(hintText: translate('Write a message')),
-              ).workaroundFreezeLinuxMint(),
-            ),
-            const SizedBox(width: 8),
-            Obx(() => GlassIconButton(
-                size: 42,
-                iconSize: 20,
-                filled: true,
-                icon: Icons.send_rounded,
-                color: g.accent,
-                tooltip: translate('Send'),
-                onPressed: sending.value ? null : submit)),
-          ]),
-        ]),
+        child: shape.wide
+            ? Row(children: [
+                const Expanded(child: SharedScreens()),
+                const SizedBox(width: 18),
+                SizedBox(width: 400, child: talk),
+              ])
+            : shape.screen
+                ? Column(children: [
+                    SizedBox(
+                        height: shape.height * 0.4, child: const SharedScreens()),
+                    const SizedBox(height: 10),
+                    Expanded(child: talk),
+                  ])
+                : talk,
       ),
       onSubmit: submit,
       onCancel: close,
@@ -230,8 +371,11 @@ void _showChat({
 }
 
 Widget _dropZone(
-    {required Widget child, void Function(List<String>)? onDrop}) {
-  final box = SizedBox(width: 440, height: 380, child: child);
+    {required Widget child,
+    required double width,
+    required double height,
+    void Function(List<String>)? onDrop}) {
+  final box = SizedBox(width: width, height: height, child: child);
   if (!isDesktop || onDrop == null) return box;
   return DropTarget(
     onDragDone: (d) => onDrop([
@@ -242,7 +386,7 @@ Widget _dropZone(
   );
 }
 
-/// The devices with their last message, the newest on top. A tap opens the messages.
+/// The rooms, and the devices with their last message, the newest on top. A tap opens the messages.
 class DeviceChats extends StatelessWidget {
   const DeviceChats({super.key});
 
@@ -261,7 +405,9 @@ class DeviceChats extends StatelessWidget {
       }.toList();
       // The rows are built later, where nothing sees that they need this.
       final unread = Map.of(messageModel.unread);
-      if (ids.isEmpty) {
+      final rooms = lanModel.status.value.rooms;
+      final said = Map.of(lanModel.chats), news = Map.of(lanModel.unread);
+      if (ids.isEmpty && rooms.isEmpty) {
         return Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.chat_outlined, size: 40, color: g.textDim),
@@ -274,22 +420,53 @@ class DeviceChats extends StatelessWidget {
       }
       return ListView.separated(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        itemCount: ids.length,
+        itemCount: rooms.length + ids.length,
         separatorBuilder: (_, __) => const SizedBox(height: 8),
-        itemBuilder: (context, i) => _device(g, ids[i], last[ids[i]], unread[ids[i]] ?? 0),
+        itemBuilder: (context, i) {
+          if (i < rooms.length) {
+            final r = rooms[i], line = said[r.rid]?.lastOrNull;
+            return _row(g,
+                icon: Icons.forum_outlined,
+                title: r.name,
+                text: line == null
+                    ? null
+                    : line.mine
+                        ? line.summary
+                        : '${line.name}: ${line.summary}',
+                at: line?.at,
+                count: news[r.rid] ?? 0,
+                place: CallPlace.room(r.rid),
+                onTap: () => showRoomChat(r.rid));
+          }
+          final id = ids[i - rooms.length];
+          final node = linkModel.status.device(id)?.node ?? '';
+          return _row(g,
+              icon: Icons.chat_bubble_outline_rounded,
+              title: messageModel.nameOf(id),
+              text: last[id]?.summary,
+              at: last[id]?.at,
+              count: unread[id] ?? 0,
+              place: node.isEmpty ? null : CallPlace.device(node),
+              onTap: () => showDeviceMessages(id));
+        },
       );
     });
   }
 
-  Widget _device(Glass g, String id, DeviceMessage? last, int count) {
-    final text = last == null
-        ? translate('no-messages-tip').split('\n').first
-        : last.summary;
+  Widget _row(Glass g,
+      {required IconData icon,
+      required String title,
+      required String? text,
+      required DateTime? at,
+      required int count,
+      required CallPlace? place,
+      required VoidCallback onTap}) {
     return GlassPanel(
       padding: EdgeInsets.zero,
       child: Material(
         color: Colors.transparent,
-        child: ListTile(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(concentricRadius(
             outerRadius: kGlassRadius,
@@ -297,24 +474,28 @@ class DeviceChats extends StatelessWidget {
             outerBorder: 1,
             ownRadius: kGlassRadius,
           ))),
-          onTap: () => showDeviceMessages(id),
-          leading: Icon(Icons.chat_bubble_outline_rounded, color: g.accent),
-          title: Text(messageModel.nameOf(id),
+          onTap: onTap,
+          leading: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (place != null) CallDot(() => [place], size: 10),
+            Icon(icon, color: g.accent),
+          ]),
+          title: Text(title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontWeight: FontWeight.w600, color: g.text)),
-          subtitle: Text(text,
+          subtitle: Text.rich(
+              withEmoji(text ?? translate('no-messages-tip').split('\n').first,
+                  TextStyle(
+                      color: count > 0 ? g.text : g.textDim,
+                      fontWeight: count > 0 ? FontWeight.w600 : null)),
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  color: count > 0 ? g.text : g.textDim,
-                  fontWeight: count > 0 ? FontWeight.w600 : null)),
+              overflow: TextOverflow.ellipsis),
           trailing: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                if (last != null)
-                  Text(_timeOf(last.at),
+                if (at != null)
+                  Text(_timeOf(at),
                       style: TextStyle(fontSize: 12, color: g.textDim)),
                 if (count > 0)
                   Container(
@@ -331,7 +512,9 @@ class DeviceChats extends StatelessWidget {
                             color: Colors.white)),
                   ),
               ]),
-        ),
+          ),
+          if (place != null) CallStrip(place),
+        ]),
       ),
     );
   }
@@ -388,11 +571,18 @@ Widget _list(BuildContext context, List<ChatLine> all, String empty) {
                           fontWeight: FontWeight.w700,
                           color: g.accent)),
                 ),
-              if (m.file != null)
+              if (voiceLength(m.file) != null)
+                VoiceBubble(
+                    id: m.id,
+                    length: voiceLength(m.file)!,
+                    color: color,
+                    get: m.came == null ? m.save : null,
+                    tell: _tell)
+              else if (m.file != null)
                 _fileOf(m, color)
               else
-                SelectableText(m.text,
-                    style: TextStyle(fontSize: 14, height: 1.35, color: color)),
+                SelectableText.rich(withEmoji(m.text,
+                    TextStyle(fontSize: 14, height: 1.35, color: color))),
               const SizedBox(height: 2),
               Text.rich(
                   TextSpan(children: [
@@ -455,7 +645,12 @@ Widget _fileOf(ChatLine m, Color color) => InkWell(
                           height: 1.3,
                           fontWeight: FontWeight.w600,
                           color: color)),
-                  Text(readableFileSize(m.file!.size.toDouble()),
+                  Text(
+                      [
+                        readableFileSize(m.file!.size.toDouble()),
+                        if (m.came != null)
+                          m.came! < 0 ? translate('file-gone') : '%${m.came}'
+                      ].join(' · '),
                       style: TextStyle(
                           fontSize: 12, color: color.withOpacity(0.75))),
                 ]),

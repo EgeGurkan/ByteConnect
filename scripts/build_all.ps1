@@ -1,4 +1,4 @@
-﻿# Everything: engines, cores, APK, EXE. -NoEngine leaves link/, rdp/ and lan/ as they were built last.
+﻿# Everything: engines, cores, APK, EXE. -NoEngine leaves link/, rdp/, lan/ and noise/ as they were built last.
 param([switch]$NoEngine)
 . "$PSScriptRoot\env.ps1"
 # The compilers write the place of the source into the programs. So the work happens in a copy at a
@@ -29,6 +29,7 @@ if (-not $NoEngine) {
   (Start-Part 'link-win' 'link.ps1' 'win'), (Start-Part 'link-android' 'link.ps1' 'android') | Wait-Process; Show-Part 'link-win', 'link-android'
   (Start-Part 'rdp-win' 'rdp.ps1' 'win'), (Start-Part 'rdp-android' 'rdp.ps1' 'android') | Wait-Process; Show-Part 'rdp-win', 'rdp-android'
   (Start-Part 'lan' 'lan.ps1') | Wait-Process; Show-Part 'lan'
+  (Start-Part 'noise-win' 'noise.ps1' 'win'), (Start-Part 'noise-android' 'noise.ps1' 'android') | Wait-Process; Show-Part 'noise-win', 'noise-android'
 }
 (Start-Part 'core-win' 'core_windows.ps1'), (Start-Part 'core-android' 'core_android.ps1') | Wait-Process; Show-Part 'core-win', 'core-android'
 # The updater compares this number, so a stale one would offer an old release forever.

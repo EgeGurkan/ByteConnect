@@ -99,6 +99,9 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// Retry interval when an update check fails or a session is active (5 minutes).
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 5);
 
+/// Somebody was working with the window. That ends sooner than a session.
+const RETRY_AFTER_USE: Duration = Duration::from_secs(20);
+
 pub fn update_controlling_session_count(count: usize) {
     CONTROLLING_SESSION_COUNT.store(count, Ordering::SeqCst);
 }
@@ -135,7 +138,7 @@ pub fn has_no_active_conns() -> bool {
     let lan_busy = crate::lan_bridge::is_busy();
     #[cfg(not(target_os = "windows"))]
     let lan_busy = false;
-    conns.is_empty() && has_no_controlling_conns() && !lan_busy
+    conns.is_empty() && has_no_controlling_conns() && !lan_busy && !crate::link::window_is_in_use()
 }
 
 #[cfg(any(not(target_os = "windows"), feature = "flutter"))]
@@ -193,7 +196,7 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
                 }
                 // Don't check update if there are alive connections.
                 if !has_no_active_conns() {
-                    check_interval = RETRY_INTERVAL;
+                    check_interval = if crate::link::window_is_in_use() { RETRY_AFTER_USE } else { RETRY_INTERVAL };
                     continue;
                 }
                 if let Err(e) = check_update(matches!(recv_res, Ok(UpdateMsg::CheckUpdate))) {
@@ -201,7 +204,9 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
                     check_interval = RETRY_INTERVAL;
                 } else {
                     last_check_time = Instant::now();
-                    check_interval = CHECK_INTERVAL;
+                    // It is downloaded, and the window came into use meanwhile.
+                    let waits = crate::link::window_is_in_use();
+                    check_interval = if waits { MIN_INTERVAL } else { CHECK_INTERVAL };
                 }
             }
             Ok(UpdateMsg::Exit) => break,

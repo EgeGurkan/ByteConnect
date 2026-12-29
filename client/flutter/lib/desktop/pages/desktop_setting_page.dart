@@ -9,6 +9,8 @@ import 'package:flutter_hbb/common/widgets/check_update_button.dart';
 import 'package:flutter_hbb/common/widgets/legal_notice.dart';
 import 'package:flutter_hbb/common/widgets/device_name.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/common/widgets/sound_settings.dart';
+import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/fixed_access.dart';
@@ -64,6 +66,7 @@ enum SettingsTabKey {
   safety,
   network,
   display,
+  sound,
   printer,
   account,
 }
@@ -80,6 +83,7 @@ class DesktopSettingPage extends StatefulWidget {
       SettingsTabKey.safety,
     if (!bind.isDisableSettings() && !isServerHidden()) SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
+    if (callModel.supported) SettingsTabKey.sound,
     if (isWindows &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
@@ -207,6 +211,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           settingTabs.add(_TabInfo(tab, 'Display',
               Icons.desktop_windows_outlined, Icons.desktop_windows));
           break;
+        case SettingsTabKey.sound:
+          settingTabs.add(_TabInfo(tab, 'sound-and-picture',
+              Icons.mic_none_rounded, Icons.mic_rounded));
+          break;
         case SettingsTabKey.account:
           settingTabs.add(
               _TabInfo(tab, 'Account', Icons.person_outline_rounded, Icons.person_rounded));
@@ -235,6 +243,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.display:
           children.add(const _Display());
+          break;
+        case SettingsTabKey.sound:
+          children.add(const _Sound());
           break;
         case SettingsTabKey.account:
           children.add(const _Account());
@@ -1921,6 +1932,21 @@ bool shouldShowKeyboardModeSetting() {
     debugPrint('Failed to decode supported input sources: $e');
     return false;
   }
+}
+
+class _Sound extends StatelessWidget {
+  const _Sound();
+
+  @override
+  Widget build(BuildContext context) => ListView(
+          padding: const EdgeInsets.only(bottom: 20),
+          children: [
+            _Card(title: 'sound-calls', children: [
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(_kContentHMargin, 0, 0, 8),
+                  child: SoundSettings.saved()),
+            ]),
+          ]).marginOnly(bottom: _kListViewBottomMargin);
 }
 
 class _Display extends StatefulWidget {

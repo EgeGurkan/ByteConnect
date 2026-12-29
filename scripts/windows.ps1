@@ -2,7 +2,21 @@
 . "$PSScriptRoot\env.ps1"
 $d = $Root; $c = "$d\client"
 $env:CMAKE_POLICY_VERSION_MINIMUM = '3.5'
+# What makes the sound and the picture of calls, as the plugin names it. It is fetched once.
+$rtc = "$Tools\tools\libwebrtc-m150.7871.10"
+if (-not (Test-Path "$rtc\libwebrtc\lib\libwebrtc.dll")) {
+  New-Item -ItemType Directory -Force $rtc | Out-Null
+  curl.exe -sSL -o "$rtc\libwebrtc.zip" 'https://github.com/webrtc-sdk/webrtc-build/releases/download/m150.7871.10/libwebrtc-win-x64-release.zip'
+  if ((Get-FileHash "$rtc\libwebrtc.zip").Hash -ne '07BBC368878AA79B4E1DC30F94F6184F34CE6D9B7BEC48452B0850221BE98120') { 'FAILED: another libwebrtc'; exit 1 }
+  Expand-Archive "$rtc\libwebrtc.zip" "$rtc\new" -Force
+  $lib = Get-ChildItem "$rtc\new" -Recurse -Filter libwebrtc.dll | Select-Object -First 1
+  Move-Item $lib.Directory.Parent.FullName "$rtc\libwebrtc"
+  Remove-Item "$rtc\new", "$rtc\libwebrtc.zip" -Recurse -Force -ErrorAction SilentlyContinue
+}
+$env:FLUTTER_WEBRTC_LIBWEBRTC_DIR = "$rtc\libwebrtc" -replace '\\', '/'
 Set-Location -LiteralPath "$c\flutter"
+# The list of the plugins is made again: the copy of the source brings an old one.
+flutter pub get 2>&1 | Out-Null
 flutter build windows --release --no-pub 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'error|Built|FAILED|Exception' } | Select-Object -Last 15
 if ($LASTEXITCODE -ne 0) { 'FAILED flutter'; exit 1 }
 $stage = "$Tools\stage\ByteConnect"
@@ -14,6 +28,8 @@ Copy-Item "$Tools\target-lan\release\ByteConnectLan.exe" $stage -Force
 Copy-Item "$d\third_party\windows\wintun.dll" $stage -Force
 # The connections between the devices (link/).
 Copy-Item "$Tools\target-link-rel\release\bytelink.dll" $stage -Force
+# The noise suppression of the calls (noise/).
+Copy-Item "$Tools\target-noise-rel\release\bytenoise.dll" $stage -Force
 # Remote Desktop sessions (rdp/).
 Copy-Item "$Tools\target-rdp-rel\release\byterdp.dll" $stage -Force
 # Virtual display driver: a computer without a monitor still has a screen to share.

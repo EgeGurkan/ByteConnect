@@ -110,6 +110,10 @@ class LanRoom {
   /// Epoch milliseconds when this device joined (or created) the room.
   int get joined => _json['joined'] is num ? (_json['joined'] as num).toInt() : 0;
 
+  /// By the number of the message: how much of its file is here in percent, or -1 when it made place for
+  /// newer ones. Files that are not in it are here.
+  Map get files => _json['files'] is Map ? _json['files'] : const {};
+
   /// The number of the last chat message.
   int get lastChat => _json['chat'] ?? 0;
 
@@ -185,12 +189,16 @@ class RoomMessage {
   final String text;
   final bool mine;
   final DateTime at;
+  final MessageFile? file;
   RoomMessage(Map<String, dynamic> j)
       : id = j['id'] ?? 0,
         name = j['name'] ?? '',
         text = j['text'] ?? '',
         mine = j['me'] == true,
+        file = MessageFile.from(j['file']),
         at = DateTime.fromMillisecondsSinceEpoch((j['at'] ?? 0) * 1000);
+
+  String get summary => DeviceMessage(id, at, text, file: file).summary;
 }
 
 enum LanRoomSort {
@@ -727,7 +735,7 @@ class LanModel {
     final others = news.where((m) => !m.mine && m.id > read).toList();
     unread[r.rid] = (unread[r.rid] ?? 0) + others.length;
     if (tell && others.isNotEmpty) {
-      notifyUser(r.name, '${others.last.name}: ${others.last.text}',
+      notifyUser(r.name, '${others.last.name}: ${others.last.summary}',
           () => showRoomChat(r.rid));
     }
   }
@@ -740,6 +748,24 @@ class LanModel {
       read[rid] = all.last.id;
       bind.mainSetLocalOption(key: _optionChatRead, value: jsonEncode(read));
     }
+  }
+
+  /// Returns an error message, or null when the file is with the room.
+  Future<String?> sendFile(String rid, String path) async {
+    final reply = await messageFile({'do': 'put', 'rid': rid, 'path': path});
+    if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
+    await refresh();
+    return null;
+  }
+
+  /// Copies the file of a message into a folder.
+  Future<({String? path, String? error})> saveFile(
+      String rid, int id, String dir) async {
+    final reply =
+        await messageFile({'do': 'get', 'rid': rid, 'id': id, 'dir': dir});
+    return reply['ok'] == true
+        ? (path: reply['path'] as String?, error: null)
+        : (path: null, error: translate(reply['error'] ?? 'Failed'));
   }
 
   /// Returns an error message, or null when the room has it.

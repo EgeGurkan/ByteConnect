@@ -915,6 +915,85 @@ pub fn run_exe_direct(
     }
 }
 
+/// Starts a program with the rights of the signed-in user, also from a process with administrator
+/// rights. A window that keeps those rights cannot be brought up by a normal start of the program.
+fn run_exe_as_shell_user(exe: &str, arg: &[&str]) -> ResultType<()> {
+    use winapi::um::{
+        handleapi::CloseHandle,
+        processthreadsapi::{OpenProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW},
+        securitybaseapi::DuplicateTokenEx,
+        winbase::CreateProcessWithTokenW,
+        winnt::{
+            SecurityImpersonation, TokenPrimary, MAXIMUM_ALLOWED, PROCESS_QUERY_LIMITED_INFORMATION,
+            TOKEN_DUPLICATE,
+        },
+        winuser::{GetShellWindow, GetWindowThreadProcessId},
+    };
+    let mut line = wide_string(&format!("\"{}\" {}", exe, arg.join(" ")));
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), &mut pid);
+        if pid == 0 {
+            bail!("No desktop");
+        }
+        let shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if shell.is_null() {
+            bail!("The desktop: {}", io::Error::last_os_error());
+        }
+        let mut theirs = std::ptr::null_mut();
+        let mut token = std::ptr::null_mut();
+        let mut ok = OpenProcessToken(shell, TOKEN_DUPLICATE, &mut theirs) != 0;
+        if ok {
+            ok = DuplicateTokenEx(
+                theirs,
+                MAXIMUM_ALLOWED,
+                std::ptr::null_mut(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut token,
+            ) != 0;
+        }
+        if ok {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = std::mem::size_of::<STARTUPINFOW>() as _;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            ok = CreateProcessWithTokenW(
+                token,
+                0,
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &mut si,
+                &mut pi,
+            ) != 0;
+            if ok {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+        let error = io::Error::last_os_error();
+        for h in [token, theirs, shell] {
+            if !h.is_null() {
+                CloseHandle(h);
+            }
+        }
+        if !ok {
+            bail!("Failed to start as the user: {}", error);
+        }
+    }
+    Ok(())
+}
+
+/// After an update, which has administrator rights.
+fn start_again(exe: &str, arg: &[&str]) {
+    if let Err(e) = run_exe_as_shell_user(exe, arg) {
+        log::error!("{e}");
+        allow_err!(run_exe_direct(exe, arg.to_vec(), false));
+    }
+}
+
 pub fn run_exe_in_cur_session(
     exe: &str,
     arg: Vec<&str>,
@@ -3828,7 +3907,7 @@ taskkill /F /IM {app_name}.exe{filter}
                             allow_err!(run_exe_in_session(&exe, vec!["--tray"], s, true));
                         } else if !spawned_non_root_tray {
                             // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, vec!["--tray"], false));
+                            start_again(&exe, &["--tray"]);
                             spawned_non_root_tray = true;
                         }
                     }
@@ -3848,7 +3927,7 @@ taskkill /F /IM {app_name}.exe{filter}
                             allow_err!(run_exe_in_session(&exe, main_window_args.clone(), s, true));
                         } else if !spawned_non_root_main {
                             // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, main_window_args.clone(), false));
+                            start_again(&exe, &main_window_args);
                             spawned_non_root_main = true;
                         }
                     }

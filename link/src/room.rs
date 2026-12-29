@@ -4,7 +4,10 @@
 //!
 //! Every member has a copy of the room. Members that meet even out their copies, and the newest
 //! change counts, so the room needs no computer that has to be on, also not the one that opened it.
-use crate::keys::{canonical, digest, now_ms, random_hex, room_pass};
+use crate::{
+    book::{clean_name, FileInfo, MAX_FILE},
+    keys::{canonical, digest, now_ms, random_hex, room_pass},
+};
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
@@ -20,6 +23,7 @@ const MAX_ASKS: usize = 20;
 const ASK_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
 const KEPT_LINES: usize = 500;
 const MAX_LINE: usize = 4000;
+const FILES_OF_ROOM: u64 = 500 << 20;
 /// A time from the far future would never be replaced again.
 const MAX_AHEAD_MS: u64 = 24 * 3600 * 1000;
 /// Rooms use 10.201.1.0/24 to 10.201.254.0/24.
@@ -125,6 +129,34 @@ pub struct Line {
     pub name: String,
     pub at: u64,
     pub text: String,
+    /// What is in it comes from whichever member has it, see `files.rs`. `gone` is about this device only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileInfo>,
+}
+
+impl Line {
+    /// The name of its file on the disk.
+    pub fn key(&self, rid: &str) -> String {
+        format!("r{}-{}", rid.get(..15).unwrap_or_default(), self.id)
+    }
+
+    fn is_fine(&self) -> bool {
+        let hex = |t: &str| t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        self.id.len() == 24
+            && hex(&self.id)
+            && self.at <= now_ms() + MAX_AHEAD_MS
+            && !self.text.trim().is_empty()
+            && self.text.chars().count() <= MAX_LINE
+            && self.name.chars().count() <= 40
+    }
+
+    fn cleaned(mut self) -> Self {
+        self.file = self.file.filter(|f| f.size > 0 && f.size <= MAX_FILE && f.sha.len() == 64);
+        if let Some(f) = &mut self.file {
+            (f.name, f.gone) = (clean_name(&f.name), false);
+        }
+        self
+    }
 }
 
 fn default_discoverable() -> Field<bool> {
@@ -364,6 +396,15 @@ impl Room {
     }
 
     pub fn say(&mut self, key: &str, text: &str) -> Res<Line> {
+        self.say_with(key, text, random_hex(12), None)
+    }
+
+    /// A version that knows no files in rooms shows the name.
+    pub fn say_file(&mut self, key: &str, id: String, file: FileInfo) -> Res<Line> {
+        self.say_with(key, &format!("📎 {}", file.name), id, Some(file))
+    }
+
+    fn say_with(&mut self, key: &str, text: &str, id: String, file: Option<FileInfo>) -> Res<Line> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_LINE {
             return Err("Mesaj boş ya da çok uzun".into());
@@ -374,7 +415,7 @@ impl Room {
         }
         let name = self.members.get(key).map(|m| m.name.v.clone()).unwrap_or_default();
         let at = now.max(self.chat.last().map_or(0, |l| l.at + 1));
-        let line = Line { id: random_hex(12), who: key.into(), name, at, text: text.into() };
+        let line = Line { id, who: key.into(), name, at, text: text.into(), file };
         self.chat.push(line.clone());
         self.trim_chat();
         Ok(line)
@@ -382,18 +423,10 @@ impl Room {
 
     /// Merges a single live-pushed chat line from a member without transferring the full room.
     pub fn merge_line(&mut self, line: Line) -> bool {
-        let latest = now_ms() + MAX_AHEAD_MS;
-        if !self.has(&line.who)
-            || line.id.len() != 24
-            || line.at > latest
-            || line.text.trim().is_empty()
-            || line.text.chars().count() > MAX_LINE
-            || line.name.chars().count() > 40
-            || self.chat.iter().any(|l| l.id == line.id)
-        {
+        if !self.has(&line.who) || !line.is_fine() || self.chat.iter().any(|l| l.id == line.id) {
             return false;
         }
-        self.chat.push(line);
+        self.chat.push(line.cleaned());
         self.trim_chat();
         true
     }
@@ -402,6 +435,18 @@ impl Room {
         self.chat.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         let too_many = self.chat.len().saturating_sub(KEPT_LINES);
         self.chat.drain(..too_many);
+    }
+
+    /// The oldest files of the room make place for one of this size.
+    pub fn make_room(&mut self, size: u64) {
+        loop {
+            let used: u64 = self.chat.iter().filter_map(|l| l.file.as_ref()).filter(|f| !f.gone).map(|f| f.size).sum();
+            if used + size <= FILES_OF_ROOM {
+                return;
+            }
+            let Some(f) = self.chat.iter_mut().filter_map(|l| l.file.as_mut()).find(|f| !f.gone) else { return };
+            f.gone = true;
+        }
     }
 
     /// Where the member itself says it is. Returns whether that is news.
@@ -480,10 +525,14 @@ impl Room {
             }
         }
         let known: BTreeSet<String> = self.chat.iter().map(|l| l.id.clone()).collect();
-        let news = o.chat.into_iter().filter(|l| {
-            !known.contains(&l.id) && l.id.len() == 24 && l.at <= latest && l.text.chars().count() <= MAX_LINE && l.name.chars().count() <= 40
-        });
-        self.chat.extend(news.take(KEPT_LINES).collect::<Vec<_>>());
+        let (old, news): (Vec<Line>, Vec<Line>) = o.chat.into_iter().filter(Line::is_fine).map(Line::cleaned).partition(|l| known.contains(&l.id));
+        // It may have come by a member whose version drops the file.
+        for l in old.into_iter().filter(|l| l.file.is_some()) {
+            if let Some(mine) = self.chat.iter_mut().find(|m| m.id == l.id && m.file.is_none() && m.who == l.who) {
+                mine.file = l.file;
+            }
+        }
+        self.chat.extend(news.into_iter().take(KEPT_LINES));
         self.trim_chat();
         self.settle_hosts();
     }

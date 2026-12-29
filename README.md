@@ -28,6 +28,7 @@ Byte Connect is built on the source code of [RustDesk](https://github.com/rustde
 - [LAN Bridge: virtual LAN rooms](#lan-bridge-virtual-lan-rooms)
 - [Remote Desktop (RDP)](#remote-desktop-rdp)
 - [Messages](#messages)
+- [Calls and shared screens](#calls-and-shared-screens)
 - [Staying reachable](#staying-reachable)
 - [During a session](#during-a-session)
 - [Security](#security)
@@ -74,7 +75,7 @@ The app updates itself from the [latest release](https://github.com/EgeGurkan/By
 | **Windows, single file** | The file replaces itself and starts again. |
 | **Android** | The app downloads the new version by itself and starts the installation. The first time, Android asks you to allow *Install unknown apps* for Byte Connect. Android 12 and newer then update without a question; Xiaomi phones and older versions want one tap on *Update*, and Google Play Protect may scan the new version first. |
 
-- An update never starts during a session. On Windows the window comes back as it was: open, minimized or in the notification area.
+- An update never starts during a session or a call, while a chat is open or a file is on its way, or within 30 seconds after you clicked or typed in the app. On Windows the window comes back as it was: open, minimized or in the notification area.
 - Every download is compared with a list that is signed with an Ed25519 key. A file that was changed on the way, or on GitHub, is refused.
 - Turn it off under *Settings › General › Updates*. *Check for Updates* on the same page looks right away.
 - The check is a plain request to GitHub. It sends no ID and no other information about the device.
@@ -154,7 +155,28 @@ Devices that know each other, and members of the same room, can write to each ot
 - **Sent, received, read:** under every message to a device you see how far it came. It counts as read when the other user has the chat in front of them.
 - **Files:** the paper clip sends files of up to 100 MB each, and on Windows you can also drop them on the chat. A transfer that was cut off goes on where it stopped. A tap on a file saves it to your Downloads folder once, nothing is opened by itself. When a file of that name is there already, the new one is called `name - ByteConnect`. When the files of one device take more than 500 MB, or all of them more than 1 GB, the oldest make room.
 
-Both work between two devices. The chat of a room has only text, and an older version on the other side takes no files.
+- **Voice messages:** the microphone button records up to 10 minutes. Play them at 1 to 5 times the speed without a higher voice, and tap the wave to jump.
+- **Emoji:** the button beside the text field, in every chat.
+
+All of it works in the chat of a room too. There, every member keeps the files and fetches them from whichever member has them, up to 500 MB for each room. An older version sees only the name of a file in a room.
+
+## Calls and shared screens
+
+The chat of a device and of a room has buttons for a **voice call**, a **video call** and **sharing a screen**.
+
+- **It rings** on the other devices, with *Join* and *Decline*. In a room anybody can come in later, as long as the call goes on.
+- **It goes on** when you close the chat or use another app. A green bar leads back; only the red button ends it for you.
+- **Share** a whole screen or one window on Windows, and the screen or, on Android 14 and newer, one app on Android. Choose the resolution and up to 240 pictures a second; what your screen does not have cannot be chosen. The sound can go along and be turned off and on meanwhile (Android 10 and newer). The voices of the call are left out of it.
+- **Several people** can share at once. In a room you choose whose screen you watch, beside each other. Each can fill the screen, or go into a small window that stays on top.
+- **How fast it gets** depends on the devices and the network. Every device sends its picture to each of the others by itself, so with many viewers choose less, and a slow relay is enough for voices only.
+- **Sound:** *Settings → Sound and picture* has the microphone, speaker and camera of every call, how loud both sides are, and a threshold below which your microphone is silent. *Test* plays your own voice back as the others would hear it. The same settings in a call change only that call. On Windows voice messages and the sound of a remote session use the same microphone and speaker.
+- **Noise suppression:** off, WebRTC (as before), a noise gate, RNNoise, GTCRN or DeepFilterNet. It works on your device, nothing is sent anywhere for it. A device that is too slow for one of the last two changes to RNNoise by itself.
+- **People:** a tap on a name in the call makes that person louder, quieter or mute, only for you. The headphones button turns off everybody and your microphone.
+- **In the background:** voice and shared screen go on when the phone is locked or another app is open, and when the window on Windows is minimized or in the notification area. The camera pauses until you are back. Android 15 and newer may end a shared screen when the phone locks.
+- **A green dot** marks a room or device with a call. It blinks while you have not taken it.
+- **Private:** voice and picture go over the same connection as everything else, encrypted from device to device and once more by WebRTC. Nobody in between can listen, and no member learns the address of another one from a call.
+
+Android asks for the microphone and the camera with the first call. A phone rings while Byte Connect is running, also in the background.
 
 ## Staying reachable
 
@@ -217,13 +239,14 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 |---|---|
 | `client/` | The app, based on RustDesk (Rust, Flutter) |
 | `link/` | Connections between the devices, built on iroh |
+| `noise/` | Noise suppression of the calls |
 | `lan/` | Network of the LAN rooms, built on EasyTier |
 | `rdp/` | Remote Desktop sessions, built on IronRDP |
 | `scripts/` | Build and release scripts (Windows) |
 | `licenses/` | Licenses of the bundled components and libraries |
 | `third_party/` | Changes to the Flutter SDK, and the Windows drivers for the build (`windows/`, not in this repository) |
 
-**Tools:** Rust 1.75 (`client/`) and stable (`link/`, `lan/`, `rdp/`), `cargo-ndk`, Flutter 3.24.5, LLVM 15, vcpkg, Visual Studio 2022 with C++, Android SDK with NDK r28c, JDK 17, Python 3 with `brotli` and `cryptography`. The scripts look for them in the folder of `BYTECONNECT_TOOLS` (default `C:\rdbuild`); the exact places are in [`scripts/env.ps1`](scripts/env.ps1).
+**Tools:** Rust 1.75 (`client/`) and stable (`link/`, `lan/`, `rdp/`, `noise/`), `cargo-ndk`, Flutter 3.24.5, LLVM 15, vcpkg, Visual Studio 2022 with C++, Android SDK with NDK r28c, JDK 17, Python 3 with `brotli` and `cryptography`. The scripts look for them in the folder of `BYTECONNECT_TOOLS` (default `C:\rdbuild`); the exact places are in [`scripts/env.ps1`](scripts/env.ps1).
 
 **Before the first build**
 
@@ -237,7 +260,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 
 ```powershell
 .\scripts\build_all.ps1             # dist\ByteConnect.exe and the two APKs
-.\scripts\build_all.ps1 -NoEngine   # when link/, lan/ and rdp/ did not change
+.\scripts\build_all.ps1 -NoEngine   # when link/, lan/, rdp/ and noise/ did not change
 .\scripts\link.ps1 test             # tests of the connection engine
 .\scripts\rdp.ps1 test              # tests of the Remote Desktop sessions
 ```
@@ -262,6 +285,8 @@ A fork needs its own update key and repository: change `UPDATE_REPO_OWNER` and `
 | [libyuv](https://chromium.googlesource.com/libyuv/libyuv) | 1857 | Color conversion |
 | [Wintun](https://www.wintun.net/) | 0.14.1 | Virtual network card on Windows |
 | [RustCrypto SPAKE2](https://github.com/RustCrypto/PAKEs) | 0.4.0 | Proving the password |
+| [GTCRN](https://github.com/Xiaobin-Rong/gtcrn), [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [nnnoiseless](https://github.com/jneem/nnnoiseless) | 3 / 0.5 | Noise suppression |
+| [WebRTC](https://webrtc.org) through [flutter_webrtc](https://github.com/flutter-webrtc/flutter-webrtc) | m150 / 1.8.0, slightly changed | Calls and shared screens |
 | [Flutter](https://flutter.dev) | 3.24.5, slightly changed | Interface |
 | Amyuni `usbmmidd` | v2 | Virtual display on Windows, made by [Amyuni Technologies Inc.](https://www.amyuni.com) |
 

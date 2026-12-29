@@ -1674,7 +1674,7 @@ async fn a_file_goes_on_where_it_was_cut_off_and_a_wrong_one_is_dropped() {
     s.reset(1u32.into()).unwrap();
     drop(r);
     let mut again = None;
-    for _ in 0..40 {
+    for _ in 0..15 {
         let t = a.ask(&c, "file", offer(&mid, &sha)).await.unwrap();
         if t.2["ok"] == true {
             again = Some(t);
@@ -1832,4 +1832,178 @@ async fn notes_that_cannot_be_written_leave_the_network_alone() {
     println!("fresh starts of the network in 40 seconds: {n}");
     assert!(n <= 1);
     assert_eq!(blocking(&a, json!({ "op": "status" }))["online"], true);
+}
+
+/// A picture that is far too much for the network must not end the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "alone, because the others beside it would come too late: scripts/link.ps1 test does it at the end"]
+async fn a_large_picture_leaves_room_for_the_questions_of_the_call() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "tablet") && sees(&b, "pc")).await;
+    let call = "00ff00ff00ff00aa";
+    let open = |d: &Dev, node: String| blocking(d, json!({ "op": "call-open", "node": node, "call": call }))["port"].as_u64().unwrap();
+    let (pa, pb) = (open(&a, b.node()), open(&b, a.node()));
+    let socket = |port: u64| async move {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        s.connect(("127.0.0.1", port as u16)).await.unwrap();
+        Arc::new(s)
+    };
+    let (sa, sb) = (socket(pa).await, socket(pb).await);
+    let stun = |kind: u16, n: u8| {
+        let mut p = kind.to_be_bytes().to_vec();
+        p.extend([0, 0, 0x21, 0x12, 0xa4, 0x42]);
+        p.extend([n; 12]);
+        p
+    };
+    sb.send(&[0x80, 1]).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    // About 70 Mbit in a second, more than a picture has.
+    let flood = {
+        let sa = sa.clone();
+        tokio::spawn(async move {
+            let mut p = vec![7u8; 1200];
+            p[0] = 0x80;
+            loop {
+                for _ in 0..15 {
+                    sa.send(&p).await.ok();
+                }
+                sleep(Duration::from_millis(2)).await;
+            }
+        })
+    };
+    let answers = {
+        let sb = sb.clone();
+        tokio::spawn(async move {
+            let mut b = vec![0; 2048];
+            let mut seen = 0;
+            while let Ok(n) = sb.recv(&mut b).await {
+                seen += (n == 20 && b[0] == 0) as u32;
+                if seen == 25 {
+                    break;
+                }
+            }
+            seen
+        })
+    };
+    for n in 0..35 {
+        sa.send(&stun(1, n)).await.unwrap();
+        sleep(Duration::from_millis(50)).await;
+    }
+    flood.abort();
+    assert_eq!(timeout(Duration::from_secs(3), answers).await.expect("too few of the questions came").unwrap(), 25);
+
+    // The app over there begins anew on another socket. A question from here finds it.
+    let new = socket(pb).await;
+    new.send(&stun(1, 200)).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+    sa.send(&stun(1, 201)).await.unwrap();
+    let mut buf = vec![0; 2048];
+    assert_eq!(timeout(Duration::from_secs(2), new.recv(&mut buf)).await.expect("the new socket hears nothing").unwrap(), 20);
+    assert_eq!(buf[8], 201);
+}
+
+/// What two apps on different devices see of a call: ports of their own device that lead to each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_rings_at_once_and_its_packets_pass() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("tablet")).await);
+    meet(&a, &b).await;
+    until("the two see each other", || sees(&a, "tablet") && sees(&b, "pc")).await;
+    let waits = {
+        let b = b.e.clone();
+        let rt = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || rt.block_on(b.call(json!({ "op": "signals", "after": 0, "wait": 9000 }))))
+    };
+    sleep(Duration::from_millis(300)).await;
+    let t = Instant::now();
+    let said = a.call(json!({ "op": "signal", "to": "tablet", "v": { "t": "ring" } })).await;
+    assert_eq!((said["ok"].clone(), said["node"].clone()), (json!(true), json!(b.node())));
+    let came = waits.await.unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1));
+    assert_eq!((came["data"][0]["v"]["t"].clone(), came["data"][0]["id"].clone(), came["data"][0]["node"].clone()), (json!("ring"), json!("pc"), json!(a.node())));
+    // What the app has taken does not come again, and waiting ends by itself.
+    let rest = b.call(json!({ "op": "signals", "after": came["last"], "wait": 200 })).await;
+    assert_eq!(rest["data"], json!([]));
+
+    let call = "00ff00ff00ff00ff";
+    let open = |d: &Dev, node: String| blocking(d, json!({ "op": "call-open", "node": node, "call": call }));
+    let (pa, pb) = (open(&a, b.node()), open(&b, a.node()));
+    assert_eq!((pa["ok"].clone(), open(&a, b.node())["port"].clone()), (json!(true), pa["port"].clone()));
+    let socket = |port: &Value| {
+        let to = format!("127.0.0.1:{port}");
+        async move {
+            let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            s.connect(to).await.unwrap();
+            s
+        }
+    };
+    let (sa, sb) = (socket(&pa["port"]).await, socket(&pb["port"]).await);
+    let mut buf = vec![0; 2048];
+    sb.send(&[0x80, 1]).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    // Also one that is longer than the network takes at once.
+    for n in [3usize, 900, 1300, 1460] {
+        let p: Vec<u8> = (0..n).map(|i| if i == 0 { 0x80 } else { i as u8 }).collect();
+        let mut got = 0;
+        for _ in 0..10 {
+            sa.send(&p).await.unwrap();
+            if let Ok(Ok(m)) = timeout(Duration::from_millis(400), sb.recv(&mut buf)).await {
+                assert_eq!(&buf[..m], &p[..]);
+                got += 1;
+            }
+        }
+        assert!(got >= 9, "{got} of 10 with {n} bytes");
+    }
+    sb.send(&[0x80, 9]).await.unwrap();
+    while timeout(Duration::from_secs(2), sa.recv(&mut buf)).await.unwrap().unwrap() != 2 || buf[1] != 9 {}
+    // After the end nothing passes.
+    a.call(json!({ "op": "call-close", "call": call })).await;
+    b.call(json!({ "op": "call-close", "call": call })).await;
+    sa.send(&[0x80, 7]).await.ok();
+    assert!(!matches!(timeout(Duration::from_millis(600), sb.recv(&mut buf)).await, Ok(Ok(_))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_cannot_ring() {
+    let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
+    hear(&a, &b).await;
+    a.call(json!({ "op": "add", "id": "phone" })).await;
+    until("the phone is there", || sees(&a, "phone")).await;
+    assert_eq!(a.call(json!({ "op": "signal", "to": "phone", "v": {} })).await["error"], "stranger");
+    assert_eq!(b.call(json!({ "op": "signals", "after": 0 })).await["data"], json!([]));
+    assert_eq!(b.call(json!({ "op": "call-open", "node": a.node(), "call": "00ff00ff00ff00ff" })).await["ok"], Value::Null);
+}
+
+/// Three members, one of which comes later: each gets the file from whoever has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_in_a_room_reaches_every_member() {
+    let (a, b, c) = (dev(settings("pc")).await, dev(settings("phone")).await, dev(settings("tablet")).await);
+    for (x, y) in [(&a, &b), (&a, &c), (&b, &c)] {
+        meet(x, y).await;
+    }
+    assert_eq!(room(&a, json!({ "do": "create", "room": "Ev", "password": "cokgizli1" }))["error"], Value::Null);
+    let rid = room(&a, json!({ "do": "status" }))["rooms"][0]["rid"].as_str().unwrap().to_owned();
+    for (d, id) in [(&b, "phone"), (&c, "tablet")] {
+        room(&a, json!({ "do": "invite", "rid": rid, "target": id }));
+        come_in(d).await;
+    }
+    for d in [&a, &b, &c] {
+        until("all are in", || members(d).len() == 3).await;
+    }
+    let body: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    let (r, _) = at_the_entry(&a, json!({ "put": { "rid": rid, "name": "../voice-1.ogg", "size": body.len() } }), &body).await;
+    assert_eq!(r["ok"], true);
+    let line = |d: &Dev| {
+        let all = room(d, json!({ "do": "chat", "rid": rid, "after": 0 }));
+        all["messages"].as_array().and_then(|m| m.last().cloned()).unwrap_or_default()
+    };
+    for d in [&b, &c] {
+        until("the line is there", || line(d)["file"]["name"] == "voice-1.ogg").await;
+        let n = line(d)["id"].to_string();
+        until("the file is there", || room(d, json!({ "do": "status" }))["rooms"][0]["files"].get(&n).is_none()).await;
+        let (r, got) = at_the_entry(d, json!({ "get": { "rid": rid, "line": line(d)["id"] } }), &[]).await;
+        assert_eq!((r["ok"].clone(), got == body), (json!(true), true));
+    }
+    // Who sent it is away. The next one still gets it when somebody else has it.
+    assert_eq!(files_on_disk(&b).len(), 1);
 }

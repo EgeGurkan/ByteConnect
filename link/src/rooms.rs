@@ -369,6 +369,9 @@ impl Engine {
         if op == "join" {
             return self.join_called(c, v, key, name, place, s, r).await;
         }
+        if op == "file" {
+            return self.room_file_called(c, &key, &v, s).await;
+        }
         let reply = match op {
             "chat" => {
                 let line: Option<Line> = serde_json::from_value(v["line"].clone()).ok();
@@ -384,6 +387,8 @@ impl Engine {
                 }
                 if added {
                     self.news();
+                    // A file that belongs to it is fetched at once.
+                    self.tend_room_files();
                 }
                 json!({ "ok": true })
             }
@@ -684,7 +689,7 @@ impl Engine {
 
     // ---- keeping the copies alike ----
 
-    async fn member_link(self: &Arc<Self>, p: &Place) -> Res<Connection> {
+    pub(crate) async fn member_link(self: &Arc<Self>, p: &Place) -> Res<Connection> {
         let node: EndpointId = p.node.parse().map_err(|_| "offline")?;
         let mut hints: Vec<String> = p.home.iter().map(|h| format!("{h}:{PORT}")).collect();
         if let Some(d) = self.book.lock().unwrap().by_node(&p.node) {
@@ -768,6 +773,7 @@ impl Engine {
             tokio::spawn(async move { me.invite(&rid, &id, false).await });
         }
         self.tend_notes();
+        self.tend_room_files();
         for a in asking {
             let me = self.clone();
             tokio::spawn(async move {
@@ -1237,7 +1243,7 @@ impl Engine {
                 r.open_asks().map(|(k, a)| json!({ "id": number(k), "name": a.name, "device": a.place.device, "at": a.asked / 1000,
                     "other": r.looks_like_another(k, a) || is_known_as_another(&known, k, a) })).collect();
             json!({ "rid": r.rid, "name": r.name.v, "ip": format!("{}/24", r.ip(&mine)), "members": members, "requests": requests,
-                "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off, "discoverable": r.discoverable.v,
+                "files": self.missing_files(r, lines), "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off, "discoverable": r.discoverable.v,
                 "joined": r.members.get(&mine).map_or(0, |me| me.joined) })
         });
         let invited: Vec<Value> = {
@@ -1522,35 +1528,8 @@ impl Engine {
             "say" | "chat" => {
                 if op == "say" {
                     let text = v["text"].as_str().unwrap_or_default();
-                    let mine = self.my_key();
-                    let pushed = {
-                        let mut m = self.mine.lock().unwrap();
-                        let res = m.meant(&rid).and_then(|i| {
-                            let line = m.rooms[i].room.say(&mine, text)?;
-                            let actual_rid = m.rooms[i].room.rid.clone();
-                            let live: Vec<Connection> = m.rooms[i]
-                                .room
-                                .inside()
-                                .filter(|(k, _)| **k != mine)
-                                .filter_map(|(_, mem)| mem.place.node.parse().ok().and_then(|n| self.live(n)))
-                                .collect();
-                            Ok((actual_rid, line, live))
-                        });
-                        m.number_lines();
-                        res
-                    };
-                    match pushed {
-                        Ok((actual_rid, line, live)) => {
-                            self.news();
-                            for c in live {
-                                let (me, actual_rid, line) = (self.clone(), actual_rid.clone(), line.clone());
-                                tokio::spawn(async move {
-                                    let req = json!({ "op": "chat", "who": me.who(), "rid": actual_rid, "line": line });
-                                    me.ask(&c, "room", req).await.ok();
-                                });
-                            }
-                        }
-                        Err(e) => return error(&e),
+                    if let Err(e) = self.say_in_room(&rid, |r, me| r.say(me, text)) {
+                        return error(&e);
                     }
                 }
                 self.chat(&rid, v["after"].as_u64().unwrap_or(0))
@@ -1580,6 +1559,83 @@ impl Engine {
                 }
             }
             _ => error("Failed"),
+        }
+    }
+
+    /// Adds a line of this device to the chat, and tells the members who are there.
+    pub(crate) fn say_in_room(self: &Arc<Self>, rid: &str, say: impl FnOnce(&mut Room, &str) -> Res<Line>) -> Res<()> {
+        let mine = self.my_key();
+        let (rid, line, live) = {
+            let mut m = self.mine.lock().unwrap();
+            let i = m.meant(rid)?;
+            let room = &mut m.rooms[i].room;
+            let line = say(room, &mine)?;
+            let others = room.inside().filter(|(k, _)| **k != mine);
+            let live: Vec<Connection> = others.filter_map(|(_, o)| self.live(o.place.node.parse().ok()?)).collect();
+            let rid = room.rid.clone();
+            m.number_lines();
+            (rid, line, live)
+        };
+        self.news();
+        for c in live {
+            let (me, rid, line) = (self.clone(), rid.clone(), line.clone());
+            tokio::spawn(async move {
+                let req = json!({ "op": "chat", "who": me.who(), "rid": rid, "line": line });
+                me.ask(&c, "room", req).await.ok();
+            });
+        }
+        Ok(())
+    }
+
+    /// The ID of the room that the app means.
+    pub(crate) fn which_room(&self, rid: &str) -> Res<String> {
+        let m = self.mine.lock().unwrap();
+        m.meant(rid).map(|i| m.rooms[i].room.rid.clone())
+    }
+
+    pub(crate) fn place_of(&self, node: &str) -> Place {
+        let m = self.mine.lock().unwrap();
+        let found = m.rooms.iter().flat_map(|s| s.room.inside()).find(|(_, m)| m.place.node == node);
+        found.map_or_else(|| Place { node: node.into(), ..Default::default() }, |(_, m)| m.place.clone())
+    }
+
+    /// All lines with a file that this device wants to have, and the members who may have it.
+    pub(crate) fn lines_with_files(&self) -> Vec<(String, Line, Vec<EndpointId>)> {
+        let mine = self.my_key();
+        let m = self.mine.lock().unwrap();
+        let mut all = vec![];
+        for r in m.rooms.iter().map(|s| &s.room) {
+            let mut nodes: Vec<(bool, EndpointId)> = vec![];
+            for l in r.chat.iter().filter(|l| l.file.as_ref().map_or(false, |f| !f.gone)) {
+                nodes.clear();
+                nodes.extend(r.inside().filter(|(k, _)| **k != mine).filter_map(|(k, o)| Some((*k != l.who, o.place.node.parse().ok()?))));
+                // Who sent it has it for sure.
+                nodes.sort_by_key(|n| n.0);
+                all.push((r.rid.clone(), l.clone(), nodes.iter().map(|n| n.1).collect()));
+            }
+        }
+        all
+    }
+
+    /// A line of a room, for a member that was there already when it was said.
+    pub(crate) fn line_for(&self, rid: &str, id: &str, key: &str) -> Option<Line> {
+        let mut m = self.mine.lock().unwrap();
+        let r = &m.slot(rid)?.room;
+        let since = r.members.get(key).filter(|m| m.is_in())?.joined;
+        r.chat.iter().find(|l| l.id == id && l.at >= since).cloned()
+    }
+
+    /// The line with this number on this device.
+    pub(crate) fn line_number(&self, rid: &str, n: u64) -> Option<Line> {
+        let mut m = self.mine.lock().unwrap();
+        let s = m.slot(rid)?;
+        let id = &s.lines.iter().find(|l| l.0 == n)?.1;
+        s.room.chat.iter().find(|l| l.id == *id).cloned()
+    }
+
+    pub(crate) fn room_for_file(&self, rid: &str, size: u64) {
+        if let Some(s) = self.mine.lock().unwrap().slot(rid) {
+            s.room.make_room(size);
         }
     }
 
@@ -1656,7 +1712,7 @@ impl Engine {
             .filter(|(n, _)| *n > after)
             .filter_map(|(n, id)| {
                 let l = r.chat.iter().find(|l| l.id == *id)?;
-                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine }))
+                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine, "file": l.file }))
             })
             .collect();
         json!({ "ok": true, "messages": all[all.len().saturating_sub(200)..] })

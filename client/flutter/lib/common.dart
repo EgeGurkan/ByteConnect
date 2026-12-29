@@ -1043,6 +1043,7 @@ class CustomAlertDialog extends StatelessWidget {
       this.actions,
       this.contentPadding,
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
+      this.insetPadding,
       this.onSubmit,
       this.onCancel})
       : super(key: key);
@@ -1053,6 +1054,9 @@ class CustomAlertDialog extends StatelessWidget {
   final List<Widget>? actions;
   final double? contentPadding;
   final BoxConstraints contentBoxConstraints;
+
+  /// How far it stays away from the edges of the window, when not as far as others.
+  final EdgeInsets? insetPadding;
   final Function()? onSubmit;
   final Function()? onCancel;
 
@@ -1092,6 +1096,8 @@ class CustomAlertDialog extends StatelessWidget {
       },
       child: _blurBehind(AlertDialog(
           scrollable: true,
+          insetPadding: insetPadding ??
+              const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
           title: title,
           content: ConstrainedBox(
             constraints: contentBoxConstraints,

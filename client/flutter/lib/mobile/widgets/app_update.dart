@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/utils/in_use.dart';
 import 'package:get/get.dart';
 
 /// Between 0 and 1 while the new version downloads, null while nothing happens.
@@ -53,8 +54,11 @@ bool mayUpdateByItself({
     url != promptedUrl &&
     (url != lastTried || sinceLastTry >= _retryAfter);
 
+/// Also while somebody works with the app: it would close under their hands.
 bool _inSession() =>
-    !stateGlobal.isInMainPage || gFFI.serverModel.clients.isNotEmpty;
+    !stateGlobal.isInMainPage ||
+    gFFI.serverModel.clients.isNotEmpty ||
+    appInUse();
 
 bool _inForeground() =>
     WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;

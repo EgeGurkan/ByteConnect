@@ -2779,6 +2779,10 @@ pub fn main_get_common(key: String) -> String {
     if let Some(request) = key.strip_prefix("link-file:") {
         return crate::link::file(request);
     }
+    #[cfg(not(any(target_os = "ios", target_os = "linux")))]
+    if let Some(request) = key.strip_prefix("voice:") {
+        return crate::voice::call(request);
+    }
     if let Some(login) = key.strip_prefix("seal-login:") {
         let secret = crate::ui_interface::get_option(crate::network_key::OPTION_NETWORK_KEY);
         return serde_json::from_str::<(String, String)>(login)

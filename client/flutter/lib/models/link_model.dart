@@ -17,6 +17,9 @@ import 'platform_model.dart';
 class LinkDevice {
   final String id;
 
+  /// Its public key, which stays when the ID changes.
+  final String node;
+
   /// What the device calls itself, and what the user of this device calls it.
   final String name;
   final String alias;
@@ -35,6 +38,7 @@ class LinkDevice {
 
   LinkDevice(Map<String, dynamic> j)
       : id = j['id'] ?? '',
+        node = j['node'] ?? '',
         name = j['name'] ?? '',
         alias = j['alias'] ?? '',
         user = j['user'] ?? '',

@@ -2,7 +2,9 @@ import 'dart:ui' as ui;
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/call_view.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
+import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/common/widgets/add_device.dart';
 import 'package:flutter_hbb/common/widgets/address_book.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
@@ -207,17 +209,19 @@ class _PeerTabPageState extends State<PeerTabPage>
                               BorderRadius.circular(kGlassControlRadius),
                         ),
                         child: Row(children: [
+                          if (t == PeerTabIndex.bridge.index) ...[
+                            CallDot(() => callModel.rooms, size: 8),
+                            // Somebody waits at the door of the room.
+                            if (lanModel.hasNews)
+                              Container(
+                                  width: 8,
+                                  height: 8,
+                                  margin: const EdgeInsets.only(right: 7),
+                                  decoration: const BoxDecoration(
+                                      color: Glass.error,
+                                      shape: BoxShape.circle)),
+                          ],
                           Icon(model.tabIcon(t), size: 19, color: color),
-                          // Somebody waits at the door of the room.
-                          if (t == PeerTabIndex.bridge.index &&
-                              lanModel.hasNews)
-                            Container(
-                                width: 7,
-                                height: 7,
-                                margin: const EdgeInsets.only(left: 4),
-                                decoration: const BoxDecoration(
-                                    color: Glass.error,
-                                    shape: BoxShape.circle)),
                           if (showName)
                             Text(model.tabTooltip(t),
                                     style: TextStyle(

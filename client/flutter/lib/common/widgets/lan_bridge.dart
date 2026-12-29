@@ -9,9 +9,11 @@ import 'package:get/get.dart';
 import '../../common.dart';
 import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
+import '../../models/call_model.dart';
 import '../../models/message_model.dart';
 import '../../utils/ping.dart';
 import 'add_device.dart';
+import 'call_view.dart';
 import 'device_messages.dart';
 import 'dialog.dart';
 import 'glass.dart';
@@ -343,6 +345,7 @@ class _Room extends StatelessWidget {
               memberOrder.mode == LanRoomSort.custom && otherMembers.length > 1;
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             _header(context, g, s.rooms.length > 1, folded, compactRoom),
+            CallStrip(CallPlace.room(r.rid)),
             if (!folded) ...[
               if (!compactRoom) _actions(g, entries),
               if (!lanModel.isOn(r) &&
@@ -476,6 +479,10 @@ class _Room extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(children: [
+          CallDot(() => [CallPlace.room(r.rid)]),
+          // What waits inside, while it does not show.
+          if (folded && (unread > 0 || r.requests.isNotEmpty))
+            Padding(padding: const EdgeInsets.only(right: 7), child: _dot()),
           Flexible(
               child: Text(r.name,
                   maxLines: 1,
@@ -491,9 +498,6 @@ class _Room extends StatelessWidget {
               tooltip: translate('Rename'),
               onPressed: () => _nameDialog('Room name', r.name,
                   (n) => _call('rename-room', {'room': n}))),
-          // What waits inside, while it does not show.
-          if (folded && (unread > 0 || r.requests.isNotEmpty))
-            Padding(padding: const EdgeInsets.only(left: 6), child: _dot()),
         ]),
         const SizedBox(height: 4),
         Row(children: [
@@ -653,7 +657,8 @@ class _Room extends StatelessWidget {
         child: Wrap(spacing: 8, runSpacing: 8, children: [
           for (final (i, (icon, text, onPressed)) in entries.indexed)
             _action(g, icon, text, onPressed,
-                strong: i == 0 || (i == 1 && r.requests.isNotEmpty)),
+                strong: i == 0 || (i == 1 && r.requests.isNotEmpty),
+                signs: _signs(i)),
         ]),
       );
 
@@ -699,7 +704,7 @@ class _Room extends StatelessWidget {
 
     if (isMobile) {
       final entries = _entries();
-      return clippedMenu(_popup(g, entries, iconBox));
+      return clippedMenu(_popup(g, entries, iconBox, signs: _signs));
     }
 
     final pref = lanModel.memberOrderOf(r.rid);
@@ -764,6 +769,7 @@ class _Room extends StatelessWidget {
                 value: i,
                 height: 38,
                 child: Row(children: [
+                  ..._signs(i),
                   Icon(icon,
                       size: 18,
                       color: i == entries.length - 1 ? Glass.error : g.textDim),
@@ -809,7 +815,7 @@ class _Room extends StatelessWidget {
 
   /// [entries] in a menu that opens under [button]. The last one is the one to be careful with.
   Widget _popup(Glass g, List<(IconData, String, VoidCallback)> entries,
-          Widget button) =>
+          Widget button, {List<Widget> Function(int)? signs}) =>
       PopupMenuButton<int>(
         tooltip: translate('More'),
         padding: EdgeInsets.zero,
@@ -820,6 +826,7 @@ class _Room extends StatelessWidget {
             PopupMenuItem(
                 value: i,
                 child: Row(children: [
+                  ...?signs?.call(i),
                   Icon(icon,
                       size: 20,
                       color: i == entries.length - 1 ? Glass.error : g.textDim),
@@ -836,8 +843,16 @@ class _Room extends StatelessWidget {
         child: button,
       );
 
+  /// Before the chat: there is a call, and something new to read. Before the requests: somebody waits.
+  List<Widget> _signs(int entry) => [
+        if (entry == 0) CallDot(() => [CallPlace.room(r.rid)], size: 8),
+        if (entry == 0 && (lanModel.unread[r.rid] ?? 0) > 0 ||
+            entry == 1 && r.requests.isNotEmpty)
+          Padding(padding: const EdgeInsets.only(right: 7), child: _dot()),
+      ];
+
   Widget _action(Glass g, IconData icon, String text, VoidCallback onPressed,
-          {bool strong = false}) {
+          {bool strong = false, List<Widget> signs = const []}) {
     final radius = concentricRadius(
       outerRadius: _lanCardRadius(),
       padding: 16,
@@ -854,6 +869,7 @@ class _Room extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
+            ...signs,
             Icon(icon, size: 17, color: strong ? g.accent : g.text),
             const SizedBox(width: 7),
             Text(text,
@@ -944,6 +960,9 @@ class _Room extends StatelessWidget {
       if (other && !compactMember)
         button(Icons.network_ping_rounded, 'Send ping', ping),
       if (hasDeviceId) ...[
+        if (m.node.isNotEmpty)
+          CallDot(() => [CallPlace.device(m.node)],
+              margin: const EdgeInsets.symmetric(horizontal: 4), size: 8),
         if (!compactMember)
           button(Icons.chat_bubble_outline_rounded, 'Send message',
               () => _write(m)),

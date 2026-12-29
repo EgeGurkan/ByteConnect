@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 import '../common.dart';
 import '../common/widgets/device_messages.dart';
 import '../common/widgets/floating_notice.dart';
+import '../common/widgets/voice_message.dart';
 import 'link_model.dart';
 import 'platform_model.dart';
 
@@ -24,7 +25,11 @@ class DeviceMessage {
       {this.mine = false, this.file});
 
   /// In a line of its own, such as in a notification.
-  String get summary => file == null ? text : '📎 ${file!.name}';
+  String get summary => file == null
+      ? text
+      : voiceLength(file) != null
+          ? '🎤 ${translate('voice-message')}'
+          : '📎 ${file!.name}';
 }
 
 class MessageFile {
@@ -39,6 +44,22 @@ class MessageFile {
 
 /// How far one of the own messages has come.
 enum MessageReceipt { sent, received, read }
+
+/// Files that go into the engine or out of it at the moment.
+int filesInHand = 0;
+
+Future<Map<String, dynamic>> messageFile(Map<String, dynamic> request) async {
+  filesInHand++;
+  try {
+    final reply =
+        await bind.mainGetCommon(key: 'link-file:${jsonEncode(request)}');
+    return Map<String, dynamic>.from(jsonDecode(reply));
+  } catch (_) {
+    return {};
+  } finally {
+    filesInHand--;
+  }
+}
 
 /// Messages with other devices. They go from one device to the other and nowhere else. A message to a
 /// device that is off waits here until the two meet.
@@ -195,19 +216,9 @@ class MessageModel {
         : MessageReceipt.received;
   }
 
-  static Future<Map<String, dynamic>> _file(Map<String, dynamic> request) async {
-    final reply =
-        await bind.mainGetCommon(key: 'link-file:${jsonEncode(request)}');
-    try {
-      return Map<String, dynamic>.from(jsonDecode(reply));
-    } catch (_) {
-      return {};
-    }
-  }
-
   /// Returns an error message, or null when the file is on its way.
   Future<String?> sendFile(String to, String path) async {
-    final reply = await _file({'do': 'put', 'to': to, 'path': path});
+    final reply = await messageFile({'do': 'put', 'to': to, 'path': path});
     if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
     await pull();
     Timer(_onItsWay + const Duration(seconds: 1), waiting.refresh);
@@ -216,7 +227,7 @@ class MessageModel {
 
   /// Copies the file of a message into a folder. Returns where it is, or an error message.
   Future<({String? path, String? error})> saveFile(int id, String dir) async {
-    final reply = await _file({'do': 'get', 'id': id, 'dir': dir});
+    final reply = await messageFile({'do': 'get', 'id': id, 'dir': dir});
     return reply['ok'] == true
         ? (path: reply['path'] as String?, error: null)
         : (path: null, error: translate(reply['error'] ?? 'Failed'));

@@ -190,7 +190,17 @@ class MainActivity : FlutterActivity() {
     private val isTv by lazy { packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }
     private val tvRemote = TvRemote { flutterMethodChannel?.invokeMethod("tv_back_held", null) }
 
+    /** Back on the first page closes the app. During a call it only goes behind the others. */
+    override fun popSystemNavigator(): Boolean =
+        if (CallService.talks) moveTaskToBack(true) else super.popSystemNavigator()
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (CallService.rings && (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+            // The first press only makes the ringing quiet.
+            CallService.ring(applicationContext, false)
+            return true
+        }
         if (FunctionRow.take(event)) return true
         if (isTv) tvRemote.take(event) { super.dispatchKeyEvent(it) }?.let { return it }
         val inSession = keyTarget === this
@@ -538,6 +548,19 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "is_tv" -> result.success(isTv)
+                "call_service" -> {
+                    CallService.set(this, call.arguments as? String ?: "") { result.success(true) }
+                }
+                "call_ring" -> {
+                    CallService.ring(applicationContext, call.arguments as? Boolean ?: false)
+                    result.success(true)
+                }
+                "pip" -> {
+                    val size = call.arguments as? List<*>
+                    result.success(
+                        CallService.small(this, size?.getOrNull(0) as? Int ?: 16, size?.getOrNull(1) as? Int ?: 9)
+                    )
+                }
                 "tv_arrows" -> {
                     tvRemote.arrows = call.arguments as? Boolean ?: false
                     result.success(true)

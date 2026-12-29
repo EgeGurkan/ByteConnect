@@ -17,12 +17,14 @@ import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import '../../models/lan_model.dart';
+import '../../models/call_model.dart';
 import '../../models/link_model.dart';
 import '../../models/message_model.dart';
 import '../../utils/ping.dart';
 import '../../utils/wake.dart';
 import 'add_device.dart';
 import 'device_card.dart';
+import 'call_view.dart';
 import 'device_messages.dart';
 import 'lan_bridge.dart';
 import 'dart:math' as math;
@@ -182,6 +184,18 @@ class _PeerCardState extends State<_PeerCard>
   /// How many messages of this device wait to be read. A tap opens them.
   Widget _unread(Peer peer) => Obx(() {
         final count = messageModel.unread[peer.id] ?? 0;
+        callModel.changes.value;
+        final node = linkModel.status.device(peer.id)?.node ?? '';
+        final place = node.isEmpty ? null : CallPlace.device(node);
+        if (callModel.signOf(place) != CallSign.none) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => showDeviceMessages(peer.id),
+            child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: CallDot(() => [place!], margin: EdgeInsets.zero, size: 11)),
+          );
+        }
         if (count == 0) return const SizedBox.shrink();
         return Tooltip(
           message: translate('unread-messages'),

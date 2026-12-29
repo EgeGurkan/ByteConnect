@@ -34,7 +34,7 @@ def texts_in(folder):
 def crates():
     """Every crate that is linked into a program for Windows or Android: (name, version) -> (license, home, texts)."""
     found = {}
-    for part, rust, features in (("client", "1.75", ["--features", "flutter,hwcodec,vram"]), ("link", "stable", []), ("lan", "stable", []), ("rdp", "stable", [])):
+    for part, rust, features in (("client", "1.75", ["--features", "flutter,hwcodec,vram"]), ("link", "stable", []), ("lan", "stable", []), ("rdp", "stable", []), ("noise", "stable", [])):
         for target in ("x86_64-pc-windows-msvc", "aarch64-linux-android"):
             out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target, *features],
                                  cwd=ROOT / part, env=dict(os.environ, RUSTUP_TOOLCHAIN=rust), stdout=subprocess.PIPE, check=True).stdout

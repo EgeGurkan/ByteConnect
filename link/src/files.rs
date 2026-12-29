@@ -8,6 +8,7 @@ use crate::{
     book::{Book, clean_name, file_key, is_mid, FileInfo, Message, ARRIVED, LOST, MAX_FILE, REFUSED, TOO_OLD},
     engine::{no, Engine, Touch},
     keys::{hex, random_hex},
+    room::{Line, Room},
     wire,
 };
 use anyhow::{bail, Context, Result};
@@ -46,6 +47,8 @@ pub struct Files {
     busy: Mutex<HashSet<String>>,
     /// Devices that send a file at the moment. One at a time.
     senders: Mutex<HashSet<String>>,
+    /// Files of rooms that are complete on the disk.
+    here: Mutex<HashSet<String>>,
 }
 
 impl Files {
@@ -95,7 +98,8 @@ impl Engine {
         let all: Vec<_> = all.flatten().collect();
         // In this order: a file that is done gets into the book before it is free.
         let busy = self.files.busy.lock().unwrap().clone();
-        let needed = self.book.lock().unwrap().files();
+        let mut needed = self.book.lock().unwrap().files();
+        needed.extend(self.lines_with_files().iter().map(|(rid, l, _)| l.key(rid)));
         for f in all {
             let name = f.file_name().to_string_lossy().into_owned();
             let key = name.split('.').next().unwrap_or_default();
@@ -113,8 +117,11 @@ impl Engine {
     // ---- between the app and the engine on this device ----
 
     /// The user sends a file: `{ to, name, size }`, and then what is in it.
-    pub(crate) async fn put_file(&self, v: &Value, mut tcp: TcpStream) -> Result<()> {
+    pub(crate) async fn put_file(self: &Arc<Self>, v: &Value, mut tcp: TcpStream) -> Result<()> {
         let size = v["size"].as_u64().unwrap_or(0);
+        if let Some(rid) = v["rid"].as_str() {
+            return self.put_in_room(rid, size, v["name"].as_str().unwrap_or_default(), tcp).await;
+        }
         let with = match self.book.lock().unwrap().met(v["to"].as_str().unwrap_or_default()) {
             _ if size == 0 => Err("file-empty"),
             _ if size > MAX_FILE => Err("file-too-big"),
@@ -127,8 +134,19 @@ impl Engine {
         let mid = random_hex(16);
         let key = file_key(&with, &mid);
         let _busy = Held::new(&self.files.busy, &key);
-        let (new, done) = (self.file_dir().join(format!("{key}.new")), self.file_dir().join(&key));
-        wire::write_line(&mut tcp, &json!({ "ok": true })).await?;
+        let Some(sha) = self.take_from_app(&key, size, &mut tcp).await? else { return Ok(()) };
+        let name = clean_name(v["name"].as_str().unwrap_or_default());
+        self.book.lock().unwrap().say_file(&with, &mid, FileInfo { name, size, sha, gone: false });
+        self.files.touch.lock().unwrap().remove(&with);
+        self.hurry_to(v["to"].as_str().unwrap_or_default());
+        self.news();
+        wire::write_line(&mut tcp, &json!({ "ok": true })).await
+    }
+
+    /// Writes what the app hands in to the disk. Returns its digest, or nothing after telling the app.
+    async fn take_from_app(&self, key: &str, size: u64, tcp: &mut TcpStream) -> Result<Option<String>> {
+        let (new, done) = (self.file_dir().join(format!("{key}.new")), self.file_dir().join(key));
+        wire::write_line(tcp, &json!({ "ok": true })).await?;
         let taken = async {
             tokio::fs::create_dir_all(self.file_dir()).await?;
             let (mut f, mut sha, mut left) = (File::create(&new).await?, Sha256::new(), size);
@@ -149,26 +167,46 @@ impl Engine {
             anyhow::Ok(hex(&sha.finalize()))
         }
         .await;
-        let sha = match taken {
-            Ok(sha) => sha,
-            Err(e) => {
+        match taken {
+            Ok(sha) => Ok(Some(sha)),
+            Err(_) => {
                 tokio::fs::remove_file(&new).await.ok();
-                wire::write_line(&mut tcp, &json!({ "error": "file-not-taken" })).await.ok();
-                return Err(e);
+                wire::write_line(tcp, &json!({ "error": "file-not-taken" })).await.ok();
+                Ok(None)
             }
-        };
-        let name = clean_name(v["name"].as_str().unwrap_or_default());
-        self.book.lock().unwrap().say_file(&with, &mid, FileInfo { name, size, sha, gone: false });
-        self.files.touch.lock().unwrap().remove(&with);
-        self.hurry_to(v["to"].as_str().unwrap_or_default());
-        self.news();
-        wire::write_line(&mut tcp, &json!({ "ok": true })).await
+        }
     }
 
-    /// The user opens the file of a message.
-    pub(crate) async fn get_file(&self, n: u64, mut tcp: TcpStream) -> Result<()> {
-        let m = self.book.lock().unwrap().message(n).cloned();
-        let file = m.as_ref().and_then(|m| Some((m.key(), m.file.clone().filter(|f| !f.gone)?)));
+    /// A file for everybody in a room. Each member fetches it.
+    async fn put_in_room(self: &Arc<Self>, rid: &str, size: u64, name: &str, mut tcp: TcpStream) -> Result<()> {
+        let rid = match self.which_room(rid) {
+            _ if size == 0 => Err("file-empty".to_owned()),
+            _ if size > MAX_FILE => Err("file-too-big".to_owned()),
+            rid => rid,
+        };
+        let rid = match rid {
+            Ok(rid) => rid,
+            Err(e) => return wire::write_line(&mut tcp, &json!({ "error": e })).await,
+        };
+        let id = random_hex(12);
+        let key = Line { id: id.clone(), ..Default::default() }.key(&rid);
+        let _busy = Held::new(&self.files.busy, &key);
+        let Some(sha) = self.take_from_app(&key, size, &mut tcp).await? else { return Ok(()) };
+        self.room_for_file(&rid, size);
+        let info = FileInfo { name: clean_name(name), size, sha, gone: false };
+        let said = self.say_in_room(&rid, |r, me| r.say_file(me, id, info));
+        wire::write_line(&mut tcp, &said.map_or_else(|e| json!({ "error": e }), |()| json!({ "ok": true }))).await
+    }
+
+    /// The user opens the file of a message, or of a line in a room.
+    pub(crate) async fn get_file(&self, v: &Value, mut tcp: TcpStream) -> Result<()> {
+        let file = if let Some(rid) = v["rid"].as_str() {
+            let l = self.line_number(rid, v["line"].as_u64().unwrap_or(0));
+            l.and_then(|l| Some((l.key(rid), l.file.clone().filter(|f| !f.gone)?)))
+        } else {
+            let m = self.book.lock().unwrap().message(v.as_u64().unwrap_or(0)).cloned();
+            m.and_then(|m| Some((m.key(), m.file.clone().filter(|f| !f.gone)?)))
+        };
         let opened = match file {
             Some((key, info)) => File::open(self.file_dir().join(key)).await.ok().map(|f| (f, info)),
             None => None,
@@ -366,6 +404,152 @@ impl Engine {
         s.write_u64(END).await?;
         s.finish()?;
         Ok(())
+    }
+
+    // ---- the files of rooms ----
+
+    /// Asks the members for the files that are not here yet, one after the other in each room.
+    pub(crate) fn tend_room_files(self: &Arc<Self>) {
+        for (rid, line, nodes) in self.lines_with_files() {
+            let key = line.key(&rid);
+            if self.is_here(&key) || self.files.busy.lock().unwrap().contains(&key) || !self.files.may_try(&key) {
+                continue;
+            }
+            let live: Vec<Connection> = nodes.into_iter().filter_map(|n| self.live(n)).collect();
+            let turn = format!("room {rid}");
+            if live.is_empty() || !self.files.senders.lock().unwrap().insert(turn.clone()) {
+                continue;
+            }
+            let me = self.clone();
+            tokio::spawn(async move {
+                {
+                    let _turn = Held(&me.files.senders, turn);
+                    let mut ok = false;
+                    for c in live {
+                        ok = me.fetch_file(&c, &rid, &line).await.is_ok();
+                        if ok {
+                            break;
+                        }
+                    }
+                    me.files.sent.lock().unwrap().remove(&key);
+                    me.files.touch.lock().unwrap().entry(key).or_default().done(ok);
+                    me.news();
+                }
+                // The next one of the room.
+                me.stir_soon();
+            });
+        }
+    }
+
+    /// Whether a file is complete on the disk. Looking there every time would be a lot.
+    fn is_here(&self, key: &str) -> bool {
+        let mut here = self.files.here.lock().unwrap();
+        if here.len() > 20_000 {
+            here.clear();
+        }
+        here.contains(key) || self.file_dir().join(key).exists() && here.insert(key.to_owned())
+    }
+
+    /// By the number of the line: how much of its file is here in percent, or -1 when it made place.
+    pub(crate) fn missing_files(&self, r: &Room, lines: &[(u64, String)]) -> Value {
+        let mut all = serde_json::Map::new();
+        for (n, id) in lines {
+            let Some(l) = r.chat.iter().find(|l| l.id == *id) else { continue };
+            let Some(f) = &l.file else { continue };
+            let key = l.key(&r.rid);
+            if f.gone {
+                all.insert(n.to_string(), json!(-1));
+            } else if !self.is_here(&key) {
+                all.insert(n.to_string(), json!(self.files.percent(&key).unwrap_or(0)));
+            }
+        }
+        Value::Object(all)
+    }
+
+    async fn fetch_file(self: &Arc<Self>, c: &Connection, rid: &str, line: &Line) -> Result<()> {
+        let (key, info) = (line.key(rid), line.file.clone().context("no file")?);
+        let _busy = Held::new(&self.files.busy, &key).context("busy")?;
+        let _load = self.load(c);
+        tokio::fs::create_dir_all(self.file_dir()).await?;
+        let (part, done) = (self.file_dir().join(format!("{key}.part")), self.file_dir().join(&key));
+        let mut f = tokio::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&part).await?;
+        let (mut sha, mut have, mut b) = (Sha256::new(), 0u64, vec![0; CHUNK]);
+        loop {
+            let n = f.read(&mut b).await?;
+            if n == 0 {
+                break;
+            }
+            sha.update(&b[..n]);
+            have += n as u64;
+        }
+        if have > info.size {
+            f.set_len(0).await?;
+            f.seek(std::io::SeekFrom::Start(0)).await?;
+            (have, sha) = (0, Sha256::new());
+        }
+        let v = json!({ "op": "file", "rid": rid, "line": line.id, "have": have });
+        let (_s, mut r, reply) = self.ask(c, "room", v).await?;
+        if reply["ok"] != true {
+            bail!("not there");
+        }
+        let mut told = Instant::now();
+        while have < info.size {
+            let most = b.len().min((info.size - have) as usize);
+            let n = match timeout(STUCK, r.read(&mut b[..most])).await {
+                Ok(Ok(Some(n))) => n,
+                _ => {
+                    f.flush().await?;
+                    bail!("cut off");
+                }
+            };
+            sha.update(&b[..n]);
+            f.write_all(&b[..n]).await?;
+            have += n as u64;
+            self.files.sent.lock().unwrap().insert(key.clone(), (have * 100 / info.size) as u8);
+            if told.elapsed() > Duration::from_millis(700) {
+                told = Instant::now();
+                self.changed();
+            }
+        }
+        f.flush().await?;
+        f.sync_all().await.ok();
+        drop(f);
+        if hex(&sha.finalize()) != info.sha {
+            tokio::fs::remove_file(&part).await.ok();
+            bail!("not what it should be");
+        }
+        self.room_for_file(rid, 0);
+        Ok(tokio::fs::rename(&part, &done).await?)
+    }
+
+    /// A member wants a file of the room.
+    pub(crate) async fn room_file_called(self: &Arc<Self>, c: &Connection, who: &str, v: &Value, mut s: SendStream) -> Result<()> {
+        let rid = v["rid"].as_str().unwrap_or_default();
+        let line = self.line_for(rid, v["line"].as_str().unwrap_or_default(), who);
+        let file = line.and_then(|l| Some((l.key(rid), l.file.clone()?.size)));
+        let opened = match file {
+            Some((key, size)) => File::open(self.file_dir().join(key)).await.ok().map(|f| (f, size)),
+            None => None,
+        };
+        let have = v["have"].as_u64().unwrap_or(0);
+        let Some((mut f, _)) = opened.filter(|(_, size)| have <= *size) else {
+            wire::send(&mut s, &no("not there")).await?;
+            return Ok(s.finish()?);
+        };
+        let _load = self.load(c);
+        wire::send(&mut s, &json!({ "ok": true })).await?;
+        s.set_priority(-10).ok();
+        f.seek(std::io::SeekFrom::Start(have)).await?;
+        let mut b = vec![0; CHUNK];
+        loop {
+            let n = f.read(&mut b).await?;
+            if n == 0 {
+                s.finish()?;
+                timeout(STUCK, s.stopped()).await.ok();
+                return Ok(());
+            }
+            timeout(STUCK, s.write_all(&b[..n])).await??;
+        }
     }
 
     /// A device has one unfinished file here, so nobody fills the disk with halves.

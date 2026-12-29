@@ -105,7 +105,8 @@ final _saving = <int>{};
 
 /// Straight into the downloads, once. Windows also shows it there, and nothing is started. Returns what to
 /// tell the user, if anything.
-Future<String?> openMessageFile(DeviceMessage m) async {
+Future<String?> openMessageFile(DeviceMessage m, {SaveTo? save}) async {
+  save ??= (dir) => messageModel.saveFile(m.id, dir);
   if (!_saving.add(m.id)) return null;
   String? tell;
   try {
@@ -117,7 +118,7 @@ Future<String?> openMessageFile(DeviceMessage m) async {
     if (there) {
       if (!isWindows) tell = translate('file-already-saved');
     } else {
-      final r = isAndroid ? await _saveOnAndroid(m) : await _save(m);
+      final r = isAndroid ? await _saveOnAndroid(save) : await _save(save);
       place = r.path;
       if (place == null) return r.error;
       // Read again: another file may have been saved meanwhile.
@@ -137,17 +138,18 @@ Future<String?> openMessageFile(DeviceMessage m) async {
 
 /// Where it is now, or what to tell the user instead.
 typedef _Place = ({String? path, String? error});
+typedef SaveTo = Future<_Place> Function(String dir);
 
-Future<_Place> _save(DeviceMessage m) async {
+Future<_Place> _save(SaveTo save) async {
   final dir = (await getDownloadsDirectory())?.path;
   if (dir == null) return (path: null, error: translate('file-not-taken'));
-  return messageModel.saveFile(m.id, dir);
+  return save(dir);
 }
 
-Future<_Place> _saveOnAndroid(DeviceMessage m) async {
+Future<_Place> _saveOnAndroid(SaveTo save) async {
   final dir = await _room();
   try {
-    final r = await messageModel.saveFile(m.id, dir.path);
+    final r = await save(dir.path);
     if (r.path == null) return r;
     final place = await gFFI.invokeMethodWithResult<String>(
         'save_to_downloads', r.path);

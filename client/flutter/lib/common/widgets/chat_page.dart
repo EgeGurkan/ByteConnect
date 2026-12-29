@@ -7,7 +7,10 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../mobile/pages/home_page.dart';
+import '../../models/call_model.dart';
+import 'call_view.dart';
 import 'device_messages.dart';
+import 'emoji_panel.dart';
 
 enum ChatPageType {
   mobileMain,
@@ -26,8 +29,17 @@ class ChatPage extends StatelessWidget implements PageShape {
   final title = translate("Chat");
 
   @override
-  final icon = Obx(() => unreadTopRightBuilder(
-      RxInt(gFFI.chatModel.mobileUnreadSum.value + messageModel.unreadSum)));
+  final icon = Stack(clipBehavior: Clip.none, children: [
+    Obx(() => unreadTopRightBuilder(
+        RxInt(gFFI.chatModel.mobileUnreadSum.value + messageModel.unreadSum))),
+    Positioned(
+        left: -14,
+        top: 0,
+        bottom: 0,
+        child: Center(
+            child: CallDot(() => callModel.everywhere,
+                margin: EdgeInsets.zero))),
+  ]);
 
   @override
   final appBarActions = [
@@ -113,10 +125,20 @@ class ChatPage extends StatelessWidget implements PageShape {
                           [],
                       readOnly: readOnly,
                       inputOptions: InputOptions(
+                        leading: [
+                          if (!readOnly)
+                            IconButton(
+                                tooltip: translate('Emoji'),
+                                icon: const Icon(Icons.emoji_emotions_outlined),
+                                color: MyTheme.accent,
+                                onPressed: () => pickEmoji(
+                                    context, chatModel.textController)),
+                        ],
                         focusNode: chatModel.inputNode,
                         textController: chatModel.textController,
                         inputTextStyle: TextStyle(
                             fontSize: 14,
+                            fontFamilyFallback: const [emojiFont],
                             color:
                                 Theme.of(context).textTheme.titleLarge?.color),
                         inputDecoration: InputDecoration(
@@ -154,8 +176,7 @@ class ChatPage extends StatelessWidget implements PageShape {
                                 ? CrossAxisAlignment.end
                                 : CrossAxisAlignment.start,
                             children: <Widget>[
-                              Text(message.text,
-                                  style: TextStyle(color: Colors.white)),
+                              Text.rich(withEmoji(message.text, const TextStyle(color: Colors.white))),
                               Text(
                                 "${message.createdAt.hour}:${message.createdAt.minute.toString().padLeft(2, '0')}",
                                 style: TextStyle(

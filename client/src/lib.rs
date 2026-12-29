@@ -23,6 +23,8 @@ mod unpacked;
 mod notify;
 mod lan_bridge;
 mod link;
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
+mod voice;
 mod network_key;
 mod prove;
 mod server_addr;

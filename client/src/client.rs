@@ -2556,8 +2556,13 @@ impl AudioHandler {
     /// Start the audio playback.
     #[cfg(not(target_os = "linux"))]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
-        let device = AUDIO_HOST
-            .default_output_device()
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let chosen =
+            crate::common::chosen_sound_device("sound-output", AUDIO_HOST.output_devices().ok());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let chosen = None;
+        let device = chosen
+            .or_else(|| AUDIO_HOST.default_output_device())
             .with_context(|| "Failed to get default output device")?;
         log::info!(
             "Using default output device: \"{}\"",

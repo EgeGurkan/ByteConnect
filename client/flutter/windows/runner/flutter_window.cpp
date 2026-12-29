@@ -104,6 +104,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  // A start without administrator rights may ask for the window too.
+  ::ChangeWindowMessageFilterEx(GetHandle(), ShowMainWindowMessage(), MSGFLT_ALLOW, nullptr);
 
   flutter::MethodChannel<> channel(
     flutter_controller_->engine()->messenger(),
@@ -168,6 +170,11 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+UINT ShowMainWindowMessage() {
+  static const UINT message = ::RegisterWindowMessageW(L"ByteConnect-show-main-window");
+  return message;
+}
+
 void FlutterWindow::OnDestroy() {
   KillTimer(GetHandle(), kForceRedrawTimerId);
   if (flutter_controller_) {
@@ -181,6 +188,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == ShowMainWindowMessage()) {
+    ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+    ::SetForegroundWindow(hwnd);
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

@@ -9,6 +9,9 @@
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
+/// Asks the main window to come up, also when it is hidden or minimized.
+UINT ShowMainWindowMessage();
+
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.

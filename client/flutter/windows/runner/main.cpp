@@ -68,8 +68,15 @@ std::optional<int> GiveWayToRunningOne(const std::wstring& app_name,
     } else {
       // Not called with arguments, or just open the app shortcut on desktop.
       // So we just show the main window instead.
-      ::ShowWindow(hwnd, SW_NORMAL);
+      DWORD pid = 0;
+      ::GetWindowThreadProcessId(hwnd, &pid);
+      if (pid != 0) {
+        ::AllowSetForegroundWindow(pid);
+      }
+      ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
       ::SetForegroundWindow(hwnd);
+      // Windows refuses the lines above when that one runs as administrator, so it does it itself too.
+      ::PostMessageW(hwnd, ShowMainWindowMessage(), 0, 0);
     }
     return EXIT_FAILURE;
   }
