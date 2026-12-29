@@ -15,6 +15,7 @@ import '../../utils/ping.dart';
 import 'add_device.dart';
 import 'call_view.dart';
 import 'device_messages.dart';
+import 'device_specs.dart';
 import 'dialog.dart';
 import 'glass.dart';
 
@@ -952,11 +953,15 @@ class _Room extends StatelessWidget {
           name: m.name,
           ip: m.ip,
         );
+    info() => showDeviceSpecs(
+        id: m.device, node: m.node, name: m.name, me: m.me);
     rename() => _nameDialog('Name', m.name,
         (n) => _call('rename-member', {'member': m.id, 'new-name': n}));
     kick() => _confirm('${translate('Remove from room')}: ${m.name}',
         'kick-tip', () => _do(_call('kick', {'member': m.id})));
     final talk = [
+      if (m.me || (other && !compactMember))
+        button(Icons.info_outline_rounded, 'Info', info),
       if (other && !compactMember)
         button(Icons.network_ping_rounded, 'Send ping', ping),
       if (hasDeviceId) ...[
@@ -1047,12 +1052,14 @@ class _Room extends StatelessWidget {
                 child: _popup(
                     g,
                     [
-                      if (compactMember && other)
+                      if (compactMember && other) ...[
+                        (Icons.info_outline_rounded, translate('Info'), info),
                         (
                           Icons.network_ping_rounded,
                           translate('Send ping'),
                           ping
                         ),
+                      ],
                       if (compactMember && hasDeviceId)
                         (
                           Icons.chat_bubble_outline_rounded,

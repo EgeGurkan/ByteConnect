@@ -2140,3 +2140,32 @@ async fn a_stranger_brings_nobody_into_a_group() {
     assert_eq!(room(&a, json!({ "do": "group-create", "nodes": [b.node()] }))["error"], "group-strangers");
     assert!(group(&a).is_null() && group(&b).is_null());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_devices_that_know_each_other_hear_what_one_is_made_of() {
+    let specs = json!({ "os": "Windows 11 Home", "version": "1.7.14" });
+    let pc = dev(Settings { specs: specs.clone(), ..settings("pc-specs") }).await;
+    let (friend, guest, stranger) = (dev(settings("friend")).await, dev(settings("guest")).await, dev(settings("stranger")).await);
+    // Its own, by name, by key and without either.
+    for v in [json!({ "me": true }), json!({ "id": "PC-specs" }), json!({ "node": pc.node() })] {
+        let mut v = v;
+        v["op"] = json!("specs");
+        assert_eq!(pc.call(v).await["specs"], specs);
+    }
+    meet(&pc, &friend).await;
+    assert_eq!(friend.call(json!({ "op": "specs", "id": "pc-specs" })).await["specs"], specs);
+    // The other one did not look at itself yet.
+    assert_eq!(pc.call(json!({ "op": "specs", "id": "friend" })).await["error"], "specs-not-ready");
+    // It put the computer into its list, but nobody there knows it.
+    hear(&stranger, &pc).await;
+    assert_eq!(stranger.call(json!({ "op": "add", "id": "pc-specs" })).await["ok"], true);
+    assert_eq!(stranger.call(json!({ "op": "specs", "id": "pc-specs" })).await["error"], "specs-stranger");
+    // A member of the same room is known by its key.
+    room(&pc, json!({ "do": "create", "room": "Ev", "password": "oda-parolasi" }));
+    hear(&guest, &pc).await;
+    assert_eq!(room(&guest, json!({ "do": "join", "room": "Ev", "password": "oda-parolasi" }))["ok"], true);
+    assert_eq!(guest.call(json!({ "op": "specs", "node": pc.node() })).await["specs"], specs);
+    pc.stop().await;
+    assert_eq!(friend.call(json!({ "op": "specs", "id": "pc-specs" })).await["error"], "offline");
+    assert_eq!(friend.call(json!({ "op": "specs" })).await["error"], "Failed");
+}

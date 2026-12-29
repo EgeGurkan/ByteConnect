@@ -114,6 +114,8 @@ pub struct Settings {
     pub stun: Vec<String>,
     /// Whether the app has to know if the ID of a caller is true.
     pub check_ids: bool,
+    /// What this device is made of, for the ones that know it. Null until the app looked.
+    pub specs: Value,
 }
 
 /// What one device asks of another one.
@@ -1261,6 +1263,11 @@ impl Engine {
                 let reply = self.signal_came(who, call.v);
                 wire::send(&mut s, &reply).await?;
             }
+            // Whoever is in the book or in a room with this device. Others do not learn what it is.
+            "specs" if friend || self.is_member(&who) => {
+                let reply = if me.specs.is_null() { no("not-ready") } else { json!({ "ok": true, "specs": me.specs }) };
+                wire::send(&mut s, &reply).await?;
+            }
             _ if !friend => wire::send(&mut s, &no("stranger")).await?,
             "hello" => {
                 let card: Card = serde_json::from_value(call.v).unwrap_or_default();
@@ -1314,8 +1321,16 @@ impl Engine {
 
     /// Asks the device with this ID. A connection that died unnoticed is replaced once.
     async fn ask_device(self: &Arc<Self>, id: &str, what: &str, v: Value) -> Res<(Connection, SendStream, RecvStream, Value)> {
+        self.ask_key(id, None, what, v).await
+    }
+
+    /// The same for one whose key is known, such as a member of a room.
+    async fn ask_key(self: &Arc<Self>, id: &str, node: Option<EndpointId>, what: &str, v: Value) -> Res<(Connection, SendStream, RecvStream, Value)> {
         for last in [false, true] {
-            let c = self.link(id, &[]).await?;
+            let c = match node {
+                Some(n) => self.reach(n, &self.peer_hints(&n)).await?,
+                None => self.link(id, &[]).await?,
+            };
             match self.ask(&c, what, v.clone()).await {
                 Ok((_, _, reply)) if reply["e"] == "moved" => {
                     self.looked.lock().unwrap().remove(&canonical(id));
@@ -1373,6 +1388,29 @@ impl Engine {
                 };
                 json!({ "error": err })
             }
+            Err(e) => json!({ "error": e }),
+        }
+    }
+
+    /// What another device is made of, or this one.
+    async fn specs(self: &Arc<Self>, v: &Value) -> Value {
+        let id = v["id"].as_str().unwrap_or_default().trim();
+        let node: Option<EndpointId> = v["node"].as_str().and_then(|n| n.trim().parse().ok());
+        let me = self.settings();
+        if v["me"] == true || node.map_or(false, |n| n.to_string() == self.node()) || (!id.is_empty() && canonical(id) == canonical(&me.id)) {
+            return if me.specs.is_null() { json!({ "error": "specs-not-ready" }) } else { json!({ "ok": true, "specs": me.specs }) };
+        }
+        if id.is_empty() && node.is_none() {
+            return json!({ "error": "Failed" });
+        }
+        match self.ask_key(id, node, "specs", Value::Null).await {
+            Ok((_, _, _, reply)) if reply["ok"] == true => json!({ "ok": true, "specs": reply["specs"] }),
+            Ok((_, _, _, reply)) => json!({ "error": match reply["e"].as_str().unwrap_or_default() {
+                "stranger" => "specs-stranger",
+                "not here" => "specs-too-old",
+                "not-ready" => "specs-not-ready",
+                _ => "Failed",
+            } }),
             Err(e) => json!({ "error": e }),
         }
     }
@@ -2524,6 +2562,7 @@ impl Engine {
             }
             "heartbeat" => self.heartbeat().await,
             "power" => self.power(&v).await,
+            "specs" => self.specs(&v).await,
             // Found on the home network. That says where the device is, and nothing else happens.
             "meet" => {
                 let (id, addrs, macs) = (canonical(&text("id")), list("addrs"), list("macs"));

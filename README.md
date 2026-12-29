@@ -108,6 +108,12 @@ Devices meet through the public relays of the [iroh](https://github.com/n0-compu
 - **No guarantee:** the public relays are free and may be unavailable. Devices in the same network still reach each other.
 - **Your own relay (optional):** run an [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay) and put its address in the `link-relays` option on every device.
 
+## What a device is made of
+
+*Info* in the menu of a device, and the button before *Send Ping* in a LAN room, show its system and build, processor, graphics card and its memory, RAM and version of Byte Connect. Every device looks itself up once when the app starts. It tells the result only to devices that it has in its list or had a session with, and to members of its rooms.
+
+The CL of the RAM comes from the model number of the modules, because Windows does not tell it. Android tells neither the speed nor the CL. Graphics inside of the processor show only when the computer has no graphics card.
+
 ## ID and password
 
 - The **one-time password** has 10 characters. It changes on every start, after every session and after 10 wrong attempts.

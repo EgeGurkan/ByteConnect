@@ -3205,6 +3205,14 @@ pub mod server_side {
     }
 
     #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setDeviceSpecs(mut env: JNIEnv, _class: JClass, specs: JString) {
+        if let Ok(specs) = env.get_string(&specs) {
+            let specs: String = specs.into();
+            crate::specs::told(&specs);
+        }
+    }
+
+    #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_startServer(
         env: JNIEnv,
         _class: JClass,

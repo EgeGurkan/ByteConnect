@@ -301,6 +301,7 @@ fn settings(about: &Value) -> Value {
     v["id"] = json!(Config::get_id());
     v["desk"] = json!(if stopped { 0 } else { desk.0 });
     v["desk_token"] = json!(desk.1);
+    v["specs"] = crate::specs::get();
     if let Some(nets) = crate::lan::local_lan_nets() {
         v["lan_nets"] = json!(nets);
     }
@@ -396,6 +397,8 @@ pub fn start() {
         // No server asks for it any more. But settings without it count as empty, and then the
         // installation leaves the ID, the password and the room behind.
         Config::get_key_pair();
+        #[cfg(not(target_os = "android"))]
+        crate::specs::look();
         // Also on a phone that shares nothing at the moment.
         #[cfg(not(target_os = "ios"))]
         std::thread::spawn(|| allow_err!(crate::lan::start_listening()));

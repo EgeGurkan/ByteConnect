@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk"
-version = "1.7.13"
+version = "1.7.14"
 authors = ["rustdesk <info@rustdesk.com>"]
 edition = "2021"
 build= "build.rs"
@@ -129,6 +129,11 @@ winapi = { version = "0.3", features = [
     "winspool",
     "wingdi",
     "securitybaseapi",
+    "dxgi",
+    "d3d11",
+    "d3dcommon",
+    "unknwnbase",
+    "winerror",
 ] }
 windows = { version = "0.61", features = [
     "Wdk_Foundation",

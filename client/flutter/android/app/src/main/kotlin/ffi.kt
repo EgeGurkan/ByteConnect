@@ -22,6 +22,7 @@ object FFI {
 
     external fun init(ctx: Context)
     external fun setAppDir(dir: String)
+    external fun setDeviceSpecs(specs: String)
     external fun onAppStart(ctx: Context)
     external fun setClipboardManager(clipboardManager: RdClipboardManager)
     external fun startServer(app_dir: String, home_dir: String, custom_client_config: String)

@@ -24,6 +24,7 @@ mod notify;
 mod lan_bridge;
 mod let_in;
 mod link;
+mod specs;
 #[cfg(not(any(target_os = "ios", target_os = "linux")))]
 mod voice;
 mod network_key;

@@ -26,6 +26,7 @@ import 'add_device.dart';
 import 'device_card.dart';
 import 'call_view.dart';
 import 'device_messages.dart';
+import 'device_specs.dart';
 import 'lan_bridge.dart';
 import 'dart:math' as math;
 
@@ -581,6 +582,7 @@ abstract class BasePeerCard extends StatelessWidget {
       // One that was only seen on the network has no entry that could keep a name.
       if (!nearby || linkModel.isListed(id)) _renameAction(id),
       if (hasPassword) _unrememberPasswordAction(id),
+      _infoAction(peer),
       _pingAction(peer),
       if (gFFI.userModel.userName.isNotEmpty) _addToAb(peer),
       if (messageModel.canMessage(id)) _messageAction(id),
@@ -874,6 +876,19 @@ abstract class BasePeerCard extends StatelessWidget {
         style: style,
       ),
       proc: () => wakeDevice(id),
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
+  @protected
+  MenuEntryBase<String> _infoAction(Peer target) {
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        translate('Info'),
+        style: style,
+      ),
+      proc: () => showDeviceSpecs(id: target.id, name: _peerDisplayLabel()),
       padding: menuPadding,
       dismissOnClicked: true,
     );
@@ -1255,6 +1270,7 @@ class AddressBookPeerCard extends BasePeerCard {
     if (messageModel.canMessage(peer.id)) {
       menuItems.add(_messageAction(peer.id));
     }
+    menuItems.add(_infoAction(peer));
     menuItems.add(_pingAction(peer));
     menuItems.add(_listAction());
     menuItems.add(_existIn());
