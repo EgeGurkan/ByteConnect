@@ -1182,9 +1182,32 @@ void leaveCallStage() {
   _closeStage();
 }
 
+/// Fullscreen screen sharing places the take-control button centered right below the shared picture
+/// on phones only; tablets, TVs and desktop keep it in the top-right bar.
+bool stageControlBelowPicture(Size stage,
+        {required bool popup, required bool small}) =>
+    isMobile && !isTv && !popup && !small && stage.shortestSide < 600;
+
+/// Vertical top offset for the centered take-control button right below the contained shared picture.
+double stageControlBelowTop(Size stage, double pictureRatio) {
+  final safeRatio = pictureRatio > 0 ? pictureRatio : 16 / 9;
+  final pictureHeight = stage.width / stage.height <= safeRatio
+      ? stage.width / safeRatio
+      : stage.height;
+  final pictureBottom = (stage.height + pictureHeight) / 2;
+  // Stay above the bottom call controls (bottom: 14, height: 60) with a 10px gap and 36px button.
+  final maxTop = max(12.0, stage.height - 120.0);
+  return min(pictureBottom + 14.0, maxTop);
+}
+
+@visibleForTesting
+Widget callStageForTest(CallSource source, {bool popup = false}) =>
+    _Stage(popup: popup, testSource: source);
+
 class _Stage extends StatefulWidget {
   final bool popup;
-  const _Stage({required this.popup});
+  final CallSource? testSource;
+  const _Stage({required this.popup, this.testSource});
 
   @override
   State<_Stage> createState() => _StageState();
@@ -1255,7 +1278,7 @@ class _StageState extends State<_Stage> {
   @override
   Widget build(BuildContext context) => Obx(() {
         callModel.changes.value;
-        final s = _shownSource(), r = s?.picture;
+        final s = widget.testSource ?? _shownSource(), r = s?.picture;
         if (r == null) {
           if (_inPip.value && callModel.active != null) return _onlyVoices();
           // Nobody shows anything any more.
@@ -1267,6 +1290,8 @@ class _StageState extends State<_Stage> {
             s!.id.startsWith('screen:') ? s.id.substring(7) : null;
         return LayoutBuilder(builder: (context, box) {
           final small = box.maxWidth < 360 || box.maxHeight < 240;
+          final controlBelow = stageControlBelowPicture(box.biggest,
+              popup: widget.popup, small: small);
           return Focus(
             focusNode: _focus,
             // The chat below gets another shape with the window, and would take the keys.
@@ -1312,11 +1337,11 @@ class _StageState extends State<_Stage> {
                         right: 12,
                         top: 12,
                         child: Row(children: [
-                          if (whose != null && !small) ...[
+                          if (whose != null && !small && !controlBelow) ...[
                             _ControlButton(whose),
                             const SizedBox(width: 8),
                           ],
-                          if (widget.popup && isDesktop)
+                          if (widget.popup && isDesktop) ...[
                             Obx(() => _round(
                                 _pinned.value
                                     ? Icons.push_pin_rounded
@@ -1328,12 +1353,29 @@ class _StageState extends State<_Stage> {
                                 },
                                 size: 34,
                                 color: _pinned.value ? _green : Colors.black54)),
-                          const SizedBox(width: 8),
+                            const SizedBox(width: 8),
+                          ],
                           _round(Icons.close_fullscreen_rounded, 'screen-back',
                               () => _closeStage(),
                               size: 34, color: Colors.black54),
                         ]),
                       ),
+                      if (whose != null && controlBelow)
+                        Positioned.fill(
+                          child: ValueListenableBuilder<RTCVideoValue>(
+                            valueListenable: r,
+                            builder: (_, __, child) => Align(
+                              alignment: Alignment.topCenter,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                    top: stageControlBelowTop(
+                                        box.biggest, _ratioOf(r))),
+                                child: child,
+                              ),
+                            ),
+                            child: _ControlButton(whose),
+                          ),
+                        ),
                       if (!small)
                         Positioned(
                             left: 0,
@@ -1368,7 +1410,8 @@ class _StageState extends State<_Stage> {
                         Positioned(
                             left: 12,
                             top: 12,
-                            right: whose != null && !small ? 260 : 110,
+                            right:
+                                whose != null && !small && !controlBelow ? 260 : 110,
                             child: Align(
                                 alignment: Alignment.topLeft,
                                 child: _label(s.name))),

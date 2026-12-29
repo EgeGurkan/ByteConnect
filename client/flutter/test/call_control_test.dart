@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/call_view.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/tv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -193,5 +194,125 @@ void main() {
     expect(lent().last.containsKey('key'), isFalse);
     hideControlWish();
     await tester.pump(const Duration(seconds: 10));
+  });
+
+  test('fullscreen take-control button goes below picture on phones only', () {
+    final wasMobile = isMobile;
+    final wasTv = isTv;
+    addTearDown(() {
+      isMobile = wasMobile;
+      isTv = wasTv;
+    });
+
+    // Desktop stays in top-right bar.
+    isMobile = false;
+    isTv = false;
+    expect(
+        stageControlBelowPicture(const Size(1280, 720),
+            popup: false, small: false),
+        isFalse);
+    expect(
+        stageControlBelowPicture(const Size(412, 915),
+            popup: false, small: false),
+        isFalse);
+
+    // Phone fullscreen goes below the shared picture (portrait & landscape).
+    isMobile = true;
+    isTv = false;
+    expect(
+        stageControlBelowPicture(const Size(412, 915),
+            popup: false, small: false),
+        isTrue);
+    expect(
+        stageControlBelowPicture(const Size(915, 412),
+            popup: false, small: false),
+        isTrue);
+    // Phone popup / PiP stays out of below-picture placement.
+    expect(
+        stageControlBelowPicture(const Size(412, 915),
+            popup: true, small: false),
+        isFalse);
+
+    // Tablet (shortestSide >= 600) stays in top-right bar.
+    expect(
+        stageControlBelowPicture(const Size(800, 1280),
+            popup: false, small: false),
+        isFalse);
+    expect(
+        stageControlBelowPicture(const Size(1280, 800),
+            popup: false, small: false),
+        isFalse);
+
+    // TV stays in top-right bar even if reported as mobile.
+    isTv = true;
+    expect(
+        stageControlBelowPicture(const Size(540, 960),
+            popup: false, small: false),
+        isFalse);
+
+    // Portrait phone with 16:9 shared screen: centered picture height = 412 / (16/9) = 231.75,
+    // picture bottom = (915 + 231.75) / 2 = 573.375, button top = 587.375.
+    expect(stageControlBelowTop(const Size(412, 915), 16 / 9),
+        closeTo(587.375, 0.01));
+    // Landscape phone with 16:9 shared screen: clamped above bottom CallControls bar.
+    expect(stageControlBelowTop(const Size(915, 412), 16 / 9),
+        closeTo(292.0, 0.01));
+  });
+
+  testWidgets('fullscreen stage renders take-control below picture on phone and top-right on tablet/TV/desktop',
+      (tester) async {
+    final wasMobile = isMobile;
+    final wasTv = isTv;
+    addTearDown(() {
+      isMobile = wasMobile;
+      isTv = wasTv;
+    });
+
+    final renderer = RTCVideoRenderer()
+      ..value = const RTCVideoValue(width: 1920, height: 1080);
+    final source = CallSource('screen:theirs', 'Computer', renderer);
+
+    Future<Rect> pumpStage(Size size,
+        {required bool mobile, required bool tv}) async {
+      isMobile = mobile;
+      isTv = tv;
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(
+        home: callStageForTest(source),
+      ));
+      await tester.pump();
+      return tester.getRect(find.text('control-take'));
+    }
+
+    // Portrait phone: centered horizontally, right below the 16:9 shared picture.
+    final phoneRect =
+        await pumpStage(const Size(412, 915), mobile: true, tv: false);
+    expect(phoneRect.center.dx, closeTo(412 / 2, 16));
+    expect(phoneRect.top, greaterThan(570));
+    expect(phoneRect.bottom, lessThan(650));
+
+    // Tablet: stays in the top-right bar.
+    final tabletRect =
+        await pumpStage(const Size(800, 1280), mobile: true, tv: false);
+    expect(tabletRect.top, lessThan(60));
+    expect(tabletRect.right, greaterThan(500));
+
+    // TV: stays in the top-right bar.
+    final tvRect =
+        await pumpStage(const Size(1280, 720), mobile: true, tv: true);
+    expect(tvRect.top, lessThan(60));
+    expect(tvRect.right, greaterThan(900));
+
+    // Desktop: stays in the top-right bar.
+    final pcRect =
+        await pumpStage(const Size(1280, 720), mobile: false, tv: false);
+    expect(pcRect.top, lessThan(60));
+    expect(pcRect.right, greaterThan(900));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 4));
   });
 }
