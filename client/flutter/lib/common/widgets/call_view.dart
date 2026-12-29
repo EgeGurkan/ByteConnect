@@ -623,17 +623,36 @@ class SharedScreens extends StatelessWidget {
       );
 }
 
-/// As many beside each other as makes the pictures largest.
+/// How many pictures beside each other show the smallest of them as large as possible. A phone that stands
+/// needs another place than a wide screen. [ratios]: width by height of each.
+int columnsFor(List<double> ratios, double width, double height) {
+  var best = 1, most = -1.0;
+  for (var n = 1; n <= ratios.length; n++) {
+    final rows = (ratios.length / n).ceil();
+    var least = double.infinity;
+    for (final (i, r) in ratios.indexed) {
+      // The last row has more room when it is not full.
+      final beside = min(n, ratios.length - i ~/ n * n);
+      final h = min(height / rows, width / beside / r);
+      least = min(least, h * h * r);
+    }
+    if (least > most * 1.001) (best, most) = (n, least);
+  }
+  return best;
+}
+
 Widget _grid(List<CallPeer> all, Widget Function(CallPeer) tile) {
   if (all.isEmpty) return const SizedBox.shrink();
   if (all.length == 1) return Center(child: tile(all.first));
   return LayoutBuilder(builder: (context, box) {
-    var columns = 1, most = 0.0;
-    for (var n = 1; n <= all.length; n++) {
-      final w = box.maxWidth / n, h = box.maxHeight / (all.length / n).ceil();
-      final size = min(w, h * 16 / 9);
-      if (size > most) (columns, most) = (n, size);
-    }
+    final columns = columnsFor([
+      for (final p in all)
+        switch (callModel.screenOf(p.node)) {
+          final r? when r.videoWidth > 0 && r.videoHeight > 0 =>
+            r.videoWidth / r.videoHeight,
+          _ => 16 / 9
+        }
+    ], box.maxWidth, box.maxHeight);
     final rows = (all.length / columns).ceil();
     return Column(children: [
       for (var r = 0; r < rows; r++)

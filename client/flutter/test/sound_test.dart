@@ -96,6 +96,17 @@ void main() {
     }
   });
 
+  test('shared screens get the place that suits them', () {
+    const phone = 0.46, wide = 16 / 9;
+    // Two phones and a tablet in the place beside the chat: the phones beside each other, the tablet below.
+    expect(columnsFor([phone, phone, 1.6], 700, 610), 2);
+    expect(columnsFor([phone, phone, phone], 700, 610), 3);
+    expect(columnsFor([wide, wide], 700, 610), 1);
+    expect(columnsFor([wide, wide], 1400, 500), 2);
+    expect(columnsFor([wide, wide, wide, wide], 1400, 800), 2);
+    expect(columnsFor([wide], 700, 610), 1);
+  });
+
   test('a call that waits is known from one that the user is in', () {
     final m = CallModel()..myNode = 'me';
     const p = CallPlace.device('you');

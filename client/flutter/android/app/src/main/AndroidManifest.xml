@@ -42,10 +42,13 @@
         </intent>
     </queries>
 
+    <!-- Without enableOnBackInvokedCallback=false, Android 16 closes the window on Back and the app never hears
+         of it: an open dialog, a session or a call would be gone. -->
     <application
         android:name=".MainApplication"
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
+        android:enableOnBackInvokedCallback="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Byte Connect"
         android:roundIcon="@mipmap/ic_launcher"

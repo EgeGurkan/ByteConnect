@@ -273,6 +273,10 @@ class VoiceBubble extends StatelessWidget {
           width: 268,
           child: Row(children: [
             IconButton(
+              // The same on a computer, where buttons are smaller and it would reach into the time.
+              padding: const EdgeInsets.all(6),
+              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+              visualDensity: VisualDensity.standard,
               tooltip: translate(on ? 'voice-stop' : 'voice-play'),
               onPressed: get == null
                   ? null
