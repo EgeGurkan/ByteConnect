@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/input_model.dart';
@@ -101,7 +103,7 @@ class _GestureHelpState extends State<GestureHelp> {
                         activeBgColor: [MyTheme.accent],
                         inactiveBgColor: Theme.of(context).hintColor,
                         totalSwitches: 2,
-                        minWidth: 150,
+                        minWidth: min(178, size.width / 2 - space),
                         fontSize: 15,
                         iconSize: 18,
                         labels: [

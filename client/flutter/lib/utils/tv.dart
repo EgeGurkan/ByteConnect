@@ -11,12 +11,16 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:back_button_interceptor/back_button_interceptor.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 
 import '../common.dart';
+import '../common/widgets/floating_notice.dart';
 import '../common/widgets/glass.dart';
 import '../common/widgets/rdp_page.dart';
 import '../mobile/pages/remote_page.dart';
@@ -173,9 +177,14 @@ KeyEventResult _onKey(KeyEvent event) {
     if (event is! KeyUpEvent) _go(way);
     return KeyEventResult.handled;
   }
-  final field = FocusManager.instance.primaryFocus?.context
-      ?.findAncestorStateOfType<EditableTextState>();
-  if (field == null) return KeyEventResult.ignored;
+  final focus = FocusManager.instance.primaryFocus;
+  final field = focus?.context?.findAncestorStateOfType<EditableTextState>();
+  if (field == null) {
+    // There is no frame yet, so OK looks for a place too.
+    if (focus is! FocusScopeNode) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) _go(TraversalDirection.down);
+    return KeyEventResult.handled;
+  }
   if (event is KeyDownEvent) {
     _allowKeyboard();
     field.requestKeyboard();
@@ -202,7 +211,9 @@ bool _isText(FocusNode n) =>
     n;
 
 Rect? _rectOf(FocusNode node) {
-  final box = node.context?.findRenderObject();
+  final context = node.context;
+  if (context == null || !context.mounted) return null;
+  final box = context.findRenderObject();
   if (box is! RenderBox || !box.attached || !box.hasSize) return null;
   // Buttons for other pages may be kept beside this one, and they have a place too.
   for (RenderObject? o = box; o != null; o = o.parent) {
@@ -214,8 +225,83 @@ Rect? _rectOf(FocusNode node) {
   return r.isFinite && r.width >= 8 && r.height >= 8 ? r : null;
 }
 
+/// The frame stays inside of it, like in a page or a dialog. For a menu that is neither.
+class RemoteLayer extends StatelessWidget {
+  final Widget child;
+
+  /// Whoever goes on at its edge leaves it, if there is a way out.
+  final VoidCallback? leave;
+  const RemoteLayer({super.key, this.leave, required this.child});
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+/// Every line of a chat would be in the way of the buttons above it. So the frame goes around the whole list,
+/// OK goes in to the last line, and Back or the edge leads out again.
+class RemoteList extends StatefulWidget {
+  final Widget child;
+  const RemoteList({super.key, required this.child});
+
+  @override
+  State<RemoteList> createState() => _RemoteListState();
+}
+
+class _RemoteListState extends State<RemoteList> {
+  final _all = FocusNode();
+  bool _inside = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _all.addListener(_look);
+  }
+
+  @override
+  void dispose() {
+    if (_inside) BackButtonInterceptor.removeByName('remote-list');
+    _all.dispose();
+    super.dispose();
+  }
+
+  void _look() {
+    final now = _all.hasFocus && !_all.hasPrimaryFocus;
+    if (now == _inside) return;
+    _inside = now;
+    if (!now) return BackButtonInterceptor.removeByName('remote-list');
+    BackButtonInterceptor.add((_, __) {
+      _all.requestFocus();
+      return true;
+    }, name: 'remote-list', zIndex: 11);
+  }
+
+  KeyEventResult _onOk(FocusNode _, KeyEvent e) {
+    if (!_all.hasPrimaryFocus || e.logicalKey != LogicalKeyboardKey.select) {
+      return KeyEventResult.ignored;
+    }
+    if (e is KeyDownEvent) {
+      final lines = [
+        for (final n in _all.descendants)
+          if (n.canRequestFocus && !n.skipTraversal)
+            if (_rectOf(n) case final r? when _isOpen(n, r)) (r.bottom, n)
+      ];
+      maxBy(lines, (l) => l.$1)?.$2.requestFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => !isTv
+      ? widget.child
+      : Focus(
+          focusNode: _all,
+          onKeyEvent: _onOk,
+          child: RemoteLayer(leave: _all.requestFocus, child: widget.child));
+}
+
 /// A page, or a dialog above it.
 Object? _layerOf(BuildContext context) =>
+    context.findAncestorWidgetOfExactType<RemoteLayer>() ??
     context.findAncestorWidgetOfExactType<CustomAlertDialog>() ??
     ModalRoute.of(context);
 
@@ -283,6 +369,14 @@ bool _isIn(ScrollableState list, BuildContext context) {
   return false;
 }
 
+/// A notice, such as that there is a new version, lies above the lower corner of the page. The way from
+/// button to button leads past it.
+bool _isNotice(FocusNode n) =>
+    n.context?.findAncestorWidgetOfExactType<FloatingNoticeOverlay>() != null;
+
+/// Where the frame was before it went to a notice.
+FocusNode? _beforeNotice;
+
 void _go(TraversalDirection way) {
   final manager = FocusManager.instance;
   final focus = manager.primaryFocus, here = focus?.context;
@@ -294,6 +388,8 @@ void _go(TraversalDirection way) {
   final down =
       way == TraversalDirection.down || way == TraversalDirection.right;
 
+  final onNotice = _isNotice(focus);
+  final notices = <(double, FocusNode, Rect)>[];
   final found = <(double, bool, FocusNode, Rect)>[];
   for (final n in manager.rootScope.descendants) {
     if (n is FocusScopeNode || n == focus) continue;
@@ -301,11 +397,17 @@ void _go(TraversalDirection way) {
     if (_isText(n)) continue;
     final r = _rectOf(n);
     if (r == null || _layerOf(n.context!) != layer) continue;
+    final isNotice = _isNotice(n);
+    if (isNotice && !onNotice) {
+      if (_isOpen(n, r)) notices.add((r.top * 4 + r.left, n, r));
+      continue;
+    }
     // Nothing has the focus yet: the first one on the page.
     final away = from == null ? r.top * 4 + r.left : wayTo(way, from, r);
     if (away == null) continue;
     final sameList = list != null && _isIn(list, n.context!);
-    found.add((away, sameList, n, r));
+    // What lies under a notice is no part of it, though it has the same place.
+    found.add((onNotice && !isNotice ? away + 1e4 : away, sameList, n, r));
   }
   found.sort((a, b) => a.$1.compareTo(b.$1));
 
@@ -333,6 +435,20 @@ void _go(TraversalDirection way) {
     }
   }
 
+  // The first press goes to it, and so does the last one before the bar at the bottom.
+  notices.sort((a, b) => a.$1.compareTo(b.$1));
+  final notice = notices.firstOrNull;
+  void toNotice() {
+    _beforeNotice = from == null ? null : focus;
+    take(notice!.$2);
+  }
+
+  if (notice != null &&
+      (from == null ||
+          way == TraversalDirection.up && from.top >= notice.$3.bottom - 1)) {
+    return toNotice();
+  }
+
   // First what is in the same list, also below its edge, and then more of the list.
   final along = list != null &&
       (axisDirectionToAxis(list.axisDirection) == Axis.vertical) ==
@@ -342,8 +458,10 @@ void _go(TraversalDirection way) {
       if (f.$2) return take(f.$3);
     }
     final p = list.position;
-    if (down ? p.pixels < p.maxScrollExtent - 1 : p.pixels > p.minScrollExtent + 1) {
-      final step = p.viewportDimension * (down ? 0.6 : -0.6);
+    // The last line of a chat is where it begins.
+    final on = down != axisDirectionIsReversed(list.axisDirection);
+    if (on ? p.pixels < p.maxScrollExtent - 1 : p.pixels > p.minScrollExtent + 1) {
+      final step = p.viewportDimension * (on ? 0.6 : -0.6);
       p.animateTo(
           (p.pixels + step).clamp(p.minScrollExtent, p.maxScrollExtent),
           duration: const Duration(milliseconds: 150),
@@ -351,9 +469,39 @@ void _go(TraversalDirection way) {
       return;
     }
   }
-  for (final f in found) {
-    if (f.$2 || _isOpen(f.$3, f.$4)) return take(f.$3);
+  var next = found.firstWhereOrNull((f) => f.$2 || _isOpen(f.$3, f.$4));
+  // Below the last field of a form stands its OK, and Cancel before it is nearer.
+  if (next != null &&
+      way == TraversalDirection.down &&
+      layer is CustomAlertDialog &&
+      here.findAncestorStateOfType<EditableTextState>() != null) {
+    final line = next.$4;
+    if (!found.any((f) => f.$4.top >= line.bottom)) {
+      next = maxBy(
+          found.where((f) => (f.$4.center.dy - line.center.dy).abs() < 8),
+          (f) => f.$4.left);
+    }
   }
+  if (notice != null) {
+    final low = notice.$3.bottom - 1;
+    if (way == TraversalDirection.right && next == null ||
+        way == TraversalDirection.down &&
+            from!.top < low &&
+            (next == null || next.$4.top >= low)) {
+      return toNotice();
+    }
+  }
+  // From there to the left is back.
+  final before = _beforeNotice, was = before == null ? null : _rectOf(before);
+  if (onNotice &&
+      way == TraversalDirection.left &&
+      was != null &&
+      was.top < from!.bottom &&
+      (next == null || !_isNotice(next.$3))) {
+    return take(before!);
+  }
+  if (next != null) return take(next.$3);
+  if (layer is RemoteLayer) layer.leave?.call();
 }
 
 /// A slider moves with left and right.
@@ -365,7 +513,9 @@ bool _slide(BuildContext here, TraversalDirection way) {
     _ => 0
   };
   if (s == null || s.onChanged == null || sign == 0) return false;
-  final step = (s.max - s.min) / (s.divisions ?? 20);
+  // Not each of two hundred steps wants a press of its own.
+  final parts = s.divisions ?? 20;
+  final step = (s.max - s.min) / parts * (parts / 40).ceil();
   final to = (s.value + sign * step).clamp(s.min, s.max).toDouble();
   s.onChanged!(to);
   s.onChangeEnd?.call(to);

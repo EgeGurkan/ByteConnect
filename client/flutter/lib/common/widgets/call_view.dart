@@ -16,6 +16,7 @@ import '../../models/call_model.dart';
 import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
 import '../../models/sound_model.dart';
+import '../../utils/tv.dart';
 import 'device_messages.dart';
 import 'glass.dart';
 import 'screen_size.dart';
@@ -1198,6 +1199,7 @@ class _StageState extends State<_Stage> {
   void initState() {
     super.initState();
     _wake();
+    if (isTv) HardwareKeyboard.instance.addHandler(_wakeByKey);
     // Back closes the big picture first, and not the chat below it.
     BackButtonInterceptor.add(_back, name: 'call-stage', zIndex: 10);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
@@ -1207,6 +1209,7 @@ class _StageState extends State<_Stage> {
   void dispose() {
     _hide?.cancel();
     BackButtonInterceptor.removeByName('call-stage');
+    HardwareKeyboard.instance.removeHandler(_wakeByKey);
     _focus.dispose();
     super.dispose();
   }
@@ -1214,6 +1217,12 @@ class _StageState extends State<_Stage> {
   bool _back(bool stopDefaultButtonEvent, RouteInfo info) {
     _closeStage();
     return true;
+  }
+
+  /// Nobody moves a mouse or touches the picture on a TV, so any key of the remote brings the buttons back.
+  bool _wakeByKey(KeyEvent e) {
+    if (e is! KeyUpEvent) _wake();
+    return false;
   }
 
   /// The call goes on, but there is nothing to see at the moment.
@@ -1422,11 +1431,18 @@ void chooseScreen(CallPlace place, void Function(String?) tell,
       if (pick && chosen == null) return;
       close();
       if (running) return tell(await callModel.changeShare(fits, sound));
-      if (!callModel.isActive(place)) {
+      final begins = !callModel.isActive(place);
+      if (begins) {
+        // Whoever says no to Android has not called anybody.
+        if (isAndroid && !await Helper.requestCapturePermission()) return;
         final e = await callModel.join(place, CallKind.screen);
         if (e != null) return tell(e);
       }
-      tell(await callModel.shareScreen(source: chosen, how: fits, sound: sound));
+      final e = await callModel.shareScreen(
+          source: chosen, how: fits, sound: sound, asked: begins);
+      // It was only for the screen.
+      if (begins && !callModel.screenOn) await callModel.leave();
+      tell(e);
     }
 
     // Beside the choices the name of them leaves too little of a phone.

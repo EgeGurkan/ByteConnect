@@ -844,6 +844,9 @@ class Client {
   bool inVoiceCall = false;
   bool incomingVoiceCall = false;
 
+  /// How long it has been connected. Its card is made anew when another one comes or goes.
+  int seconds = 0;
+
   RxInt unreadChatMessageCount = 0.obs;
 
   Client(this.id, this.authorized, this.isFileTransfer, this.isViewCamera,

@@ -238,6 +238,11 @@ class MessageModel {
 
   String nameOf(String id) => linkModel.status.device(id)?.title ?? id;
 
+  /// Of a chat inside a session. A device that is not known says only who uses it.
+  String sessionNameOf(String id, String? said) =>
+      linkModel.status.device(id)?.title ??
+      (said == null || said.isEmpty ? id : said);
+
   /// A message needs a moment to a device that is on. Only what takes longer is waiting.
   static const _onItsWay = Duration(seconds: 6);
 

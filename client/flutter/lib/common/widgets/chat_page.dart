@@ -165,8 +165,6 @@ class ChatPage extends StatelessWidget implements PageShape {
               ).paddingOnly(bottom: 8));
           if (type != ChatPageType.mobileMain) return chat;
           final user = chatModel.currentUser;
-          final known = messageModel.nameOf(chatModel.currentKey.peerId);
-          final said = user?.firstName ?? '';
           return Column(children: [
             Row(children: [
               GlassIconButton(
@@ -178,9 +176,8 @@ class ChatPage extends StatelessWidget implements PageShape {
               const SizedBox(width: 4),
               Expanded(
                   child: Text(
-                      known != chatModel.currentKey.peerId || said.isEmpty
-                          ? known
-                          : said,
+                      messageModel.sessionNameOf(
+                          chatModel.currentKey.peerId, user?.firstName),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(

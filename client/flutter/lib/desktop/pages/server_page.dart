@@ -438,7 +438,7 @@ class _CmHeaderState extends State<_CmHeader>
     with AutomaticKeepAliveClientMixin {
   Client get client => widget.client;
 
-  final _time = 0.obs;
+  late final _time = client.seconds.obs;
   Timer? _timer;
 
   @override
@@ -446,7 +446,7 @@ class _CmHeaderState extends State<_CmHeader>
     super.initState();
     _timer = Timer.periodic(Duration(seconds: 1), (_) {
       if (client.authorized && !client.disconnected) {
-        _time.value = _time.value + 1;
+        _time.value = ++client.seconds;
       }
     });
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.

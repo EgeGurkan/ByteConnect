@@ -168,6 +168,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         resumed = true
         updateKeyTarget()
+        AppUpdate.clearNotice(this)
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(

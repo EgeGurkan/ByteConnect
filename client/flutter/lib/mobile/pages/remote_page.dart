@@ -639,9 +639,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         // A swipe from the edge happens while working. The menu ends the session.
         if (_showPcKeyboard) {
           _closePcKeyboard();
+        } else if (_showGestureHelp) {
+          setState(() => _showGestureHelp = false);
         } else if (isTv) {
           // The remote has no other way to the menu, and nobody swipes on a TV.
           clientClose(sessionId, gFFI);
+        } else if (_showBar) {
+          setState(() => _showBar = false);
         }
         return false;
       },

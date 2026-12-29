@@ -16,6 +16,7 @@ import '../../models/call_model.dart';
 import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
 import '../../models/message_model.dart';
+import '../../utils/tv.dart';
 import 'call_view.dart';
 import 'chats.dart';
 import 'dialog.dart';
@@ -566,6 +567,25 @@ String chatTime(DateTime at) {
 }
 
 /// What can be done with a message.
+/// A remote has no finger to hold a message with. On a TV the arrows go from message to message, see
+/// [RemoteList], and OK opens the menu.
+class _LineForRemote extends StatelessWidget {
+  final void Function(Offset) menu;
+  final Widget child;
+  const _LineForRemote({required this.menu, required this.child});
+
+  @override
+  Widget build(BuildContext context) => !isTv
+      ? child
+      : InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () {
+            final box = context.findRenderObject() as RenderBox;
+            menu(box.localToGlobal(box.size.center(Offset.zero)));
+          },
+          child: child);
+}
+
 void _lineMenu(BuildContext context, Offset at, ChatLine m,
         void Function(ChatLine) edit) =>
     _menuAbove(context, at, [
@@ -594,12 +614,16 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
   final view = View.of(context);
   final bottom = size.height - view.viewInsets.bottom / view.devicePixelRatio;
   late final OverlayEntry menu;
+  // The remote of a TV has to be told that there is a menu, and where it was before.
+  final before = FocusManager.instance.primaryFocus, first = FocusNode();
   var open = true;
   close() {
     if (!open) return;
     open = false;
     BackButtonInterceptor.removeByName('message-menu');
     menu.remove();
+    if (isTv && before?.context?.mounted == true) before!.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) => first.dispose());
   }
 
   if (all.isEmpty) return;
@@ -614,7 +638,8 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
         left: at.dx.clamp(8, max(8, size.width - width - 8)).toDouble(),
         top: at.dy.clamp(8, max(8, bottom - height - 8)).toDouble(),
         width: width,
-        child: Material(
+        child: RemoteLayer(
+            child: Material(
           color: g.solid,
           elevation: 10,
           shape: RoundedRectangleBorder(
@@ -624,8 +649,9 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              for (final (icon, text, act) in all)
+              for (final (i, (icon, text, act)) in all.indexed)
                 InkWell(
+                  focusNode: i == 0 ? first : null,
                   onTap: () {
                     close();
                     act();
@@ -646,7 +672,7 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
                 ),
             ]),
           ),
-        ),
+        )),
       ),
     ]),
   );
@@ -655,6 +681,11 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
     return true;
   }, name: 'message-menu', zIndex: 12);
   overlay.insert(menu);
+  if (isTv) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (open) first.requestFocus();
+    });
+  }
 }
 
 @visibleForTesting
@@ -667,7 +698,8 @@ Widget chatLines(BuildContext context, List<ChatLine> all, String empty,
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 14, height: 1.45, color: g.textDim)));
   }
-  return ListView.builder(
+  return RemoteList(
+      child: ListView.builder(
     reverse: true,
     itemCount: all.length,
     itemBuilder: (context, i) {
@@ -693,6 +725,8 @@ Widget chatLines(BuildContext context, List<ChatLine> all, String empty,
                   HapticFeedback.selectionClick();
                   _lineMenu(context, e.globalPosition, m, edit);
                 },
+          child: _LineForRemote(
+          menu: (at) => _lineMenu(context, at, m, edit),
           child: Container(
           constraints: const BoxConstraints(maxWidth: 420),
           margin: const EdgeInsets.only(top: 6, right: 4),
@@ -769,10 +803,11 @@ Widget chatLines(BuildContext context, List<ChatLine> all, String empty,
           ),
           ),
           ),
+          ),
         ),
       );
     },
-  );
+  ));
 }
 
 /// A file in a chat. A tap saves it.

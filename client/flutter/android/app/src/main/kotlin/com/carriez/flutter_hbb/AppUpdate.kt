@@ -110,6 +110,12 @@ object AppUpdate {
             prefs.edit().remove(PREF_DOWNLOADED_PATH).commit()
         }
     }
+
+    val NOTICE = "update".hashCode()
+
+    /** It asks to open the app, and that is open now. Every screen that was shared made it pop up again. */
+    fun clearNotice(context: Context) =
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(NOTICE)
 }
 
 class AppUpdateReceiver : BroadcastReceiver() {
@@ -155,8 +161,10 @@ class AppUpdateReceiver : BroadcastReceiver() {
             runCatching { context.startActivity(open) }
             return
         }
+        // The user was faster.
+        if (MainActivity.flutterMethodChannel != null) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        manager.notify("update".hashCode(), androidx.core.app.NotificationCompat.Builder(context, NoticeChannels.UPDATE)
+        manager.notify(AppUpdate.NOTICE, androidx.core.app.NotificationCompat.Builder(context, NoticeChannels.UPDATE)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setContentTitle("Byte Connect")
             .setContentText(context.getString(R.string.update_done))

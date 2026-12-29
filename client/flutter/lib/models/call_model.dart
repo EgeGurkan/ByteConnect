@@ -135,6 +135,25 @@ class ScreenQuality {
   static String nameOf(Size s) =>
       '${(s.width / 2).round() * 2}×${(s.height / 2).round() * 2}';
 
+  /// What WebRTC divides a picture of this size by. The encoder of the device takes no odd number: a slow
+  /// one in software did the work instead. WebRTC rounds both sides, so this looks for even ones, and first
+  /// for those that would also stay when it cuts off what is behind the point.
+  static double downBy(Size own, int height) {
+    final short = own.shortestSide, long = own.longestSide;
+    if (height == 0 || short <= height) return 1;
+    for (var s = height; s > height - 16; s -= 2) {
+      final near = (long * s / short / 2).round() * 2;
+      for (final under in [0.0, 0.5]) {
+        for (final l in [near, near - 2, near + 2]) {
+          final least = max(short / (s + 0.5), long / (l + 0.5));
+          final most = min(short / (s - under), long / (l - under));
+          if (most - least > 1e-5) return (least + most) / 2;
+        }
+      }
+    }
+    return short / height;
+  }
+
   /// A screen does not show more pictures in a second than this.
   static bool mayRate(int fps, double hertz) => hertz < 20 || fps <= hertz + 3;
 
@@ -1203,16 +1222,18 @@ class CallModel with WidgetsBindingObserver {
   Future<void> _each(Future<void> Function(_Link) f) =>
       Future.wait(_links.values.map(f));
 
-  /// Shares this screen, or one window. [source] is only for Windows. Returns an error message or null.
+  /// Shares this screen, or one window. [source] is only for Windows. [asked]: Android has said yes
+  /// already. Returns an error message or null.
   Future<String?> shareScreen(
       {DesktopCapturerSource? source,
       required ScreenQuality how,
-      required bool sound}) async {
+      required bool sound,
+      bool asked = false}) async {
     await bind.mainSetLocalOption(key: _optionQuality, value: '$how');
     if (screenOn) await stopScreen();
     try {
       if (isAndroid) {
-        if (!await Helper.requestCapturePermission()) return null;
+        if (!asked && !await Helper.requestCapturePermission()) return null;
         // Android 14 wants to see that somebody shares before the picture begins.
         await _holdAndroid(screen: true);
       }
@@ -1500,14 +1521,11 @@ class _Link {
       final p = s.parameters;
       final all = p.encodings;
       if (all == null || all.isEmpty) return;
-      // A tall phone has its lines the other way round.
-      final own = m.screenSize();
-      final lines = own == null ? 0 : min(own.width, own.height);
       all.first
         ..maxBitrate = bits
         ..maxFramerate = fps
         ..scaleResolutionDownBy =
-            height == 0 || lines <= height ? 1.0 : lines / height;
+            ScreenQuality.downBy(m.screenSize() ?? Size.zero, height);
       await s.setParameters(p);
     } catch (e) {
       debugPrint('quality: $e');

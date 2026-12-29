@@ -505,10 +505,9 @@ class _DeviceChatsState extends State<DeviceChats> {
           client == null && e.value.chatMessages.isEmpty) {
         continue;
       }
-      final known = messageModel.nameOf(user.id), said = user.firstName ?? '';
       yield _Chat(
           key.isOut ? Icons.call_made_rounded : Icons.call_received_rounded,
-          known != user.id || said.isEmpty ? known : said,
+          messageModel.sessionNameOf(user.id, user.firstName),
           [for (final m in e.value.chatMessages.reversed) (m.createdAt, m.text)],
           () => model.openOnPage(key),
           unread: client?.unreadChatMessageCount.value ?? 0,

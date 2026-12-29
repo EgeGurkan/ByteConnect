@@ -100,7 +100,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
   var _floatingWindowDisabled = false;
-  var _keepScreenOn = KeepScreenOn.duringControlled; // relay on floating window
+  var _keepScreenOn = KeepScreenOn.duringControlled;
   var _enableAbr = false;
   var _denyLANDiscovery = false;
   var _onlyWhiteList = false;
@@ -237,10 +237,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         _floatingWindowDisabled = floatingWindowDisabled;
       }
 
-      final keepScreenOn = _floatingWindowDisabled
-          ? KeepScreenOn.never
-          : optionToKeepScreenOn(
-              bind.mainGetLocalOption(key: kOptionKeepScreenOn));
+      final keepScreenOn = _keepScreenOnNow();
       if (keepScreenOn != _keepScreenOn) {
         update = true;
         _keepScreenOn = keepScreenOn;
@@ -293,6 +290,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         }
       }();
     }
+  }
+
+  /// Without the floating window it is kept on only while somebody watches.
+  KeepScreenOn _keepScreenOnNow() {
+    final value =
+        optionToKeepScreenOn(bind.mainGetLocalOption(key: kOptionKeepScreenOn));
+    return _floatingWindowDisabled && value == KeepScreenOn.serviceOn
+        ? KeepScreenOn.duringControlled
+        : value;
   }
 
   Future<bool> checkAndUpdateIgnoreBatteryStatus() async {
@@ -763,14 +769,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         _RadioEntry('Never', _keepScreenOnToOption(KeepScreenOn.never)),
         _RadioEntry('During controlled',
             _keepScreenOnToOption(KeepScreenOn.duringControlled)),
-        _RadioEntry('During service is on',
-            _keepScreenOnToOption(KeepScreenOn.serviceOn)),
+        if (!_floatingWindowDisabled)
+          _RadioEntry('During service is on',
+              _keepScreenOnToOption(KeepScreenOn.serviceOn)),
       ],
-      getter: () => _keepScreenOnToOption(_floatingWindowDisabled
-          ? KeepScreenOn.never
-          : optionToKeepScreenOn(
-              bind.mainGetLocalOption(key: kOptionKeepScreenOn))),
-      asyncSetter: isOptionFixed(kOptionKeepScreenOn) || _floatingWindowDisabled
+      getter: () => _keepScreenOnToOption(_keepScreenOnNow()),
+      asyncSetter: isOptionFixed(kOptionKeepScreenOn)
           ? null
           : (value) async {
               await bind.mainSetLocalOption(

@@ -92,6 +92,40 @@ void main() {
     expect('${const ScreenQuality(720, 120).fitting(null, 0)}', '720x120');
   });
 
+  test('a picture that is made smaller has the size on the button', () {
+    for (final s in const [
+      Size(1220, 2656),
+      Size(2800, 1752),
+      Size(1080, 2400),
+      Size(1080, 2340),
+      Size(1440, 3200),
+      Size(1920, 1200),
+      Size(2560, 1440),
+      Size(3440, 1440),
+      Size(3840, 2160),
+      Size(1366, 768),
+    ]) {
+      for (final q in ScreenQuality.sizesFor(s).where((q) => q.may)) {
+        // As WebRTC does it. A size that is not made smaller stays as it is.
+        final by = ScreenQuality.downBy(s, q.height);
+        final sent = '${(s.width / by).round()}×${(s.height / by).round()}';
+        expect(sent, q.name, reason: '$s');
+        // It has been turned while it is shared.
+        expect(ScreenQuality.downBy(s.flipped, q.height), by);
+      }
+    }
+    for (var long = 1300; long < 3400; long++) {
+      final s = Size(1220, long.toDouble()), by = ScreenQuality.downBy(s, 720);
+      expect([(1220 / by).round() % 2, (long / by).round() % 2], [0, 0], reason: '$s');
+    }
+    // The phone and the tablet where it went wrong.
+    for (final (s, h) in const [(Size(1220, 2656), 720), (Size(2800, 1752), 1440)]) {
+      final by = ScreenQuality.downBy(s, h);
+      expect([(s.width / by).floor() % 2, (s.height / by).floor() % 2], [0, 0]);
+    }
+    expect(ScreenQuality.downBy(Size.zero, 720), 1);
+  });
+
   test('a voice message is known by its name', () {
     expect(voiceLength(const MessageFile('voice-2026-12-28-22-13-05-7s.ogg', 9)),
         const Duration(seconds: 7));

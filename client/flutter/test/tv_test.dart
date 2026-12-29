@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/device_card.dart';
+import 'package:flutter_hbb/common/widgets/device_messages.dart';
+import 'package:flutter_hbb/common/widgets/floating_notice.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/tv.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -140,6 +143,154 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('the way to a new version is short', (tester) async {
+    await begin(tester);
+    addTearDown(() => stateGlobal.updateUrl.value = '');
+    stateGlobal.updateUrl.value = 'https://example.com/v9.9.9';
+    Widget row(String name) => ListTile(title: Text(name), onTap: () {});
+    await tester.pumpWidget(MaterialApp(
+        home: RemoteFrame(
+            child: Scaffold(
+      body: Stack(children: [
+        ListView(children: [for (var i = 0; i < 20; i++) row('row $i')]),
+        const FloatingNoticeOverlay.mobile(),
+      ]),
+      bottomNavigationBar: Row(children: [
+        for (final name in ['first', 'last'])
+          Expanded(child: TextButton(onPressed: () {}, child: Text(name))),
+      ]),
+    ))));
+    await tester.pump();
+    String? on() {
+      final context = FocusManager.instance.primaryFocus!.context!;
+      if (context.findAncestorWidgetOfExactType<MiniUpdateCard>() != null) {
+        return context.findAncestorWidgetOfExactType<ElevatedButton>() != null
+            ? 'update'
+            : 'close';
+      }
+      final box = context.findRenderObject() as RenderBox;
+      final at = box.localToGlobal(Offset.zero) & box.size;
+      for (final e in find.byType(Text).evaluate()) {
+        final r = tester.getRect(find.byWidget(e.widget));
+        if (at.contains(r.center)) return (e.widget as Text).data;
+      }
+      return null;
+    }
+
+    Future<void> goes(LogicalKeyboardKey key, String to) async {
+      await press(tester, key);
+      expect(on(), to);
+    }
+
+    // Whatever is pressed first.
+    await goes(LogicalKeyboardKey.select, 'update');
+    await goes(right, 'close');
+    await goes(left, 'update');
+    await goes(down, 'last');
+    await goes(up, 'update');
+    await goes(down, 'last');
+    await goes(left, 'first');
+    await goes(up, 'update');
+    await press(tester, up);
+    final row0 = on();
+    expect(row0, startsWith('row'));
+    // From any row to the right, and back again.
+    await goes(right, 'update');
+    await press(tester, left);
+    expect(on(), startsWith('row'));
+    for (var i = 0; i < 25 && on() != 'update'; i++) {
+      await press(tester, down);
+    }
+    // The rows went on below it to the last one.
+    expect(on(), 'update');
+    await press(tester, up);
+    expect(on(), isNot('update'));
+
+    stateGlobal.updateUrl.value = '';
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await press(tester, down);
+    expect(on(), isNotNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the remote goes through a chat and opens the menu of a message',
+      (tester) async {
+    await begin(tester);
+    final field = FocusNode(), done = <int>[];
+    var called = 0;
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: globalKey, home: const Scaffold(body: SizedBox())));
+    final chat = OverlayEntry(
+        builder: (context) => AlertDialog(
+            content: SizedBox(
+                width: 400,
+                height: 300,
+                child: Column(children: [
+                  TextButton(
+                      onPressed: () => called++, child: const Text('call')),
+                  Expanded(
+                      child: chatLines(
+                          context,
+                          [
+                            for (var i = 0; i < 30; i++)
+                              ChatLine(i.isEven, DateTime(2026), 'line $i',
+                                  change: (t) async {
+                                done.add(i);
+                                return null;
+                              }),
+                          ],
+                          'empty',
+                          (_) {})),
+                  TextField(focusNode: field),
+                ]))));
+    globalKey.currentState!.overlay!.insert(chat);
+    await tester.pumpAndSettle();
+    field.requestFocus();
+    await tester.pump();
+    // One press goes over all of it, so the buttons above are not far away.
+    await press(tester, up);
+    await press(tester, up);
+    await press(tester, LogicalKeyboardKey.select);
+    expect(called, 1);
+    await press(tester, down);
+    // OK goes in to the newest one, and there is more above the edge.
+    await press(tester, LogicalKeyboardKey.select);
+    for (var i = 0; i < 19; i++) {
+      await press(tester, up);
+    }
+    await press(tester, LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('message-copy'), findsOneWidget);
+    // Only the menu can be reached now. Its last line deletes the message for all.
+    for (var i = 0; i < 5; i++) {
+      await press(tester, down);
+    }
+    await press(tester, LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('message-copy'), findsNothing);
+    expect(done, [10]);
+    // The frame is where it was.
+    await press(tester, up);
+    await press(tester, LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('message-copy'), findsOneWidget);
+    for (var i = 0; i < 5; i++) {
+      await press(tester, down);
+    }
+    await press(tester, LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(done, [10, 9]);
+    // Beyond the newest one is the way out.
+    for (var i = 0; i < 25; i++) {
+      await press(tester, down);
+    }
+    expect(field.hasPrimaryFocus, isTrue);
+    chat.remove();
+    await tester.pumpWidget(const SizedBox());
+    field.dispose();
+  });
+
   testWidgets('the pointer clicks what no frame can reach', (tester) async {
     await begin(tester);
     var taps = 0, menus = 0;
@@ -200,6 +351,30 @@ void main() {
     expect(password.hasPrimaryFocus, isTrue);
     await press(tester, up);
     expect(name.hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets('below the last field of a form comes its OK', (tester) async {
+    await begin(tester);
+    final password = FocusNode(), pressed = <String>[];
+    Widget button(String name) => TextButton(
+        onPressed: () => pressed.add(name), child: Text(name));
+    await tester.pumpWidget(app(CustomAlertDialog(
+        title: const Text('Room'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const TextField(autofocus: true),
+          TextField(focusNode: password),
+        ]),
+        actions: [button('Cancel'), button('OK')])));
+    await tester.pumpAndSettle();
+    await press(tester, down);
+    expect(password.hasPrimaryFocus, isTrue);
+    await press(tester, down);
+    await press(tester, LogicalKeyboardKey.select);
+    await press(tester, left);
+    await press(tester, LogicalKeyboardKey.select);
+    expect(pressed, ['OK', 'Cancel']);
+    await tester.pumpWidget(const SizedBox());
+    password.dispose();
   });
 
   testWidgets('a card opens, and its three dots open the menu', (tester) async {
