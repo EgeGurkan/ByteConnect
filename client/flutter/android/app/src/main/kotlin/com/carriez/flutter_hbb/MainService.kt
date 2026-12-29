@@ -37,6 +37,7 @@ import android.view.WindowManager
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
+import com.cloudwebrtc.webrtc.SharedScreen
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -292,6 +293,27 @@ class MainService : Service() {
             get() = _isStart
         val isAudioStart: Boolean
             get() = _isAudioStart
+
+        /** Somebody in a call may control this device. That works also while it is not shared otherwise. */
+        @Volatile
+        private var callControl = false
+        private var onlyForCall = false
+
+        fun setCallControl(context: Context, on: Boolean) {
+            callControl = on
+            if (on && !_isRunning) onlyForCall = true
+            if (!on) {
+                if (!onlyForCall) return
+                onlyForCall = false
+            }
+            val intent = Intent(context, MainService::class.java)
+                .setAction(if (on) ACT_CALL_CONTROL else ACT_STOP_BACKGROUND_SERVICE)
+            try {
+                context.startService(intent)
+            } catch (e: IllegalStateException) {
+                Log.e("LOG_SERVICE", "control in a call: $e")
+            }
+        }
     }
 
     private val logTag = "LOG_SERVICE"
@@ -466,8 +488,12 @@ class MainService : Service() {
                 createForegroundNotification()
                 return START_STICKY
             }
+            ACT_CALL_CONTROL -> {
+                createForegroundNotification()
+                return if (bgEnabled) START_STICKY else START_NOT_STICKY
+            }
             ACT_STOP_BACKGROUND_SERVICE -> {
-                if (!isReady) {
+                if (!isReady && !callControl) {
                     stopForeground(true)
                     stopSelf()
                 }
@@ -733,7 +759,9 @@ class MainService : Service() {
         if (isStart) {
             return true
         }
-        if (mediaProjection == null) {
+        // Another capture of its own would end the one of the call.
+        val fromCall = mediaProjection == null && SharedScreen.isOn()
+        if (mediaProjection == null && !fromCall) {
             Log.w(logTag, "startCapture fail,mediaProjection is null")
             return false
         }
@@ -743,7 +771,9 @@ class MainService : Service() {
         Log.d(logTag, "Start Capture")
         surface = createSurface()
 
-        val videoStarted = if (useVP9) {
+        val videoStarted = if (fromCall) {
+            surface?.let { SharedScreen.show(it, ::onCallSharesNoMore) } ?: false
+        } else if (useVP9) {
             startVP9VideoRecorder(mediaProjection!!)
         } else {
             startRawVideoRecorder(mediaProjection!!)
@@ -756,7 +786,8 @@ class MainService : Service() {
             return false
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        // Whoever is in the call hears it there.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (inVoiceCall || !fromCall)) {
             val audioStarted = if (inVoiceCall) {
                 switchToVoiceCall()
             } else {
@@ -771,6 +802,15 @@ class MainService : Service() {
         FFI.setFrameRawEnable("video",true)
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         return true
+    }
+
+    /** Whoever was let in by the call goes with it. For somebody else the user is asked again. */
+    private fun onCallSharesNoMore() {
+        val main = Handler(Looper.getMainLooper())
+        main.post { stopCapture() }
+        main.postDelayed({
+            if (isScreenWatched() && !isStart && !startCapture()) askForCaptureAgain()
+        }, 3000)
     }
 
     private fun releaseFailedVideoCapture() {
@@ -794,6 +834,7 @@ class MainService : Service() {
         FFI.setFrameRawEnable("video",false)
         _isStart = false
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
+        SharedScreen.stop()
         // release video
         if (reuseVirtualDisplay) {
             // The virtual display video projection can be paused by calling `setSurface(null)`.

@@ -106,12 +106,32 @@ pub fn call(mut v: Value) -> Value {
         *IN_USE.lock().unwrap() = Some((Instant::now(), long));
         return json!({ "ok": true });
     }
+    if v["op"] == "let-in" {
+        return let_in(&v);
+    }
     if v["op"] == "wake" && v.get("lan_nets").is_none() {
         if let Some(nets) = crate::lan::local_lan_nets() {
             v["lan_nets"] = json!(nets);
         }
     }
     pass(|a| a.call, &v)
+}
+
+/// The user lets a device of the call control this one, still lets it, or does not any more (see
+/// `let_in.rs`). It can come once "ready" is true.
+fn let_in(v: &Value) -> Value {
+    let node = v["node"].as_str().unwrap_or_default();
+    let Some(key) = v["key"].as_str() else {
+        crate::let_in::end(node);
+        return json!({ "ok": true });
+    };
+    crate::let_in::allow(node, key);
+    // The door may be closed for everybody else. The engine learns that somebody comes.
+    let ready = DESK.lock().unwrap().0 != 0;
+    if v["first"] == true && ready && stopped() {
+        pass(|a| a.start, &settings(&about_me()));
+    }
+    json!({ "ok": true, "ready": ready })
 }
 
 pub fn call_text(request: &str) -> String {
@@ -266,8 +286,12 @@ fn about_me() -> Value {
     })
 }
 
+fn stopped() -> bool {
+    option2bool("stop-service", &Config::get_option("stop-service"))
+}
+
 fn settings(about: &Value) -> Value {
-    let stopped = option2bool("stop-service", &Config::get_option("stop-service"));
+    let stopped = stopped() && !crate::let_in::any();
     let desk = DESK.lock().unwrap().clone();
     let mut v = about.clone();
     if let Some(name) = crate::common::own_device_name() {

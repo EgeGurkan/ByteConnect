@@ -1,4 +1,4 @@
-﻿# Everything: engines, cores, APK, EXE. -NoEngine leaves link/, rdp/, lan/ and noise/ as they were built last.
+# Everything: engines, cores, APK, EXE. -NoEngine leaves link/, rdp/, lan/ and noise/ as they were built last.
 param([switch]$NoEngine)
 . "$PSScriptRoot\env.ps1"
 # The compilers write the place of the source into the programs. So the work happens in a copy at a
@@ -12,7 +12,7 @@ if ($Root -ne $copy) {
   & "$copy\scripts\build_all.ps1" -NoEngine:$NoEngine
   New-Item -ItemType Directory -Force "$Root\dist" | Out-Null
   Remove-Item "$Root\dist\ByteConnect*.apk" -ErrorAction SilentlyContinue
-  Copy-Item "$copy\dist\ByteConnect.exe", "$copy\dist\ByteConnect-*.apk" "$Root\dist" -Force
+  Copy-Item "$copy\dist\ByteConnect.exe", "$copy\dist\ByteConnect*.apk" "$Root\dist" -Force
   return
 }
 $log = "$Tools\release-logs"; New-Item -ItemType Directory -Force $log | Out-Null
@@ -37,4 +37,4 @@ $want = [regex]::Match((Get-Content "$Root\client\Cargo.toml" -Raw), '(?m)^versi
 if (-not (Select-String -LiteralPath "$Root\client\src\version.rs" -SimpleMatch $want -Quiet)) { throw "The cores were not built as $want" }
 # Both use the same Flutter project, so one after the other.
 (Start-Part 'apk' 'apk.ps1') | Wait-Process; Show-Part 'apk'
-(Start-Part 'exe' 'windows.ps1') | Wait-Process; Show-Part 'exe'
+(Start-Part 'exe' 'windows.ps1'), (Start-Part 'setup' 'setup_apk.ps1') | Wait-Process; Show-Part 'exe', 'setup'

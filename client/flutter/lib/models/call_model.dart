@@ -23,6 +23,7 @@ import 'lan_model.dart';
 import 'link_model.dart';
 import 'message_model.dart';
 import 'platform_model.dart';
+import 'server_model.dart';
 import 'sound_model.dart';
 
 enum CallKind { audio, video, screen }
@@ -177,6 +178,9 @@ class CallPeer {
 
   /// It watches the screen of this device.
   bool watches = false;
+
+  /// Its version can let somebody else control what it shares.
+  bool lends = false;
   DateTime seen = DateTime.now();
   CallPeer(this.node, this.name, this.visit);
 }
@@ -191,6 +195,13 @@ class CallRing {
   final String key;
   final DateTime since = DateTime.now();
   CallRing(this.place, this.call, this.node, this.name, this.kind, this.key);
+}
+
+/// Somebody who watches the screen of this device wants to control it.
+class ControlWish {
+  final String node, name;
+  final DateTime since = DateTime.now();
+  ControlWish(this.node, this.name);
 }
 
 /// The call that this device is in.
@@ -219,6 +230,9 @@ class CallModel with WidgetsBindingObserver {
   /// Whoever the user talks with may lose the network for a while, such as from Wi-Fi to mobile data.
   static const goneInCall = Duration(seconds: 42);
   static const ringing = Duration(seconds: 45);
+
+  /// So long the user has time to let somebody control this device.
+  static const deciding = Duration(seconds: 45);
   static const _optionQuality = 'screen-share-quality';
 
   /// Goes up with every change. What shows a call looks at it.
@@ -255,9 +269,23 @@ class CallModel with WidgetsBindingObserver {
   bool get screenOn => screenStream != null;
   bool screenSound = false;
 
-  /// Whose screens the user watches. With one other device it is that one by itself, in a room the user
-  /// chooses, and nobody sends a picture that is not looked at.
+  /// Whose screens the user watches. The user always chooses that, and nobody sends a picture that is not
+  /// looked at.
   final watching = <String>{};
+
+  /// Whose screen the user asked to control, and whose it controls now. That one is not watched meanwhile:
+  /// the session shows it.
+  String? asks, controls;
+  String _controlId = '';
+  CallPlace? _controlPlace;
+  Timer? _askEnd;
+
+  /// Who wants to control this device, the first one on top.
+  final wish = Rxn<ControlWish>();
+  final _wishes = <ControlWish>[];
+
+  /// Who may do it, and with which key.
+  final given = <String, String>{};
 
   /// The chat that is on the screen.
   final openChat = Rxn<CallPlace>();
@@ -381,6 +409,12 @@ class CallModel with WidgetsBindingObserver {
         if (active?.number == call && v['to'] == active?.visit) {
           await _links[node]?.takeDescription(v);
         }
+      case 'control-ask':
+        if (active?.number == call) _wished(node);
+      case 'control':
+        if (active?.number == call) await _answered(node, v);
+      case 'control-over':
+        if (active?.number == call) takeBack(node);
       case 'again':
         if (active?.number == call && v['to'] == active?.visit) {
           _links[node]?.again();
@@ -417,20 +451,20 @@ class CallModel with WidgetsBindingObserver {
     final peer = was != null && was.visit == visit
         ? was
         : all[node] = CallPeer(node, _nameOf(node, id, v, place.rid), visit);
+    // It started again, and whatever it had before is over.
+    if (was != null && was != peer && active?.number == call) takeBack(node);
     peer
       ..seen = DateTime.now()
       ..mic = v['mic'] == true
       ..cam = v['cam'] == true
       ..deaf = v['deaf'] == true
-      ..screen = v['screen'] == true;
+      ..screen = v['screen'] == true
+      ..lends = v['lends'] == true;
     final watched = v['watch'] is List && (v['watch'] as List).contains(myNode);
     final looksNow = watched != peer.watches;
     peer.watches = watched;
-    if (!peer.screen) watching.remove(node);
-    if (active?.number == call &&
-        peer.screen &&
-        (!place.isRoom && !_refused.contains(node) || _wanted.contains(node)) &&
-        watching.add(node)) {
+    if (!peer.screen && watching.remove(node) && active?.number == call) {
+      // Or the next sharing would come without a question.
       unawaited(_say(node, _hereNote()));
     }
     if (looksNow && active?.number == call) {
@@ -468,6 +502,10 @@ class CallModel with WidgetsBindingObserver {
   void _left(String call, String node) {
     others[call]?.remove(node);
     watching.remove(node);
+    if (active?.number == call) {
+      takeBack(node);
+      if (asks == node) _askDone();
+    }
     if (others[call]?.isEmpty ?? false) {
       others.remove(call);
       _declined.remove(call);
@@ -515,6 +553,9 @@ class CallModel with WidgetsBindingObserver {
     if (a != null && !a.place.isRoom && a.together == null && now.difference(a.since) > ringing) {
       showToast(translate('call-no-answer'));
       leave();
+    }
+    for (final w in _wishes.toList()) {
+      if (now.difference(w.since) > deciding) refuseControl(w.node);
     }
     for (final l in _links.values.toList()) {
       l.look();
@@ -597,7 +638,10 @@ class CallModel with WidgetsBindingObserver {
 
   /// The ones that the user watches.
   List<CallPeer> get screens => sharers
-      .where((p) => watching.contains(p.node) && screenOf(p.node) != null)
+      .where((p) =>
+          watching.contains(p.node) &&
+          p.node != controls &&
+          screenOf(p.node) != null)
       .toList();
 
   /// Whose cameras are there.
@@ -612,14 +656,163 @@ class CallModel with WidgetsBindingObserver {
   int get pictures =>
       active == null ? 0 : sharers.length + cams.length + (camOn ? 1 : 0);
 
-  /// Whoever was watched once in this call is watched again after a pause.
-  final _wanted = <String>{}, _refused = <String>{};
-
   void watch(String node, bool on) {
     on ? watching.add(node) : watching.remove(node);
-    on ? _wanted.add(node) : _wanted.remove(node);
-    on ? _refused.remove(node) : _refused.add(node);
     _stateChanged();
+  }
+
+  // ---- controlling what another one shares ----
+
+  /// Asks the one who shares. The session begins when that one allows it.
+  void askControl(String node) {
+    final p = others[active?.number]?[node];
+    if (p == null || asks != null || controls != null) return;
+    if (!p.lends) return showToast(translate('control-too-old'));
+    asks = node;
+    _askEnd = Timer(deciding + const Duration(seconds: 8), () {
+      if (asks == node) showToast(translate('control-no-answer'));
+      _askDone();
+    });
+    _say(node, {'t': 'control-ask'});
+    changed();
+  }
+
+  void _askDone() {
+    _askEnd?.cancel();
+    asks = null;
+    changed();
+  }
+
+  void cancelAsk() {
+    final node = asks;
+    if (node == null) return;
+    _say(node, {'t': 'control-over'});
+    _askDone();
+  }
+
+  Future<void> _answered(String node, Json v) async {
+    final yes = v['ok'] == true, id = '${v['id'] ?? ''}', key = '${v['key'] ?? ''}';
+    if (asks != node) {
+      // Too late, the user does not want it any more.
+      if (yes && controls != node) await _say(node, {'t': 'control-over'});
+      return;
+    }
+    _askDone();
+    if (!yes || id.isEmpty || key.isEmpty) {
+      showToast(translate(yes ? 'control-failed' : 'control-refused'));
+      return;
+    }
+    controls = node;
+    _controlId = id;
+    _controlPlace = active!.place;
+    _stateChanged();
+    unawaited(openControl(id, key));
+  }
+
+  /// The session was closed, or the user does not want it any more. Back to the chat.
+  void controlOver([String? id]) {
+    final node = controls, place = _controlPlace;
+    if (node == null || id != null && !sameDevice(id, _controlId)) return;
+    controls = null;
+    if (active != null && active!.place == place) {
+      _say(node, {'t': 'control-over'});
+      _stateChanged();
+    }
+    if (id != null && place != null) backToCall(place);
+  }
+
+  /// The number may come with spaces, or with a way to the device behind it.
+  static bool sameDevice(String a, String b) {
+    String plain(String s) => s.replaceAll(' ', '').split(RegExp(r'[/@]')).first;
+    return plain(a) == plain(b);
+  }
+
+  void _wished(String node) {
+    final p = others[active?.number]?[node];
+    if (p == null) return;
+    if (!screenOn) {
+      _say(node, {'t': 'control', 'ok': false});
+      return;
+    }
+    if (_wishes.any((w) => w.node == node)) return;
+    if (given.containsKey(node)) takeBack(node);
+    _wishes.add(ControlWish(node, p.name));
+    _nextWish();
+    notifyUser(p.name, translate('control-wish'), showControlWish,
+        event: true, open: true);
+  }
+
+  void _nextWish() {
+    final next = _wishes.firstOrNull;
+    if (wish.value == next) return;
+    wish.value = next;
+    next == null ? hideControlWish() : showControlWish();
+  }
+
+  void _wishDone(String node) {
+    _wishes.removeWhere((w) => w.node == node);
+    _nextWish();
+  }
+
+  void refuseControl(String node) {
+    _wishDone(node);
+    _say(node, {'t': 'control', 'ok': false});
+  }
+
+  Future<void> allowControl(String node) async {
+    _wishDone(node);
+    final dice = Random.secure();
+    final key = given[node] =
+        List.generate(32, (_) => dice.nextInt(16).toRadixString(16)).join();
+    changed();
+    var ready = false;
+    try {
+      if (isAndroid) {
+        // What takes the sessions runs only while the device is shared. Now it is for this one alone.
+        final runs = await gFFI.invokeMethodWithResult<bool>('call_control');
+        if (runs != true) await bind.mainStopService();
+        await gFFI.invokeMethod('call_control', true);
+      }
+      for (var i = 0; i < 24 && !ready && given[node] == key; i++) {
+        if (i > 0) await Future.delayed(const Duration(milliseconds: 300));
+        ready = (await _lend(node, key, first: true))['ready'] == true;
+      }
+    } catch (e) {
+      debugPrint('control: $e');
+    }
+    if (given[node] != key) return;
+    if (!ready) {
+      takeBack(node);
+      showToast(translate('control-failed'));
+      await _say(node, {'t': 'control', 'ok': false});
+      return;
+    }
+    await _say(node, {
+      't': 'control',
+      'ok': true,
+      'id': await bind.mainGetMyId(),
+      'key': key,
+    });
+    if (isAndroid && !gFFI.serverModel.inputOk) offerControlDialog(gFFI);
+  }
+
+  /// The core lets go by itself when this is not said again and again.
+  Future<Json> _lend(String node, String key, {bool first = false}) => linkModel
+      .ask({'op': 'let-in', 'node': node, 'key': key, if (first) 'first': true});
+
+  /// Nobody controls this device in the call any more, or only that one does not.
+  void takeBack([String? node]) {
+    for (final n in _wishes.map((w) => w.node).toList()) {
+      if (node == null || n == node) _wishDone(n);
+    }
+    final all = node == null ? given.keys.toList() : [if (given.containsKey(node)) node];
+    if (all.isEmpty) return;
+    for (final n in all) {
+      given.remove(n);
+      linkModel.ask({'op': 'let-in', 'node': n});
+    }
+    if (isAndroid && given.isEmpty) gFFI.invokeMethod('call_control', false);
+    changed();
   }
 
   bool isWatched(String byNode) =>
@@ -641,8 +834,10 @@ class CallModel with WidgetsBindingObserver {
       'mic': micOn,
       if (deaf) 'deaf': true,
       'cam': camOn,
-      'screen': screenOn,
-      if (watching.isNotEmpty) 'watch': watching.toList(),
+      'screen': screenOn || _changesShare,
+      if (screenOn) 'lends': true,
+      if (watching.any((n) => n != controls))
+        'watch': watching.where((n) => n != controls).toList(),
     };
   }
 
@@ -673,6 +868,7 @@ class CallModel with WidgetsBindingObserver {
   Future<String?> join(CallPlace place, CallKind kind, {bool sound = true}) async {
     if (active?.place == place) return null;
     if (active != null) await leave();
+    controls = null;
     final me = await _me();
     final number = callNumber(place, me);
     if (ring.value?.call == number) {
@@ -704,7 +900,10 @@ class CallModel with WidgetsBindingObserver {
       _sayToAll();
     }
     _beat?.cancel();
-    _beat = Timer.periodic(beat, (_) => _sayToAll());
+    _beat = Timer.periodic(beat, (_) {
+      _sayToAll();
+      given.forEach(_lend);
+    });
     for (final p in inside(place)) {
       a.together ??= DateTime.now();
       _links[p.node] ??= _Link(this, p.node, p.visit, me)..open();
@@ -715,6 +914,15 @@ class CallModel with WidgetsBindingObserver {
     this.sound.useSpeaker().ignore();
     changed();
     return null;
+  }
+
+  /// From the card of a shared screen, by somebody who is not in the call yet.
+  Future<String?> joinAndWatch(CallPlace place, String node) async {
+    final e = await join(place, CallKind.audio);
+    if (e == null && inside(place).any((p) => p.node == node && p.screen)) {
+      watch(node, true);
+    }
+    return e;
   }
 
   Future<MediaStream?> _openMic() async {
@@ -791,8 +999,8 @@ class CallModel with WidgetsBindingObserver {
     active = null;
     _camWaits = false;
     watching.clear();
-    _wanted.clear();
-    _refused.clear();
+    takeBack();
+    _askDone();
     leaveCallStage();
     hideCallBar();
     if (!a.place.isRoom) others.remove(a.number);
@@ -870,13 +1078,24 @@ class CallModel with WidgetsBindingObserver {
     changed();
   }
 
+  /// It is shared anew with other values. For those who watch it goes on.
+  bool _changesShare = false;
   DesktopCapturerSource? _source;
   int _capturedFps = 0;
 
   /// Another size, speed or sound while the screen is shared already.
   Future<String?> changeShare(ScreenQuality how, bool sound) async {
     if (isWindows && how.fps > _capturedFps) {
-      return shareScreen(source: _source, how: how, sound: sound);
+      _changesShare = true;
+      try {
+        return await shareScreen(source: _source, how: how, sound: sound);
+      } finally {
+        _changesShare = false;
+        if (!screenOn) {
+          takeBack();
+          _stateChanged();
+        }
+      }
     }
     await bind.mainSetLocalOption(key: _optionQuality, value: '$how');
     screenSound = sound;
@@ -1004,6 +1223,7 @@ class CallModel with WidgetsBindingObserver {
     if (s == null) return;
     screenStream = null;
     screenSound = false;
+    if (!_changesShare) takeBack();
     if (_myScreenReady) _myScreen.srcObject = null;
     _applyMic();
     await _each((l) => l.send());

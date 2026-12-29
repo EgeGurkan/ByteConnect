@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Byte Connect</string>
+    <string name="looking">Looking for the newest version…</string>
+    <string name="loading">Downloading %1$s for this device (%2$s)</string>
+    <string name="ready">Ready to install.</string>
+    <string name="allow">Android asks once whether Byte Connect may install apps. Allow it, then come back here.</string>
+    <string name="failed">The download did not work. Check the internet connection and the date of this device.</string>
+    <string name="old">Byte Connect does not run on the processor of this device.</string>
+    <string name="retry">Try Again</string>
+    <string name="install">Install</string>
+    <string name="open_settings">Allow</string>
+    <style name="Setup" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/back</item>
+        <item name="android:colorAccent">#3D8BFF</item>
+        <item name="android:statusBarColor">@color/back</item>
+        <item name="android:navigationBarColor">@color/back</item>
+    </style>
+    <color name="back">#141B28</color>
+</resources>

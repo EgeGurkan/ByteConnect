@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="looking">En yeni sürüm aranıyor…</string>
+    <string name="loading">Bu cihaza uygun %1$s indiriliyor (%2$s)</string>
+    <string name="ready">Kurulmaya hazır.</string>
+    <string name="allow">Android bir kez Byte Connect\'in uygulama kurmasına izin verip vermediğinizi sorar. İzin verip buraya dönün.</string>
+    <string name="failed">İndirilemedi. İnternet bağlantısını ve cihazın tarihini denetleyin.</string>
+    <string name="old">Byte Connect bu cihazın işlemcisinde çalışmıyor.</string>
+    <string name="retry">Yeniden Dene</string>
+    <string name="install">Kur</string>
+    <string name="open_settings">İzin Ver</string>
+</resources>

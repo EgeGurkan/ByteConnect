@@ -20,6 +20,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
+import '../../utils/multi_window_manager.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
@@ -700,6 +701,11 @@ class _RemotePageState extends State<RemotePage>
     WakelockManager.disable(_uniqueKey);
     await Get.delete<FFI>(tag: widget.id);
     removeSharedStates(widget.id);
+    if (closeSession) {
+      rustDeskWinManager
+          .call(WindowType.Main, kWindowEventSessionClosed, widget.id)
+          .ignore();
+    }
   }
 
   Widget emptyOverlay() => BlockableOverlay(

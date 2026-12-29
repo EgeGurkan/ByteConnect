@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Signs dist/ByteConnect.exe and the two dist/ByteConnect-<version>-*.apk and publishes them as a GitHub release.
+"""Signs dist/ByteConnect.exe and the two dist/ByteConnect-<version>-*.apk and publishes them as a GitHub release,
+with the small dist/ByteConnect.apk beside them.
 
 Signed metadata (`byteconnect-update.json`, `.sig`, and `latest.json`) is stored on the dedicated
 `updates` branch so GitHub Releases only lists the installable files (just like
@@ -89,14 +90,16 @@ def main():
     exe = dist / "ByteConnect.exe"
     # The second word is what a device calls its own processor (`current_update_arch` of the app).
     apks = {"aarch64": dist / f"ByteConnect-{version}-64bit.apk", "arm": dist / f"ByteConnect-{version}-32bit.apk"}
+    # The small one that fetches the right one of the others. No device gets it as an update, so it is not signed here.
+    setup = dist / "ByteConnect.apk"
     files = [exe, *apks.values()]
-    if missing := [f.name for f in files if not f.is_file()]:
+    if missing := [f.name for f in [*files, setup] if not f.is_file()]:
         sys.exit("build first, missing: " + ", ".join(missing))
 
     stage = Path(os.environ.get("BYTECONNECT_TOOLS", r"C:\rdbuild")) / "stage/ByteConnect"
     if not stage.is_dir():
         sys.exit(f"{stage} is missing: build first")
-    if private := found_in([*files, stage]):
+    if private := found_in([*files, setup, stage]):
         sys.exit("private content in: " + ", ".join(private))
 
     seed = (ROOT / "signing/update-key.txt").read_text().strip()
@@ -136,7 +139,7 @@ def main():
         release = api("POST", "releases", {"tag_name": tag, "target_commitish": args.commit, "name": f"Byte Connect {version}",
                                            "body": args.notes, "draft": True})
         upload = release["upload_url"].split("{")[0]
-        assets = [*files, metadata, signature] if args.with_release_sidecar else files
+        assets = [*files, setup, *([metadata, signature] if args.with_release_sidecar else [])]
         for file in assets:
             asset = api("POST", f"{upload}?name={file.name}", file.read_bytes(), "application/octet-stream")
             if asset["size"] != file.stat().st_size:

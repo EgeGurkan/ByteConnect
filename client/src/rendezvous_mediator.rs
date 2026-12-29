@@ -375,7 +375,7 @@ impl RendezvousMediator {
                     }));
                 }
                 join_all(futs).await;
-            } else {
+            } else if !crate::let_in::any() {
                 server.write().unwrap().close_connections();
             }
             Config::reset_online();

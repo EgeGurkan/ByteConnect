@@ -119,6 +119,8 @@ class AppUpdateReceiver : BroadcastReceiver() {
             startBackgroundServiceIfEnabled(context)
             AppUpdate.clearDownloadedFile(context)
             File(context.cacheDir, "update").deleteRecursively()
+            // What the small ByteConnect.apk (setup/) fetched, which was here before.
+            File(context.cacheDir, "setup").deleteRecursively()
             if (!AppUpdate.wasStarted(context)) return
             AppUpdate.setStarted(context, false)
             openAgain(context)

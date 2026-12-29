@@ -430,6 +430,8 @@ pub struct Connection<'a> {
     caller: Option<super::Caller>,
     /// The password that the controller showed to know, with the salt.
     proven: Option<crate::prove::Secret>,
+    /// The user of this device let it in during a call, see `let_in.rs`.
+    let_in: bool,
     // by peer
     disable_keyboard: bool,
     // by peer
@@ -696,6 +698,7 @@ impl Connection<'_> {
             ip: "".to_owned(),
             caller,
             proven: None,
+            let_in: false,
             disable_audio: false,
             quiet_speaker: false,
             peer_speaks: false,
@@ -1292,6 +1295,11 @@ impl Connection<'_> {
                         conn.turn_on_privacy(impl_key).await;
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
+                    if conn.let_in && conn.key_from_call().is_none() {
+                        conn.send_close_reason_no_retry("").await;
+                        conn.on_close("the call or the sharing ended", true).await;
+                        break;
+                    }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
                             conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
@@ -2767,6 +2775,8 @@ impl Connection<'_> {
         let salted = |p: &str| crate::prove::secret_of(p, &self.hash.salt);
         let mut all = Vec::new();
         let mut add = |h1: Option<crate::prove::Secret>| all.extend(h1);
+        // The first one, as only some of them are offered.
+        add(self.key_from_call().map(|k| salted(&k)));
         let click_only = password::approve_mode() == ApproveMode::Click && !allow_permanent_password;
         if password::temporary_enabled() && !click_only {
             add(Some(password::temporary_password()).filter(|p| !p.is_empty()).map(|p| salted(&p)));
@@ -2967,8 +2977,29 @@ impl Connection<'_> {
         (self.lr.my_id.clone(), self.lr.my_name.clone(), self.lr.session_id)
     }
 
+    /// What the user of this device gave the other one in a call. It only opens the screen.
+    fn key_from_call(&self) -> Option<String> {
+        let caller = self.caller.as_ref().filter(|c| self.lr.union.is_none() && !c.node.is_empty())?;
+        crate::let_in::key_of(&caller.node, &self.resume_key())
+    }
+
+    fn let_in_by_call(&mut self) -> bool {
+        self.let_in = self.key_from_call().map_or(false, |k| self.validate_password_plain(&k));
+        if let (true, Some(c)) = (self.let_in, self.caller.as_ref()) {
+            log::info!("let in during a call");
+            crate::let_in::came(&c.node, &self.resume_key());
+            // As if the user had accepted it here.
+            self.trusted_device = None;
+            self.require_2fa.take();
+        }
+        self.let_in
+    }
+
     /// With the permanent password the controller comes back anyway.
     fn remember_for_restart(&self) {
+        if self.let_in {
+            return;
+        }
         let clicked = self.conn_audit_primary_auth == ConnAuditPrimaryAuth::Click;
         if !clicked && self.conn_audit_primary_auth != ConnAuditPrimaryAuth::TemporaryPassword {
             return;
@@ -3389,7 +3420,12 @@ impl Connection<'_> {
                 }
             }
 
-            if self.resume_after_restart() {
+            if self.let_in_by_call() {
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
+            } else if self.resume_after_restart() {
                 if !self.send_logon_response_and_keep_alive().await {
                     return false;
                 }

@@ -46,6 +46,7 @@ Get the files from the [latest release](https://github.com/EgeGurkan/ByteConnect
 | File | For |
 |---|---|
 | `ByteConnect.exe` | Windows (64-bit). One file, runs without installation. It can install itself if you want it to. |
+| `ByteConnect.apk` | Every Android device, if you do not know which of the two below it needs. A very small file that downloads the right one and installs it in its own place. Not for a device that has Byte Connect already. |
 | `ByteConnect-<version>-64bit.apk` | Android phones and tablets (arm64), Android 5.1 or newer. |
 | `ByteConnect-<version>-32bit.apk` | TV boxes and old devices with a 32-bit Android (armeabi-v7a), such as many with Android TV or Google TV. |
 
@@ -168,7 +169,8 @@ The chat of a device and of a room has buttons for a **voice call**, a **video c
 - **It rings** on the other devices, with *Join* and *Decline*. In a room anybody can come in later, as long as the call goes on.
 - **It goes on** when you close the chat or use another app. A green bar leads back; only the red button ends it for you.
 - **Share** a whole screen or one window on Windows, and the screen or, on Android 14 and newer, one app on Android. Choose the resolution and up to 240 pictures a second; what your screen does not have cannot be chosen. The sound can go along and be turned off and on meanwhile (Android 10 and newer). The voices of the call are left out of it.
-- **Several people** can share at once. In a room you choose whose screen you watch, beside each other. Each picture, also of a camera, can fill the screen or go into a small window that stays on top, and arrows lead from one to the next there. On Android 8 and newer it goes into that window by itself when you leave the app.
+- **Several people** can share at once. A shared screen stands as a card in the chat, and you see it once you press *Join* on the card, several of them beside each other. That also leads into the call if you are not in it yet. Each picture, also of a camera, can fill the screen or go into a small window that stays on top, and arrows lead from one to the next there. On Android 8 and newer it goes into that window by itself when you leave the app.
+- **Take control:** the button on a screen that you watch asks the one who shares it. After *Allow* there, the session opens without a password; when you close it, you are back in the chat. It opens the whole device, not only the shared window, and only for the device that asked. It ends with the sharing or the call, and the red mouse button takes it back at any time. An Android device also needs *Input Control*, or you only see its screen.
 - **How fast it gets** depends on the devices and the network. Every device sends its picture to each of the others by itself, so with many viewers choose less, and a slow relay is enough for voices only.
 - **Sound:** *Settings → Sound and Picture* has the microphone, speaker and camera of every call, how loud both sides are, and a threshold below which your microphone is silent. *Test* plays your own voice back as the others would hear it. The same settings in a call change only that call. On Windows voice messages and the sound of a remote session use the same microphone and speaker.
 - **Noise suppression:** off, WebRTC (as before), a noise gate, RNNoise, GTCRN or DeepFilterNet. It works on your device, nothing is sent anywhere for it. A device that is too slow for one of the last two changes to RNNoise by itself.
@@ -242,6 +244,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 | `client/` | The app, based on RustDesk (Rust, Flutter) |
 | `link/` | Connections between the devices, built on iroh |
 | `noise/` | Noise suppression of the calls |
+| `setup/` | The small `ByteConnect.apk` that fetches the right APK for a device |
 | `lan/` | Network of the LAN rooms, built on EasyTier |
 | `rdp/` | Remote Desktop sessions, built on IronRDP |
 | `scripts/` | Build and release scripts (Windows) |
@@ -261,7 +264,7 @@ Use Byte Connect only on devices that are yours or whose owners agreed.
 **Build**
 
 ```powershell
-.\scripts\build_all.ps1             # dist\ByteConnect.exe and the two APKs
+.\scripts\build_all.ps1             # dist\ByteConnect.exe and the APKs
 .\scripts\build_all.ps1 -NoEngine   # when link/, lan/, rdp/ and noise/ did not change
 .\scripts\link.ps1 test             # tests of the connection engine
 .\scripts\rdp.ps1 test              # tests of the Remote Desktop sessions

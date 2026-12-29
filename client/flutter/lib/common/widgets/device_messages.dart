@@ -153,6 +153,9 @@ VoidCallback? _leaveChat;
 final _note = ''.obs;
 Timer? _noteEnd;
 
+/// The chat that is on the screen, whichever it is.
+void closeChat() => gFFI.dialogManager.dismissByTag(_tag);
+
 void _tell(String? text) {
   if (text == null || text.isEmpty) return;
   _note.value = text;

@@ -22,6 +22,7 @@ mod unpacked;
 #[cfg(windows)]
 mod notify;
 mod lan_bridge;
+mod let_in;
 mod link;
 #[cfg(not(any(target_os = "ios", target_os = "linux")))]
 mod voice;

@@ -75,7 +75,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun notifyMessage(title: String, text: String, line: String) {
+    private fun notifyMessage(title: String, text: String, line: String, public: Boolean) {
         val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
@@ -85,7 +85,7 @@ class MainActivity : FlutterActivity() {
             .setContentTitle(title)
             .setContentText(text)
             // The lock screen shows that a message came, not what it says.
-            .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(if (public) androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC else androidx.core.app.NotificationCompat.VISIBILITY_PRIVATE)
             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(android.app.PendingIntent.getActivity(this, 7, open, flags))
@@ -525,7 +525,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "notify_message" -> {
                     val args = call.arguments as? List<*>
-                    notifyMessage(args?.getOrNull(0) as? String ?: "", args?.getOrNull(1) as? String ?: "", args?.getOrNull(2) as? String ?: "")
+                    notifyMessage(args?.getOrNull(0) as? String ?: "", args?.getOrNull(1) as? String ?: "", args?.getOrNull(2) as? String ?: "", args?.getOrNull(3) == true)
                     result.success(true)
                 }
                 "message_sound" -> {
@@ -576,6 +576,12 @@ class MainActivity : FlutterActivity() {
                 "is_tv" -> result.success(isTv)
                 "call_service" -> {
                     CallService.set(this, call.arguments as? String ?: "") { result.success(true) }
+                }
+                "call_control" -> {
+                    // Without a value it only says whether the service runs already.
+                    val ran = MainService.isRunning
+                    (call.arguments as? Boolean)?.let { MainService.setCallControl(this, it) }
+                    result.success(ran)
                 }
                 "call_ring" -> {
                     CallService.ring(applicationContext, call.arguments as? Boolean ?: false)

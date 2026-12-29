@@ -155,6 +155,111 @@ class _RingCard extends StatelessWidget {
   }
 }
 
+// ---- somebody wants to control this device ----
+
+OverlayEntry? _wishCard;
+
+void hideControlWish() {
+  _wishCard?.remove();
+  _wishCard = null;
+}
+
+void showControlWish() {
+  hideControlWish();
+  final w = callModel.wish.value;
+  if (w == null) return;
+  _overlay?.insert(
+      _wishCard = OverlayEntry(builder: (context) => _WishCard(w)));
+}
+
+class _WishCard extends StatelessWidget {
+  final ControlWish w;
+  const _WishCard(this.w);
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return Positioned.fill(
+      child: Material(
+        color: Colors.black54,
+        child: Center(
+          // The app may be a small window at the moment.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Container(
+              width: min(400, max(300, MediaQuery.of(context).size.width - 32)),
+              margin: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+              decoration: BoxDecoration(
+                  color: g.solid,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: g.border)),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                CircleAvatar(
+                    radius: 30,
+                    backgroundColor: g.accent,
+                    child: const Icon(Icons.mouse_rounded,
+                        size: 30, color: Colors.white)),
+                const SizedBox(height: 14),
+                Text(w.name,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        color: g.text)),
+                const SizedBox(height: 4),
+                Text(translate('control-wish'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14.5, color: g.text)),
+                const SizedBox(height: 10),
+                Text(translate('control-wish-tip'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 13, height: 1.4, color: g.textDim)),
+                const SizedBox(height: 20),
+                Row(children: [
+                  for (final (i, (text, color, tap)) in [
+                    ('call-decline', _red, callModel.refuseControl),
+                    ('control-allow', _green, callModel.allowControl),
+                  ].indexed) ...[
+                    if (i > 0) const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: color,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 13)),
+                        onPressed: () => tap(w.node),
+                        child: Text(translate(text)),
+                      ),
+                    ),
+                  ]
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the session with the device that lets this one control it.
+Future<void> openControl(String id, String key) async {
+  await _closeStage();
+  if (!isDesktop) closeChat();
+  final context = globalKey.currentContext;
+  if (context == null || !context.mounted) return;
+  // As a password of somebody else, which is not saved.
+  await connect(context, id, password: key, isSharedPassword: true);
+}
+
+/// The session is closed, and the call went on meanwhile.
+Future<void> backToCall(CallPlace p) async {
+  if (isDesktop) await windowOnTop(null);
+  if (callModel.openChat.value != p) openCallPlace(p);
+}
+
 // ---- in the chat ----
 
 /// The buttons in the title of a chat that begin a call.
@@ -257,7 +362,8 @@ class CallPanel extends StatelessWidget {
         if (callModel.isActive(place)) return _inside(context, all);
         if (all.isEmpty) return const SizedBox.shrink();
         final g = Glass.of(context);
-        return Container(
+        final shares = all.where((p) => p.screen).toList();
+        final strip = Container(
           margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
           decoration: BoxDecoration(
@@ -282,6 +388,22 @@ class CallPanel extends StatelessWidget {
             ),
           ]),
         );
+        if (shares.isEmpty) return strip;
+        // One press leads into the call and to the screen.
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          strip,
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: SizedBox(
+              height: 180,
+              child: PictureRow([
+                for (final p in shares)
+                  _shares(p,
+                      () async => tell(await callModel.joinAndWatch(place, p.node)))
+              ], part: flat ? 0.4 : 0.86),
+            ),
+          ),
+        ]);
       });
 
   Widget _inside(BuildContext context, List<CallPeer> all) {
@@ -362,6 +484,10 @@ class CallPanel extends StatelessWidget {
                         style: const TextStyle(
                             fontSize: 11.5, color: Colors.white70)),
               ),
+            if (callModel.given.containsKey(p.node))
+              const Padding(
+                  padding: EdgeInsets.only(left: 4),
+                  child: Icon(Icons.mouse_rounded, size: 14, color: _red)),
             if (p.screen)
               const Padding(
                   padding: EdgeInsets.only(left: 4),
@@ -450,6 +576,8 @@ class CallControls extends StatelessWidget {
               null
             ),
           ],
+          if (m.given.isNotEmpty)
+            (Icons.mouse_rounded, 'control-take-back', () => m.takeBack(), _red),
           (Icons.tune_rounded, 'sound-and-picture', showCallSound, null),
           (Icons.call_end_rounded, 'call-leave', () => m.leave(), _red),
         ];
@@ -554,6 +682,41 @@ List<CallSource> callSources() => [
         CallSource('cam:${p.node}', p.name, callModel.camOf(p.node)!),
     ];
 
+Widget _box(List<Widget> parts) => ClipRRect(
+    borderRadius: BorderRadius.circular(14),
+    child: Stack(fit: StackFit.expand, children: [
+      Container(color: Colors.black),
+      ...parts,
+    ]));
+
+/// The card of a shared screen. Nothing comes before the button is pressed.
+Widget _shares(CallPeer p, VoidCallback onTap) => _word(
+    p, Icons.screen_share_rounded, 'call-screen', _green, 'screen-watch', onTap);
+
+Widget _word(CallPeer p, IconData icon, String text, Color color,
+        String button, VoidCallback onTap) =>
+    _box([
+      Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 30, color: color),
+            const SizedBox(height: 8),
+            Text('${p.name}\n${translate(text)}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    fontSize: 13, height: 1.4, color: Colors.white)),
+            const SizedBox(height: 10),
+            FilledButton(
+                style: FilledButton.styleFrom(
+                    backgroundColor: color, foregroundColor: Colors.white),
+                onPressed: onTap,
+                child: Text(translate(button))),
+          ]),
+        ),
+      ),
+    ]);
+
 /// All screens and cameras of the call. They share the place in boxes. On a phone they keep their size
 /// and stand in a row that scrolls.
 class CallPictures extends StatelessWidget {
@@ -566,7 +729,9 @@ class CallPictures extends StatelessWidget {
         final m = callModel;
         final all = <(double, Widget)>[
           for (final p in m.sharers)
-            m.watching.contains(p.node) && m.screenOf(p.node) != null
+            p.node == m.controls
+                ? (16 / 9, _controlled(p))
+                : m.watching.contains(p.node) && m.screenOf(p.node) != null
                 ? (_ratioOf(m.screenOf(p.node)), _screen(p))
                 : (16 / 9, _offer(p)),
           for (final p in m.cams)
@@ -586,13 +751,6 @@ class CallPictures extends StatelessWidget {
             : _grid(all);
       });
 
-  Widget _box(List<Widget> parts) => ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: Stack(fit: StackFit.expand, children: [
-        Container(color: Colors.black),
-        ...parts,
-      ]));
-
   Widget _name(String name) => Positioned(
       left: 10,
       top: 10,
@@ -600,27 +758,11 @@ class CallPictures extends StatelessWidget {
       child: Align(alignment: Alignment.topLeft, child: _label(name)));
 
   /// Somebody shares, and the user has not said yet whether to look.
-  Widget _offer(CallPeer p) => _box([
-        Center(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.screen_share_rounded, size: 30, color: _green),
-              const SizedBox(height: 8),
-              Text('${p.name}\n${translate('call-screen')}',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      fontSize: 13, height: 1.4, color: Colors.white)),
-              const SizedBox(height: 10),
-              FilledButton(
-                  style: FilledButton.styleFrom(
-                      backgroundColor: _green, foregroundColor: Colors.white),
-                  onPressed: () => callModel.watch(p.node, true),
-                  child: Text(translate('screen-watch'))),
-            ]),
-          ),
-        ),
-      ]);
+  Widget _offer(CallPeer p) => _shares(p, () => callModel.watch(p.node, true));
+
+  /// Its screen is in the session now.
+  Widget _controlled(CallPeer p) => _word(p, Icons.mouse_rounded, 'control-here',
+      _red, 'control-give-back', callModel.controlOver);
 
   /// The small window and the whole screen.
   Widget _larger(String id) => Positioned(
@@ -664,8 +806,62 @@ class CallPictures extends StatelessWidget {
               () => callModel.watch(p.node, false),
               size: 32, color: Colors.black54),
         ),
+        Positioned(
+          left: 8,
+          bottom: 8,
+          right: 96,
+          height: 36,
+          child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                  fit: BoxFit.scaleDown, child: _ControlButton(p.node))),
+        ),
         _larger('screen:${p.node}'),
       ]);
+}
+
+/// Asks the one who shares this screen, or says that the answer is not there yet.
+class _ControlButton extends StatelessWidget {
+  final String node;
+  const _ControlButton(this.node);
+
+  @override
+  Widget build(BuildContext context) => Obx(() {
+        callModel.changes.value;
+        final waits = callModel.asks == node;
+        return Tooltip(
+          message: translate(waits ? 'Cancel' : 'control-tip'),
+          child: Material(
+            color: waits ? Colors.black54 : MyTheme.button,
+            borderRadius: BorderRadius.circular(18),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () =>
+                  waits ? callModel.cancelAsk() : callModel.askControl(node),
+              child: Container(
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 13),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  waits
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.mouse_rounded,
+                          size: 17, color: Colors.white),
+                  const SizedBox(width: 7),
+                  Text(translate(waits ? 'control-waits' : 'control-take'),
+                      style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white)),
+                ]),
+              ),
+            ),
+          ),
+        );
+      });
 }
 
 /// Pictures beside each other that keep their size. When another one comes the row moves a little and
@@ -888,9 +1084,11 @@ void watchPip() {
   Object? told;
   tell() {
     final all = callSources();
+    // A session is on the screen, and nobody wants the call instead of it.
+    final session = callModel.controls != null;
     final now = [
-      all.isNotEmpty,
-      callModel.active != null,
+      all.isNotEmpty && !session,
+      callModel.active != null && !session,
       all.length > 1,
       (_stageRatio() * 1000).round(),
     ];
@@ -1048,6 +1246,8 @@ class _StageState extends State<_Stage> {
           return const SizedBox.shrink();
         }
         final many = callSources().length > 1;
+        final whose =
+            s!.id.startsWith('screen:') ? s.id.substring(7) : null;
         return LayoutBuilder(builder: (context, box) {
           final small = box.maxWidth < 360 || box.maxHeight < 240;
           return Focus(
@@ -1095,6 +1295,10 @@ class _StageState extends State<_Stage> {
                         right: 12,
                         top: 12,
                         child: Row(children: [
+                          if (whose != null && !small) ...[
+                            _ControlButton(whose),
+                            const SizedBox(width: 8),
+                          ],
                           if (widget.popup && isDesktop)
                             Obx(() => _round(
                                 _pinned.value
@@ -1147,10 +1351,10 @@ class _StageState extends State<_Stage> {
                         Positioned(
                             left: 12,
                             top: 12,
-                            right: 110,
+                            right: whose != null && !small ? 260 : 110,
                             child: Align(
                                 alignment: Alignment.topLeft,
-                                child: _label(s!.name))),
+                                child: _label(s.name))),
                     ],
                   ]),
                 ),
@@ -1383,7 +1587,9 @@ class CallBar extends StatelessWidget {
   Widget build(BuildContext context) => Obx(() {
         callModel.changes.value;
         final a = callModel.active;
-        if (a == null || callModel.openChat.value == a.place) {
+        if (a == null ||
+            callModel.openChat.value == a.place ||
+            !isDesktop && callModel.controls != null) {
           return const SizedBox.shrink();
         }
         return SafeArea(

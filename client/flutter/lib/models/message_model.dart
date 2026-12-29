@@ -301,8 +301,9 @@ bool _listens = false;
 /// A sound and a notification. When the GUI is open on desktop, shows a ByteNotes-style floating
 /// popup centered over the sidebar (pausing on hover); when hidden/unfocused, also sends a system
 /// notification. On mobile, shows the compact floating popup while in the foreground.
+/// [open]: nothing in it is private, so Android shows it also while the screen is shared.
 Future<void> notifyUser(String name, String text, VoidCallback onTap,
-    {bool event = false}) async {
+    {bool event = false, bool open = false}) async {
   if (isWindows && !_listens) {
     _listens = true;
     platformFFI.registerEventHandler('notification_clicked', 'messages',
@@ -341,6 +342,7 @@ Future<void> notifyUser(String name, String text, VoidCallback onTap,
   if (isAndroid) {
     inFront
         ? gFFI.invokeMethod('message_sound')
-        : gFFI.invokeMethod('notify_message', [name, text, event ? text : '']);
+        : gFFI.invokeMethod(
+            'notify_message', [name, text, event ? text : '', open]);
   }
 }

@@ -59,6 +59,7 @@ const String kAppTypeDesktopTerminal = "terminal";
 const String kAppTypeDesktopRdp = "rdp";
 
 const String kWindowMainWindowOnTop = "main_window_on_top";
+const String kWindowEventSessionClosed = "session_closed";
 const String kWindowRefreshCurrentUser = "refresh_current_user";
 const String kWindowGetScreenList = "get_screen_list";
 // This method is not used, maybe it can be removed.

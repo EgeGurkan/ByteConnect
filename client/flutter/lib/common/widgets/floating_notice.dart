@@ -548,6 +548,8 @@ class _FloatingNoticeCardState extends State<FloatingNoticeCard>
     _countdown = AnimationController(
       vsync: this,
       duration: widget.notice.duration,
+      // Also where animations are off there has to be time to read it.
+      animationBehavior: AnimationBehavior.preserve,
       value: 1.0,
     );
     _countdown.addStatusListener((status) {

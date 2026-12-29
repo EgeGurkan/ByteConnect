@@ -10,6 +10,7 @@ import org.webrtc.VideoSink;
 import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.SystemClock;
 import android.media.projection.MediaProjection;
 import android.view.Surface;
@@ -78,6 +79,7 @@ public class OrientationAwareScreenCapturer implements VideoCapturer, VideoSink 
         if (newW != this.oldWidth || newH != this.oldHeight) {
             changeCaptureFormat(newW, newH, 15);
         }
+        SharedScreen.onFrame(frame);
         capturerObserver.onFrameCaptured(frame);
     }
 
@@ -142,13 +144,9 @@ public class OrientationAwareScreenCapturer implements VideoCapturer, VideoSink 
         //checkNotDisposed();
 
         this.isPortrait = isDeviceOrientationPortrait();
-        if (this.isPortrait) {
-            this.width = width;
-            this.height = height;
-        } else {
-            this.height = width;
-            this.width = height;
-        }
+        // Changed for Byte Connect: a tablet or a TV that lies has its long side first already.
+        this.width = this.isPortrait ? Math.min(width, height) : Math.max(width, height);
+        this.height = this.isPortrait ? Math.max(width, height) : Math.min(width, height);
         this.oldWidth = this.width;
         this.oldHeight = this.height;
 
@@ -166,6 +164,7 @@ public class OrientationAwareScreenCapturer implements VideoCapturer, VideoSink 
         capturerObserver.onCapturerStarted(true);
         surfaceTextureHelper.startListening(this);
         surfaceTextureHelper.getHandler().postDelayed(drawAgain, STILL);
+        SharedScreen.begin();
     }
 
     @Override
@@ -176,6 +175,7 @@ public class OrientationAwareScreenCapturer implements VideoCapturer, VideoSink 
         // re-enter the same monitor, causing a deadlock (ANR).
         if (isDisposed || isStopped) return;
         isStopped = true;
+        SharedScreen.end();
         ThreadUtils.invokeAtFrontUninterruptibly(surfaceTextureHelper.getHandler(), new Runnable() {
             @Override
             public void run() {
@@ -228,7 +228,12 @@ public class OrientationAwareScreenCapturer implements VideoCapturer, VideoSink 
                         return;
                     }
 
-                    if (virtualDisplay != null) {
+                    // Changed for Byte Connect: Android 11 squeezes the picture after a new size. From
+                    // Android 14 on a permission is good for one display only.
+                    if (virtualDisplay != null && Build.VERSION.SDK_INT < 34) {
+                        virtualDisplay.release();
+                        createVirtualDisplay();
+                    } else if (virtualDisplay != null) {
                         resizeVirtualDisplay();
                     } else {
                         createVirtualDisplay();

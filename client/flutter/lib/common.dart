@@ -44,6 +44,7 @@ import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'models/call_model.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
 
@@ -1002,8 +1003,9 @@ void showToast(String text,
     {Duration timeout = const Duration(seconds: 3),
     Alignment alignment = const Alignment(0.0, 0.8),
     String title = ''}) {
-  // On a phone the place for notices is on the first page, and a session covers that.
-  final covered = isAndroid && (globalKey.currentState?.canPop() ?? false);
+  // The place for notices is on the first page. An open chat covers that, and on a phone a session.
+  final covered = callModel.openChat.value != null ||
+      isAndroid && (globalKey.currentState?.canPop() ?? false);
   if (floatingNotices.hostMounted && !covered) {
     floatingNotices.show(title: title, message: text, duration: timeout);
     return;
