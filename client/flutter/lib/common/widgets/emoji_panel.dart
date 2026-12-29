@@ -106,6 +106,8 @@ class _EmojiPanelState extends State<EmojiPanel> {
         ]),
         Expanded(
           child: GridView.builder(
+              // Each group starts at its top, not where the one before it was left.
+              key: ValueKey(_group),
               padding: const EdgeInsets.symmetric(horizontal: 6),
               gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 42),

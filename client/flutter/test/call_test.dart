@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/emoji_panel.dart';
 import 'package:flutter_hbb/common/widgets/voice_message.dart';
 import 'package:flutter_hbb/models/call_model.dart';
@@ -87,6 +87,16 @@ void main() {
     expect(clock(const Duration(seconds: 67)), '1:07');
   });
 
+  testWidgets('every group of emojis opens at its top', (tester) async {
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SizedBox(width: 400, child: EmojiPanel(onPick: (_) {})))));
+    await tester.drag(find.byType(GridView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(find.text('😀'), findsNothing);
+    await tester.tap(find.byIcon(Icons.pets_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('🐶').hitTestable(), findsOneWidget);
+  });
   test('an emoji goes where the cursor is', () {
     final c = TextEditingController(text: 'ab');
     insertText(c, '😀');
