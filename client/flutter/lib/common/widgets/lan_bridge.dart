@@ -335,8 +335,8 @@ class _Room extends StatelessWidget {
           // move them cleanly into the left-of-title menu button just like on mobile.
           final compactRoom = isMobile ||
               !_roomActionsFitOneLine(context, entries, constraints.maxWidth);
-          // On small screens (phones), tuck Ping and Chat into the member ⋮ menu so
-          // the latency status line is never squeezed; tablets and PC keep them inline.
+          // A phone has every button of a member in its ⋮ menu, so that the name and the latency are never
+          // squeezed. Tablets, TVs and computers show them all.
           final compactMember = isMobile && constraints.maxWidth < 540;
           final memberOrder = lanModel.memberOrderOf(r.rid);
           final ordered = lanModel.orderedMembers(r);
@@ -815,8 +815,10 @@ class _Room extends StatelessWidget {
   }
 
   /// [entries] in a menu that opens under [button]. The last one is the one to be careful with.
+  /// Unless there is none like that ([careful]).
   Widget _popup(Glass g, List<(IconData, String, VoidCallback)> entries,
-          Widget button, {List<Widget> Function(int)? signs}) =>
+          Widget button,
+          {List<Widget> Function(int)? signs, bool careful = true}) =>
       PopupMenuButton<int>(
         tooltip: translate('More'),
         padding: EdgeInsets.zero,
@@ -830,13 +832,13 @@ class _Room extends StatelessWidget {
                   ...?signs?.call(i),
                   Icon(icon,
                       size: 20,
-                      color: i == entries.length - 1 ? Glass.error : g.textDim),
+                      color: careful && i == entries.length - 1 ? Glass.error : g.textDim),
                   const SizedBox(width: 12),
                   Flexible(
                       child: Text(text,
                           style: TextStyle(
                               fontSize: 14,
-                              color: i == entries.length - 1
+                              color: careful && i == entries.length - 1
                                   ? Glass.error
                                   : g.text))),
                 ])),
@@ -940,13 +942,6 @@ class _Room extends StatelessWidget {
             : '${translate(node.isDirect(m) ? 'direct-connection' : 'through-relay')} · ${node.ms} ms';
     final other = !m.me && (m.device.isNotEmpty || m.node.isNotEmpty);
     final hasDeviceId = !m.me && m.device.isNotEmpty;
-    button(IconData icon, String tooltip, VoidCallback onPressed) =>
-        GlassIconButton(
-            icon: icon,
-            size: isMobile ? 32 : 32,
-            iconSize: isMobile ? 17.5 : 17,
-            tooltip: translate(tooltip),
-            onPressed: onPressed);
     ping() => pingDevice(
           id: m.device,
           node: m.node,
@@ -959,25 +954,41 @@ class _Room extends StatelessWidget {
         (n) => _call('rename-member', {'member': m.id, 'new-name': n}));
     kick() => _confirm('${translate('Remove from room')}: ${m.name}',
         'kick-tip', () => _do(_call('kick', {'member': m.id})));
-    final talk = [
-      if (m.me || (other && !compactMember))
-        button(Icons.info_outline_rounded, 'Info', info),
-      if (other && !compactMember)
-        button(Icons.network_ping_rounded, 'Send ping', ping),
-      if (hasDeviceId) ...[
-        if (m.node.isNotEmpty)
-          CallDot(() => [CallPlace.device(m.node)],
-              margin: const EdgeInsets.symmetric(horizontal: 4), size: 8),
-        if (!compactMember)
-          button(Icons.chat_bubble_outline_rounded, 'Send message',
-              () => _write(m)),
-        button(Icons.desktop_windows_outlined, 'Connect',
-            () => connect(context, m.device)),
-        button(Icons.drive_file_move_outlined, 'Transfer file',
-            () => connect(context, m.device, isFileTransfer: true)),
-      ]
-    ];
     final canAdd = hasDeviceId && (known == null || !known.listed);
+    final add = (
+      Icons.add_to_queue_rounded,
+      translate('Add to devices'),
+      () => addToDevices(m.device)
+    );
+    final talk = [
+      if (m.me || other) (Icons.info_outline_rounded, translate('Info'), info),
+      if (other) (Icons.network_ping_rounded, translate('Send ping'), ping),
+      if (hasDeviceId)
+        (
+          Icons.chat_bubble_outline_rounded,
+          translate('Send message'),
+          () => _write(m)
+        ),
+    ];
+    final open = [
+      if (hasDeviceId) ...[
+        (
+          Icons.desktop_windows_outlined,
+          translate('Connect'),
+          () => connect(context, m.device)
+        ),
+        (
+          Icons.drive_file_move_outlined,
+          translate('Transfer file'),
+          () => connect(context, m.device, isFileTransfer: true)
+        ),
+      ],
+    ];
+    final change = [
+      (Icons.edit_rounded, translate('Rename'), rename),
+      if (!m.me)
+        (Icons.person_remove_rounded, translate('Remove from room'), kick),
+    ];
     final address = Tooltip(
       message: translate('Copy to clipboard'),
       child: InkWell(
@@ -988,9 +999,7 @@ class _Room extends StatelessWidget {
           showToast(translate('Copied'));
         },
         child: Padding(
-          padding: isMobile
-              ? const EdgeInsets.only(top: 2)
-              : const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          padding: const EdgeInsets.only(top: 2),
           child: Text(m.ip,
               style: TextStyle(
                   fontSize: 13,
@@ -1015,10 +1024,17 @@ class _Room extends StatelessWidget {
             ),
           )
         : null;
-    final mobileInfo = Column(
+    Widget who = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [_twoLines(g, m.name, how), address]);
-    final desktopInfo = _twoLines(g, m.name, how);
+    if (reorderIndex != null) {
+      who = _HoldReorderDragStartListener(
+          index: reorderIndex,
+          delay: const Duration(milliseconds: 500),
+          child: isMobile
+              ? who
+              : MouseRegion(cursor: SystemMouseCursors.grab, child: who));
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
       child: Row(children: [
@@ -1031,82 +1047,39 @@ class _Room extends StatelessWidget {
                     r.isOnline(m) ? Glass.online : g.textDim.withOpacity(0.55),
                 shape: BoxShape.circle)),
         const SizedBox(width: 10),
-        // A phone has room for one address under the name, and for the buttons that count.
-        if (isMobile) ...[
-          Expanded(
-              child: reorderIndex != null
-                  ? _HoldReorderDragStartListener(
-                      index: reorderIndex,
-                      delay: const Duration(milliseconds: 500),
-                      child: mobileInfo,
-                    )
-                  : mobileInfo),
-          ...talk,
-          if (m.me)
-            button(Icons.edit_rounded, 'Rename', rename)
-          else
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Material(
-                type: MaterialType.transparency,
-                child: _popup(
-                    g,
-                    [
-                      if (compactMember && other) ...[
-                        (Icons.info_outline_rounded, translate('Info'), info),
-                        (
-                          Icons.network_ping_rounded,
-                          translate('Send ping'),
-                          ping
-                        ),
-                      ],
-                      if (compactMember && hasDeviceId)
-                        (
-                          Icons.chat_bubble_outline_rounded,
-                          translate('Send message'),
-                          () => _write(m)
-                        ),
-                      if (canAdd)
-                        (
-                          Icons.add_to_queue_rounded,
-                          translate('Add to devices'),
-                          () => addToDevices(m.device)
-                        ),
-                      (Icons.edit_rounded, translate('Rename'), rename),
-                      (
-                        Icons.person_remove_rounded,
-                        translate('Remove from room'),
-                        kick
-                      ),
-                    ],
-                    SizedBox(
-                        width: 28,
-                        height: 32,
-                        child: Icon(Icons.more_vert_rounded,
-                            size: 19, color: g.textDim))),
-              ),
+        Expanded(child: who),
+        if (hasDeviceId && m.node.isNotEmpty)
+          CallDot(() => [CallPlace.device(m.node)],
+              margin: const EdgeInsets.symmetric(horizontal: 4), size: 8),
+        if (compactMember)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Material(
+              type: MaterialType.transparency,
+              child: _popup(
+                  g,
+                  [...open, ...talk, if (canAdd) add, ...change],
+                  careful: !m.me,
+                  SizedBox(
+                      width: 32,
+                      height: 36,
+                      child: Icon(Icons.more_vert_rounded,
+                          size: 20, color: g.textDim))),
             ),
-        ] else ...[
-          Expanded(
-              child: reorderIndex != null
-                  ? _HoldReorderDragStartListener(
-                      index: reorderIndex,
-                      delay: const Duration(milliseconds: 500),
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.grab,
-                        child: desktopInfo,
-                      ),
-                    )
-                  : desktopInfo),
-          address,
-          if (canAdd)
-            button(Icons.add_to_queue_rounded, 'Add to devices',
-                () => addToDevices(m.device)),
-          ...talk,
-          button(Icons.edit_rounded, 'Rename', rename),
-          if (!m.me)
-            button(Icons.person_remove_rounded, 'Remove from room', kick),
-        ],
+          )
+        else
+          for (final (icon, text, action) in [
+            if (canAdd) add,
+            ...talk,
+            ...open,
+            ...change
+          ])
+            GlassIconButton(
+                icon: icon,
+                size: 32,
+                iconSize: isMobile ? 17.5 : 17,
+                tooltip: text,
+                onPressed: action),
       ]),
     );
   }
