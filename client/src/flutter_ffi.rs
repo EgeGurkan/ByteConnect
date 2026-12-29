@@ -1504,7 +1504,11 @@ fn load_recent_peers(
     let mut peers_next = PeerConfig::batch_peers(vec_id_modified_time_path, from, to);
     // There may be less peers than the batch size.
     // But no need to consider this case, because it is a rare case.
-    let peers = peers_next.0.drain(..).map(|(id, _, p)| peer_to_map(id, p));
+    let peers = peers_next
+        .0
+        .drain(..)
+        .filter(|(_, _, p)| !p.options.contains_key(crate::client::NOT_RECENT))
+        .map(|(id, _, p)| peer_to_map(id, p));
     all_peers.extend(peers);
     peers_next.1
 }

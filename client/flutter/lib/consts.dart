@@ -99,6 +99,10 @@ const String kOptionAllowUnicodeInput = "allow-unicode-input";
 const String kOptionOpenInTabs = "allow-open-in-tabs";
 const String kOptionOpenInWindows = "allow-open-in-windows";
 const String kOptionForceAlwaysRelay = "force-always-relay";
+/// Of a device: out of the last sessions, but what was saved for it stays.
+const String kOptionNotRecent = "not-recent";
+/// N when the user did not want the last password saved.
+const String kOptionRememberPassword = "remember-password";
 const String kOptionViewOnly = "view_only";
 const String kOptionEnableLanDiscovery = "enable-lan-discovery";
 const String kOptionWhitelist = "whitelist";

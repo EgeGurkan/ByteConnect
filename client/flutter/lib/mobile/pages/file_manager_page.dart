@@ -314,8 +314,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
         if (selectMode.value != SelectMode.none) {
           selectMode.value = SelectMode.none;
           setState(() {});
-        } else {
+        } else if (currentFileController.canGoBack) {
           currentFileController.goBack();
+        } else {
+          clientClose(ffi.sessionId, ffi);
         }
         return false;
       },
@@ -511,9 +513,11 @@ class _FileManagerPageState extends State<FileManagerPage> {
                                   errorText: errorText,
                                 ),
                                 controller: name,
+                                autofocus: true,
                               ).workaroundFreezeLinuxMint(),
                             ],
                           ),
+                          onCancel: () => close(false),
                           actions: [
                             dialogButton("Cancel",
                                 onPressed: () => close(false), isOutline: true),
@@ -676,8 +680,13 @@ class _FileManagerPageState extends State<FileManagerPage> {
         case JobState.done:
           return BottomSheetBody(
             leading: Icon(Icons.check),
-            title: "${translate("Successful")}!",
-            text: activeJob.display(),
+            // The user stopped it, which is neither a success nor an error.
+            title: activeJob.err == "cancel"
+                ? translate("Cancel")
+                : "${translate("Successful")}!",
+            text: activeJob.err == "cancel"
+                ? activeJob.fileName
+                : activeJob.display(),
             onCanceled: () => jobTable.clear(),
           );
         case JobState.error:

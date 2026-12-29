@@ -163,11 +163,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                 connectionType.direct.value == ConnectionType.strDirect;
             String msgConn = getConnectionText(
                 secure, direct, connectionType.stream_type.value);
-            var msgFingerprint = '${translate('Fingerprint')}:\n';
-            var fingerprint = FingerprintState.find(key).value;
-            if (fingerprint.isEmpty) {
-              fingerprint = 'N/A';
-            }
+            final fingerprint = FingerprintState.find(key).value;
+            var msgFingerprint = fingerprint.isEmpty
+                ? ''
+                : '\n${translate('Fingerprint')}:\n';
             if (fingerprint.length > 5 * 8) {
               var first = fingerprint.substring(0, 39);
               var second = fingerprint.substring(40);
@@ -181,7 +180,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
               children: [
                 icon,
                 Tooltip(
-                  message: '$msgConn\n$msgFingerprint',
+                  message: '$msgConn$msgFingerprint',
                   child: SvgPicture.asset(
                     'assets/${connectionType.secure.value}${connectionType.direct.value}.svg',
                     width: themeConf.iconSize,
@@ -316,7 +315,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
     menu.addAll([
       MenuEntryDivider<String>(),
-      MenuEntryButton<String>(
+      if (FingerprintState.find(key).value.isNotEmpty)
+        MenuEntryButton<String>(
         childBuilder: (TextStyle? style) => Text(
           translate('Copy Fingerprint'),
           style: style,

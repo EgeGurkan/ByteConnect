@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
 import '../common.dart';
+import '../consts.dart';
 import 'lan_model.dart';
 import 'message_model.dart';
 import 'peer_model.dart';
@@ -258,3 +259,38 @@ class LinkModel {
 }
 
 final linkModel = LinkModel();
+
+/// A name works in any spelling, but the password is saved with the one that this device knows.
+String asKnown(String id) {
+  final same = id.toLowerCase();
+  return gFFI.recentPeersModel.peers
+          .firstWhereOrNull((p) => p.id.toLowerCase() == same)
+          ?.id ??
+      linkModel.status.device(id)?.id ??
+      id;
+}
+
+/// Out of the last sessions. A device that the user also keeps among the devices or the favorites stays as it
+/// is, with its password.
+Future<void> forgetSessions(Iterable<String> ids) async {
+  final favs = (await bind.mainGetFav()).toSet();
+  for (final id in ids) {
+    if (linkModel.isListed(id) || favs.contains(id)) {
+      await bind.mainSetPeerOption(id: id, key: kOptionNotRecent, value: 'Y');
+    } else {
+      await bind.mainRemovePeer(id: id);
+    }
+  }
+  await linkModel.forget(ids);
+  bind.mainLoadRecentPeers();
+}
+
+/// They left the devices or the favorites. What was saved for one that no list shows any more goes with it.
+Future<void> forgetUnlisted(Iterable<String> ids) async {
+  final favs = (await bind.mainGetFav()).toSet();
+  for (final id in ids) {
+    if (linkModel.isListed(id) || favs.contains(id)) continue;
+    final hidden = await bind.mainGetPeerOption(id: id, key: kOptionNotRecent);
+    if (hidden.isNotEmpty) await bind.mainRemovePeer(id: id);
+  }
+}

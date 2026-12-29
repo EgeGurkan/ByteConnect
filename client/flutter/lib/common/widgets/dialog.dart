@@ -819,8 +819,10 @@ _connectDialog(
   final errUsername = ''.obs;
   var rememberPassword = false;
   if (passwordController != null) {
+    // As the user left it last time.
     rememberPassword =
-        await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+        await bind.sessionGetRemember(sessionId: sessionId) == true ||
+            bind.mainGetLocalOption(key: kOptionRememberPassword) != 'N';
   }
   if (osUsernameController != null) {
     osUsernameController.addListener(() {
@@ -848,7 +850,11 @@ _connectDialog(
       final osUsername = osUsernameController?.text.trim() ?? '';
       final osPassword = osPasswordController?.text.trim() ?? '';
       final password = passwordController?.text.trim() ?? '';
-      if (passwordController != null && password.isEmpty) return;
+      if (passwordController != null) {
+        if (password.isEmpty) return;
+        bind.mainSetLocalOption(
+            key: kOptionRememberPassword, value: rememberPassword ? '' : 'N');
+      }
       gFFI.login(
         osUsername,
         osPassword,

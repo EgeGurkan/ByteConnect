@@ -612,7 +612,10 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           child: Text(translate('Transfer file')),
           onPressed: () => connectWithToken(isFileTransfer: true)),
     );
-    if (bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y' &&
+    // A phone, a tablet or a TV has none of these, and its card does not offer them either.
+    final isComputer = pi.platform != kPeerPlatformAndroid;
+    if (isComputer &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y' &&
         !isViewCameraMenuHidden()) {
       v.add(
         TTextMenu(
@@ -620,7 +623,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             onPressed: () => connectWithToken(isViewCamera: true)),
       );
     }
-    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y' &&
+    if (isComputer &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y' &&
         !isTerminalMenuHidden()) {
       v.add(
         TTextMenu(
@@ -628,7 +632,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             onPressed: () => connectWithToken(isTerminal: true)),
       );
     }
-    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTcpTunneling) != 'Y' &&
+    if (isComputer &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarTcpTunneling) != 'Y' &&
         !isTcpTunnelingMenuHidden()) {
       v.add(
         TTextMenu(
@@ -818,7 +823,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     }
   }
   // fingerprint
-  if (!(isDesktop || isWebDesktop)) {
+  if (!(isDesktop || isWebDesktop) &&
+      FingerprintState.find(id).value.isNotEmpty) {
     v.add(TTextMenu(
       child: Text(translate('Copy Fingerprint')),
       onPressed: () => onCopyFingerprint(FingerprintState.find(id).value),

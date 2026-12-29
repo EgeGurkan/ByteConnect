@@ -2294,6 +2294,8 @@ impl ClientClipboardHandler {
     }
 }
 
+/// The user took it out of the last sessions. What was saved for it stays.
+pub const NOT_RECENT: &str = "not-recent";
 /// Somebody used the sound switch for this device.
 const SOUND_CHOSEN: &str = "speaker-chosen";
 /// The other device stays silent while its sound plays here.
@@ -3020,6 +3022,10 @@ pub struct LoginConfigHandler {
     pub is_terminal_admin: bool,
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
+    /// The saved one, when the other side did not take it.
+    refused: Vec<u8>,
+    /// The user typed it here and wants it saved.
+    save_typed: bool,
     pub remember: bool,
     login_method: login_method::LoginMethod,
     config: PeerConfig,
@@ -3544,12 +3550,13 @@ impl LoginConfigHandler {
                 .get(&name)
                 .map(|o| !o.is_empty())
                 .unwrap_or(false);
+            // Not the copy of this session: another one can have saved something since.
             if is_set {
-                self.config.options.remove(&name);
+                config.options.remove(&name);
             } else {
-                self.config.options.insert(name, "Y".to_owned());
+                config.options.insert(name, "Y".to_owned());
             }
-            self.config.store(&self.id);
+            self.save_config(config);
             return None;
         }
 
@@ -3875,6 +3882,11 @@ impl LoginConfigHandler {
         self.save_config(config);
     }
 
+    /// The user wanted a password saved that worked only this once. True once.
+    pub fn could_not_save(&mut self, pi: &PeerInfo) -> bool {
+        std::mem::take(&mut self.save_typed) && pi.one_time_password
+    }
+
     /// Get user name.
     /// Return the name of the given peer. If the peer has no name, return the name in the config.
     ///
@@ -3907,12 +3919,15 @@ impl LoginConfigHandler {
         };
         let mut config = self.load_config();
         config.info = serde;
+        config.options.remove(NOT_RECENT);
         KnownDevice::remember(&self.id, pi, &mut config.options);
         let password = self.password.clone();
         let password0 = config.password.clone();
         let remember = self.remember;
         let hash = self.hash.clone();
-        if remember && !self.skips_saved_password() {
+        if pi.one_time_password {
+            // It is gone by now. What was saved before stays.
+        } else if remember && !self.skips_saved_password() {
             // remember is true: use PeerConfig password or ui login
             // not sync shared password to recent
             if !password.is_empty()
@@ -3927,7 +3942,8 @@ impl LoginConfigHandler {
                 // sync personal ab password to recent automatically
                 config.password = password.clone();
                 log::debug!("save ab password of {} to recent", self.id);
-            } else if !password0.is_empty() {
+            } else if !password0.is_empty() && password0 == self.refused {
+                // Not one that another session saved since this one was opened.
                 config.password = Default::default();
                 log::debug!("remove password of {}", self.id);
             }
@@ -4755,7 +4771,13 @@ pub fn handle_login_error(
         interface.msgbox("input-password", "Password Required", "", "");
         true
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
-        lc.write().unwrap().password = Default::default();
+        {
+            let mut lc = lc.write().unwrap();
+            let password = std::mem::take(&mut lc.password);
+            if password == lc.config.password {
+                lc.refused = password;
+            }
+        }
         interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
         true
     } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
@@ -5072,7 +5094,9 @@ async fn send_login(
     trust: &mut crate::trusted_devices::client::Session,
     peer: &mut Stream,
 ) -> ResultType<()> {
-    let password = trust.ask(&password);
+    // Whoever is there decides, so the other side has nothing to show either.
+    let request_approval = lc.read().unwrap().skips_saved_password();
+    let password = trust.ask(if request_approval { &[] } else { &password });
     let msg_out = lc
         .read()
         .unwrap()
@@ -5115,7 +5139,9 @@ pub async fn handle_login_from_ui(
         hasher.update(password);
         hasher.update(&lc.read().unwrap().hash.salt);
         let res = hasher.finalize();
-        lc.write().unwrap().remember = remember;
+        let mut lc = lc.write().unwrap();
+        lc.remember = remember;
+        lc.save_typed = remember;
         res[..].into()
     };
     lc.write().unwrap().password = hash_password.clone();

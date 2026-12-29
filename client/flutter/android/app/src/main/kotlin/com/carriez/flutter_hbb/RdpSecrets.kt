@@ -17,8 +17,10 @@ object RdpSecrets {
     private const val HOW = "AES/GCM/NoPadding"
     private const val IV = 12
 
+    private fun saved(): SecretKey? = KeyStore.getInstance(STORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+
     private fun key(): SecretKey {
-        (KeyStore.getInstance(STORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        saved()?.let { return it }
         val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -36,7 +38,7 @@ object RdpSecrets {
     fun unseal(text: String): String? = turn {
         val b = Base64.decode(text, Base64.NO_WRAP)
         val c = Cipher.getInstance(HOW)
-        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, IV))
+        c.init(Cipher.DECRYPT_MODE, saved(), GCMParameterSpec(128, b, 0, IV))
         String(c.doFinal(b, IV, b.size - IV))
     }
 

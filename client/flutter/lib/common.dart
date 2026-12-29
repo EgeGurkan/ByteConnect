@@ -45,6 +45,7 @@ import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/call_model.dart';
+import 'models/link_model.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
 
@@ -726,6 +727,7 @@ typedef DialogBuilder = CustomAlertDialog Function(
 
 class Dialog<T> {
   OverlayEntry? entry;
+  OverlayState? overlay;
   Completer<T?> completer = Completer<T?>();
 
   Dialog();
@@ -828,7 +830,7 @@ class OverlayDialogManager {
       _tagCount++;
     }
 
-    final dialog = Dialog<T>();
+    final dialog = Dialog<T>()..overlay = overlayState;
     _dialogs[dialogTag] = dialog;
 
     close([res]) {
@@ -841,6 +843,7 @@ class OverlayDialogManager {
       BackButtonInterceptor.removeByName(dialogTag);
     }
 
+    CustomAlertDialog? shown;
     dialog.entry = OverlayEntry(builder: (context) {
       bool innerClicked = false;
       final mask = Listener(
@@ -859,7 +862,8 @@ class OverlayDialogManager {
                   onPointerUp: (_) => innerClicked = true,
                   child: _DialogPlace(
                     isOnTop: () => _dialogs.keys.lastOrNull == dialogTag,
-                    child: builder(setState, close, overlayState.context),
+                    child: shown =
+                        builder(setState, close, overlayState.context),
                   ),
                 );
               })));
@@ -874,9 +878,7 @@ class OverlayDialogManager {
     overlayState.insert(dialog.entry!);
     BackButtonInterceptor.add((stopDefaultButtonEvent, routeInfo) {
       // What lies above this dialog has taken the key already.
-      if (backDismiss && !stopDefaultButtonEvent) {
-        close();
-      }
+      if (!stopDefaultButtonEvent) backDismiss ? close() : shown?.back();
       return true;
     }, name: dialogTag);
     return dialog.completer.future;
@@ -946,7 +948,10 @@ class OverlayDialogManager {
       () => hideMobileActionsOverlay(),
       ffi: ffi,
     );
-    overlayState.insert(overlay);
+    // The page is built again while a dialog is open, and the bar would lie over its buttons.
+    final open = _dialogs.values
+        .where((d) => d.overlay == overlayState && d.entry?.mounted == true);
+    overlayState.insert(overlay, below: open.firstOrNull?.entry);
     _mobileActionsOverlayEntry = overlay;
     setMobileActionsOverlayVisible(true);
   }
@@ -1071,7 +1076,8 @@ class CustomAlertDialog extends StatelessWidget {
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
       this.insetPadding,
       this.onSubmit,
-      this.onCancel})
+      this.onCancel,
+      this.onBack})
       : super(key: key);
 
   final Widget? title;
@@ -1085,6 +1091,16 @@ class CustomAlertDialog extends StatelessWidget {
   final EdgeInsets? insetPadding;
   final Function()? onSubmit;
   final Function()? onCancel;
+
+  /// For Back on a phone or on the remote of a TV, when Escape does nothing.
+  final Function()? onBack;
+
+  /// What Escape does, or the only button that there is.
+  void back() {
+    final what =
+        onBack ?? onCancel ?? (actions?.length == 1 ? onSubmit : null);
+    what?.call();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1323,6 +1339,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
       actions: buttons,
       onSubmit: hasOk ? submit : null,
       onCancel: hasCancel == true ? cancel : null,
+      onBack: hasCancel != true && hasOk ? submit : null,
     ),
     tag: '$sessionId-$type-$title-$text-$link',
   );
@@ -2662,7 +2679,7 @@ connect(BuildContext context, String id,
       }
     } catch (_) {}
   }
-  id = id.replaceAll(' ', '');
+  id = asKnown(id.replaceAll(' ', ''));
   final oldId = id;
   id = await bind.mainHandleRelayId(id: id);
   forceRelay = id != oldId || forceRelay;

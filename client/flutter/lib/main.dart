@@ -210,9 +210,15 @@ void runMainApp(bool startService) async {
 void runMobileApp() async {
   await initEnv(kAppTypeMain);
   checkUpdate();
-  if (isAndroid) androidChannelInit();
-  if (isAndroid) await initTv();
-  if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
+  if (isAndroid) {
+    androidChannelInit();
+    await initTv();
+    platformFFI.syncAndroidServiceAppDirConfigPath();
+    // Others can ask for a connection as long as this device can be reached, also while it does not share.
+    gFFI.ffiModel.updateEventListener(gFFI.sessionId, '');
+    WidgetsBinding.instance.addPostFrameCallback(
+        (_) => gFFI.serverModel.updateClientState());
+  }
   draggablePositions.load();
   await gFFI.abModel.loadCache();
   gFFI.userModel.refreshCurrentUser();

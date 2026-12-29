@@ -1853,8 +1853,17 @@ static PEER_CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 impl PeerConfig {
     pub fn load(id: &str) -> PeerConfig {
+        Self::read(id).unwrap_or_default()
+    }
+
+    /// None when there is no file, and when it cannot be read.
+    fn read(id: &str) -> Option<PeerConfig> {
         let _lock = CONFIG.read().unwrap();
-        match confy::load_path(Self::path(id)) {
+        let file = {
+            let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+            confy::load_path(Self::path(id))
+        };
+        match file {
             Ok(config) => {
                 let mut config: PeerConfig = config;
                 let mut store = false;
@@ -1875,17 +1884,32 @@ impl PeerConfig {
                 }
                 // Credentials must not reach general-purpose peer settings or UI data.
                 config.trusted_device_v2.clear();
-                config
+                Some(config)
             }
             Err(err) => {
                 if let confy::ConfyError::GeneralLoadError(err) = &err {
                     if err.kind() == std::io::ErrorKind::NotFound {
-                        return Default::default();
+                        return None;
                     }
                 }
                 log::error!("Failed to load peer config '{}': {}", id, err);
-                Default::default()
+                None
             }
+        }
+    }
+
+    /// Somebody looked at this device and never got there. Nobody misses the file.
+    fn is_empty(&self) -> bool {
+        self.info.platform.is_empty()
+            && self.password.is_empty()
+            && !self.options.contains_key("alias")
+    }
+
+    fn remove_empty(id: &str) {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        // A session can have saved the password since the list was read.
+        if matches!(confy::load_path::<Self>(Self::path(id)), Ok(c) if c.is_empty()) {
+            fs::remove_file(Self::path(id)).ok();
         }
     }
 
@@ -2101,14 +2125,16 @@ impl PeerConfig {
 
         let peers: Vec<_> = all[from..to]
             .iter()
-            .map(|(id, t, p)| {
-                let c = PeerConfig::load(&id);
+            .filter_map(|(id, t, _)| {
+                let c = PeerConfig::read(id)?;
                 if c.info.platform.is_empty() {
-                    fs::remove_file(p).ok();
+                    if c.is_empty() {
+                        PeerConfig::remove_empty(id);
+                    }
+                    return None;
                 }
-                (id.clone(), t.clone(), c)
+                Some((id.clone(), t.clone(), c))
             })
-            .filter(|p| !p.2.info.platform.is_empty())
             .collect();
         (peers, to)
     }
@@ -2353,12 +2379,22 @@ impl LocalConfig {
         Config::store_(self, "_local");
     }
 
+    /// To change something. Another process of the app can have saved something else since this one read
+    /// the file, and only one of them would stay.
+    fn edit() -> std::sync::RwLockWriteGuard<'static, LocalConfig> {
+        let mut config = LOCAL_CONFIG.write().unwrap();
+        if let Ok(saved) = confy::load_path(Config::file_("_local")) {
+            *config = saved;
+        }
+        config
+    }
+
     pub fn get_kb_layout_type() -> String {
         LOCAL_CONFIG.read().unwrap().kb_layout_type.clone()
     }
 
     pub fn set_kb_layout_type(kb_layout_type: String) {
-        let mut config = LOCAL_CONFIG.write().unwrap();
+        let mut config = Self::edit();
         config.kb_layout_type = kb_layout_type;
         config.store();
     }
@@ -2368,7 +2404,7 @@ impl LocalConfig {
     }
 
     pub fn set_size(x: i32, y: i32, w: i32, h: i32) {
-        let mut config = LOCAL_CONFIG.write().unwrap();
+        let mut config = Self::edit();
         let size = (x, y, w, h);
         if size == config.size || size.2 < 300 || size.3 < 300 {
             return;
@@ -2378,7 +2414,7 @@ impl LocalConfig {
     }
 
     pub fn set_remote_id(remote_id: &str) {
-        let mut config = LOCAL_CONFIG.write().unwrap();
+        let mut config = Self::edit();
         if remote_id == config.remote_id {
             return;
         }
@@ -2391,7 +2427,7 @@ impl LocalConfig {
     }
 
     pub fn set_fav(fav: Vec<String>) {
-        let mut lock = LOCAL_CONFIG.write().unwrap();
+        let mut lock = Self::edit();
         if lock.fav == fav {
             return;
         }
@@ -2430,13 +2466,13 @@ impl LocalConfig {
 
     pub fn set_option(k: String, v: String) {
         if !is_option_can_save(&OVERWRITE_LOCAL_SETTINGS, &k, &DEFAULT_LOCAL_SETTINGS, &v) {
-            let mut config = LOCAL_CONFIG.write().unwrap();
+            let mut config = Self::edit();
             if config.options.remove(&k).is_some() {
                 config.store();
             }
             return;
         }
-        let mut config = LOCAL_CONFIG.write().unwrap();
+        let mut config = Self::edit();
         // The custom client will explictly set "default" as the default language.
         let is_custom_client_default_lang = k == keys::OPTION_LANGUAGE && v == "default";
         if is_custom_client_default_lang {
@@ -2466,7 +2502,7 @@ impl LocalConfig {
     }
 
     pub fn set_flutter_option(k: String, v: String) {
-        let mut config = LOCAL_CONFIG.write().unwrap();
+        let mut config = Self::edit();
         let v2 = if v.is_empty() { None } else { Some(&v) };
         if v2 != config.ui_flutter.get(&k) {
             if v2.is_none() {
@@ -3878,6 +3914,86 @@ mod tests {
         }
     }
 
+    /// Connecting writes the file of a device several times, while the lists read it.
+    #[test]
+    fn a_saved_device_stays_while_it_is_read_and_written() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let id = "stays-while-read";
+        let mut saved = PeerConfig {
+            password: vec![7; 32],
+            ..Default::default()
+        };
+        saved.info.platform = "Android".to_owned();
+        saved.store(id);
+        let end = Instant::now() + Duration::from_millis(1500);
+        let lists = std::thread::spawn(move || {
+            let (mut short, mut all) = (0, 0);
+            while Instant::now() < end {
+                all += 1;
+                if PeerConfig::peers(Some(vec![id.to_owned()])).len() != 1 {
+                    short += 1;
+                }
+            }
+            (short, all)
+        });
+        let (mut lost, mut written) = (0, 0);
+        while Instant::now() < end {
+            let mut c = PeerConfig::load(id);
+            if c.password != saved.password {
+                lost += 1;
+                c = saved.clone();
+            }
+            c.store(id);
+            written += 1;
+        }
+        let (short, all) = lists.join().unwrap();
+        PeerConfig::remove(id);
+        println!("lost {lost} of {written}, missing in {short} of {all} lists");
+        assert_eq!((lost, short), (0, 0));
+    }
+
+    #[test]
+    fn a_list_deletes_only_devices_without_anything_saved() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let ids = ["list-password", "list-name", "list-nothing", "list-broken"];
+        PeerConfig {
+            password: vec![7; 32],
+            ..Default::default()
+        }
+        .store(ids[0]);
+        let mut named = PeerConfig::default();
+        named.options.insert("alias".to_owned(), "Ofis".to_owned());
+        named.store(ids[1]);
+        PeerConfig::default().store(ids[2]);
+        PeerConfig::default().store(ids[3]);
+        fs::write(PeerConfig::path(ids[3]), "password = [1, 2").unwrap();
+        let listed = PeerConfig::peers(Some(ids.iter().map(|x| x.to_string()).collect()));
+        let there = ids.map(PeerConfig::exists);
+        ids.iter().for_each(|x| PeerConfig::remove(x));
+        assert!(listed.is_empty());
+        assert_eq!(there, [true, true, false, true]);
+    }
+
+    /// The window of the connections runs on its own, for days.
+    #[test]
+    fn local_settings_of_another_process_stay() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let file = Config::file_("_local");
+        let _restore = ConfigFileRestoreGuard::new(file.clone());
+        LocalConfig::set_option("other-a".to_owned(), "1".to_owned());
+        let mut other: LocalConfig = confy::load_path(&file).unwrap();
+        other.options.insert("other-b".to_owned(), "2".to_owned());
+        other.fav = vec!["ofis".to_owned()];
+        store_path(file.clone(), &other).unwrap();
+        LocalConfig::set_flutter_option("other-c".to_owned(), "3".to_owned());
+        LocalConfig::set_option("other-a".to_owned(), "".to_owned());
+        let now: LocalConfig = confy::load_path(&file).unwrap();
+        assert_eq!(now.options.get("other-b").map(|x| x.as_str()), Some("2"));
+        assert_eq!(now.options.get("other-a"), None);
+        assert_eq!(now.ui_flutter.get("other-c").map(|x| x.as_str()), Some("3"));
+        assert_eq!(LocalConfig::get_fav(), vec!["ofis".to_owned()]);
+        *LOCAL_CONFIG.write().unwrap() = Default::default();
+    }
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn test_uinput_ipc_path_is_shared_across_uids() {

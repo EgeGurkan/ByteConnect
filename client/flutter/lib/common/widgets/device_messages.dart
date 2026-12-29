@@ -261,10 +261,18 @@ void _showChat({
     watch?.dispose();
     voice.cancel();
     voicePlayer.stop();
+    BackButtonInterceptor.removeByName('chat-emoji');
     if (callModel.openChat.value == place) callModel.openChat.value = null;
     onClose();
   };
   _leaveChat = gone;
+  // Back puts the emojis away first, and only then the chat.
+  BackButtonInterceptor.removeByName('chat-emoji');
+  BackButtonInterceptor.add((taken, _) {
+    if (taken || !emoji.value) return taken;
+    emoji.value = false;
+    return true;
+  }, name: 'chat-emoji', zIndex: 5);
   onOpen();
   callModel.openChat.value = place;
 
@@ -582,6 +590,9 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
   final overlay = globalKey.currentState?.overlay;
   if (overlay == null) return;
   final g = Glass.of(context), size = MediaQuery.of(context).size;
+  // A dialog hides from its content how much of the screen the keyboard takes.
+  final view = View.of(context);
+  final bottom = size.height - view.viewInsets.bottom / view.devicePixelRatio;
   late final OverlayEntry menu;
   var open = true;
   close() {
@@ -601,7 +612,7 @@ void _menuAbove(BuildContext context, Offset at, List<ChatAction> all) {
               behavior: HitTestBehavior.opaque, onPointerDown: (_) => close())),
       Positioned(
         left: at.dx.clamp(8, max(8, size.width - width - 8)).toDouble(),
-        top: at.dy.clamp(8, max(8, size.height - height - 8)).toDouble(),
+        top: at.dy.clamp(8, max(8, bottom - height - 8)).toDouble(),
         width: width,
         child: Material(
           color: g.solid,

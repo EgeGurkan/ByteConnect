@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # Read more about iOS versioning at
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # 1.1.9-1 works for android, but for ios it becomes 1.1.91, need to set it to 1.1.9-a.1 for iOS, will get 1.1.9.1, but iOS store not allow 4 numbers
-version: 1.7.10+117
+version: 1.7.11+118
 
 environment:
   sdk: '^3.1.0'
@@ -130,6 +130,9 @@ dev_dependencies:
 dependency_overrides:
   intl: ^0.19.0
   flutter_plugin_android_lifecycle: 2.0.17
+  # A newer one asks the Android part of wakelock_plus 1.1 under a name that it does not know, and the
+  # screen goes off during a session. wakelock_plus 1.2 does not go together with flutter_webrtc.
+  wakelock_plus_platform_interface: 1.1.0
 
 # rerun: flutter pub run flutter_launcher_icons
 flutter_icons:

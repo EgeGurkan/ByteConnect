@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -77,6 +78,19 @@ KeepScreenOn optionToKeepScreenOn(String value) {
     default:
       return KeepScreenOn.duringControlled;
   }
+}
+
+/// Where devices in the same network reach this one. Neither a VPN nor the mobile network is a way to it.
+Future<String> _nearAddress() async {
+  final near = RegExp(r'^(wlan|swlan|ap|eth|en|usb|rndis|bt-pan)');
+  try {
+    for (final n in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+      if (near.hasMatch(n.name)) return n.addresses.first.address;
+    }
+  } catch (e) {
+    debugPrint('own address: $e');
+  }
+  return '';
 }
 
 class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
@@ -175,6 +189,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       var update = false;
 
       if (isAndroid) {
+        _localIP = await _nearAddress();
+        if (_localIP.isNotEmpty) update = true;
         if (await checkAndUpdateIgnoreBatteryStatus()) {
           update = true;
         }

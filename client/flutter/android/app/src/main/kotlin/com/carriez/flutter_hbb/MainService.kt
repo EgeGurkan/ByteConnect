@@ -177,7 +177,11 @@ class MainService : Service() {
                 }
             }
             "remove_connection" -> {
-                arg1.toIntOrNull()?.let { onPeerDisconnected(it) }
+                arg1.toIntOrNull()?.let {
+                    onPeerDisconnected(it)
+                    // The app itself may not be running to do it.
+                    cancelNotification(it)
+                }
             }
             "stop_capture" -> {
                 Log.d(logTag, "from rust:stop_capture")
@@ -617,6 +621,8 @@ class MainService : Service() {
         mediaProjectionManager: MediaProjectionManager,
         resultIntent: Intent,
     ) {
+        // The late answer to an older question, for example from before an update. What works now stays.
+        if (mediaProjection != null) return
         val wasCapturing = isStart
         val restartCapture = wasCapturing || captureRestartPending
         val restartInVoiceCall = if (wasCapturing) {
@@ -624,24 +630,19 @@ class MainService : Service() {
         } else {
             captureRestartInVoiceCall
         }
-        val hadProjection = mediaProjection != null
         if (!setMediaProjectionForegroundService(true)) {
-            if (!hadProjection) {
-                cancelMediaProjectionRecovery()
-                _isReady = false
-                checkMediaPermission()
-            }
+            cancelMediaProjectionRecovery()
+            _isReady = false
+            checkMediaPermission()
             return
         }
         val projection =
             mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, resultIntent)
         if (projection == null) {
-            if (!hadProjection) {
-                cancelMediaProjectionRecovery()
-                _isReady = false
-                setMediaProjectionForegroundService(false)
-                checkMediaPermission()
-            }
+            cancelMediaProjectionRecovery()
+            _isReady = false
+            setMediaProjectionForegroundService(false)
+            checkMediaPermission()
             return
         }
         if (wasCapturing) {
@@ -650,7 +651,6 @@ class MainService : Service() {
         captureRestartPending = restartCapture
         virtualDisplay?.release()
         virtualDisplay = null
-        releaseMediaProjection()
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 handleMediaProjectionStopped(projection)
@@ -1136,7 +1136,7 @@ class MainService : Service() {
             .setOngoing(false)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle(translate("Do you accept?"))
-            .setContentText("$type:$username-$peerId")
+            .setContentText("$type: ${shownAs(username, peerId)}")
             // .setStyle(MediaStyle().setShowActionsInCompactView(0, 1))
             // .addAction(R.drawable.check_blue, "check", genLoginRequestPendingIntent(true))
             // .addAction(R.drawable.close_red, "close", genLoginRequestPendingIntent(false))
@@ -1155,7 +1155,7 @@ class MainService : Service() {
             .setOngoing(false)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle("$type ${translate("Established")}")
-            .setContentText("$username - $peerId")
+            .setContentText(shownAs(username, peerId))
             .build()
         notificationManager.notify(getClientNotifyID(clientID), notification)
     }
@@ -1170,10 +1170,17 @@ class MainService : Service() {
             .setOngoing(false)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle(translate("Do you accept?"))
-            .setContentText("$type:$username-$peerId")
+            .setContentText("$type: ${shownAs(username, peerId)}")
             .build()
         notificationManager.notify(getClientNotifyID(clientID), notification)
     }
+
+    /**
+     * Without the ID where there is a name. Android 15 takes a long number for a one-time code, and hides the
+     * whole app from whoever watches the screen.
+     */
+    private fun shownAs(name: String, id: String) =
+        name.trim().ifEmpty { id.reversed().chunked(3).joinToString(" ").reversed() }
 
     private fun getClientNotifyID(clientID: Int): Int {
         return clientID + NOTIFY_ID_OFFSET

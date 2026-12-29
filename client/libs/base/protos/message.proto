@@ -139,6 +139,8 @@ message PeerInfo {
   // NOTE: Only support one-level dictionaries (for peer to update), and the key is of type string.
   string platform_additions = 12;
   WindowsSessions windows_sessions = 13;
+  // The password that let this one in works only once, so nobody needs to save it.
+  bool one_time_password = 101;
 }
 
 message WindowsSession {  

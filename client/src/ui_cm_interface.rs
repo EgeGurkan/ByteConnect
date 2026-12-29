@@ -367,10 +367,18 @@ pub fn get_click_time() -> i64 {
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
 pub fn authorize(id: i32) {
+    let mut _accepted = None;
     if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
         client.authorized = true;
         allow_err!(client.tx.send(Data::Authorize));
+        _accepted = Some(client.clone());
     };
+    // The service knows this one only as somebody who asks. From now on it has to share the screen, also
+    // when it did not before, and to stay awake.
+    #[cfg(target_os = "android")]
+    if let Some(json) = _accepted.and_then(|c| serde_json::to_string(&c).ok()) {
+        allow_err!(scrap::android::call_main_service_set_by_name("add_connection", Some(&json), None));
+    }
 }
 
 #[inline]

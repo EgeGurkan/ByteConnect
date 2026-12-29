@@ -776,25 +776,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                       children: <Widget>[
-                            IconButton(
-                              color: Colors.white,
-                              icon: Icon(Icons.clear),
-                              onPressed: () {
-                                clientClose(sessionId, gFFI);
-                              },
-                            ),
+                            _barButton(const Icon(Icons.clear),
+                                () => clientClose(sessionId, gFFI),
+                                tooltip: translate('Disconnect')),
                             if (bind.mainGetBuildinOption(
                                     key: kOptionHideToolbarDisplaySettings) !=
                                 'Y')
-                              IconButton(
-                                color: Colors.white,
-                                icon: Icon(Icons.tv),
-                                onPressed: () {
-                                  setState(() => _showEdit = false);
-                                  showOptions(
-                                      context, widget.id, gFFI.dialogManager);
-                                },
-                              )
+                              _barButton(const Icon(Icons.tv), () {
+                                setState(() => _showEdit = false);
+                                showOptions(
+                                    context, widget.id, gFFI.dialogManager);
+                              }, tooltip: translate('Display Settings'))
                           ] +
                           (isWebDesktop ||
                                   ffiModel.viewOnly ||
@@ -802,25 +794,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               ? []
                               : gFFI.ffiModel.isPeerAndroid
                                   ? [
-                                      IconButton(
-                                          color: Colors.white,
-                                          icon: Icon(Icons.keyboard),
-                                          onPressed: openKeyboard),
+                                      _barButton(const Icon(Icons.keyboard),
+                                          openKeyboard,
+                                          tooltip: translate('Keyboard')),
                                       _pcKeyboardButton(),
                                       _mouseOrTouchButton(),
-                                      IconButton(
-                                        color: Colors.white,
-                                        icon: const Icon(Icons.build),
-                                        onPressed: () => gFFI.dialogManager
-                                            .toggleMobileActionsOverlay(
-                                                ffi: gFFI),
-                                      )
+                                      _barButton(
+                                          const Icon(Icons.build),
+                                          () => gFFI.dialogManager
+                                              .toggleMobileActionsOverlay(
+                                                  ffi: gFFI),
+                                          tooltip: translate('Mobile Actions'))
                                     ]
                                   : [
-                                      IconButton(
-                                          color: Colors.white,
-                                          icon: Icon(Icons.keyboard),
-                                          onPressed: openKeyboard),
+                                      _barButton(const Icon(Icons.keyboard),
+                                          openKeyboard,
+                                          tooltip: translate('Keyboard')),
                                       _pcKeyboardButton(),
                                       if (bind.mainGetBuildinOption(
                                               key:
@@ -835,62 +824,69 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       future: gFFI.invokeMethod("get_value",
                                           "KEY_IS_SUPPORT_VOICE_CALL"),
                                       hasData: (isSupportVoiceCall) =>
-                                          IconButton(
-                                            color: Colors.white,
-                                            icon: isAndroid &&
-                                                    isSupportVoiceCall
-                                                ? SvgPicture.asset(
-                                                    'assets/chat.svg',
-                                                    colorFilter:
-                                                        ColorFilter.mode(
-                                                            Colors.white,
-                                                            BlendMode.srcIn))
-                                                : Icon(Icons.message),
-                                            onPressed: () => isAndroid &&
-                                                    isSupportVoiceCall
-                                                ? showChatOptions(widget.id)
-                                                : onPressedTextChat(widget.id),
-                                          ))
+                                          _barButton(
+                                              isAndroid && isSupportVoiceCall
+                                                  ? SvgPicture.asset(
+                                                      'assets/chat.svg',
+                                                      colorFilter:
+                                                          ColorFilter.mode(
+                                                              Colors.white,
+                                                              BlendMode.srcIn))
+                                                  : const Icon(Icons.message),
+                                              () => isAndroid &&
+                                                      isSupportVoiceCall
+                                                  ? showChatOptions(widget.id)
+                                                  : onPressedTextChat(
+                                                      widget.id),
+                                              tooltip: translate('Chat')))
                                 ]) +
                           [
                             // A phone has it in the menu beside.
                             if (isAndroid &&
                                 MediaQuery.of(context).size.width >= 480 &&
                                 ffiModel.permissions['file'] != false)
-                              IconButton(
-                                color: Colors.white,
-                                tooltip: translate('Send file'),
-                                icon: const Icon(Icons.upload_file_rounded),
-                                onPressed: () => sendFilesFromSession(widget.id),
-                              ),
-                            IconButton(
-                              color: Colors.white,
-                              icon: Icon(Icons.more_vert),
-                              onPressed: () {
-                                setState(() => _showEdit = false);
-                                showActions(widget.id);
-                              },
-                            ),
+                              _barButton(
+                                  const Icon(Icons.upload_file_rounded),
+                                  () => sendFilesFromSession(widget.id),
+                                  tooltip: translate('Send file')),
+                            _barButton(const Icon(Icons.more_vert), () {
+                              setState(() => _showEdit = false);
+                              showActions(widget.id);
+                            }, tooltip: translate('More')),
                           ]))),
-          Obx(() => IconButton(
-                color: Colors.white,
-                icon: Icon(Icons.expand_more),
-                onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                    ? null
-                    : () {
-                        setState(() => _showBar = !_showBar);
-                      },
-              )),
+          Obx(() => _barButton(
+              const Icon(Icons.expand_more),
+              gFFI.ffiModel.waitForFirstImage.isTrue
+                  ? null
+                  : () => setState(() => _showBar = !_showBar),
+              tooltip: translate('Hide Toolbar'))),
         ],
       ),
     );
   }
 
-  Widget _mouseOrTouchButton() => IconButton(
-        color: Colors.white,
-        icon: Icon(gFFI.ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
-        onPressed: () => setState(() => _showGestureHelp = !_showGestureHelp),
-      );
+  /// All of them fit beside each other on a narrow phone: the menu is the last one, and behind the edge
+  /// nobody finds it.
+  Widget _barButton(Widget icon, VoidCallback? onPressed, {String? tooltip}) {
+    final all = gFFI.ffiModel.isPeerAndroid ? 9 : 8;
+    final width = MediaQuery.of(context).size.width / all;
+    return IconButton(
+      color: Colors.white,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints(
+          minWidth: width.clamp(32.0, kMinInteractiveDimension),
+          minHeight: kMinInteractiveDimension),
+      tooltip: tooltip,
+      icon: icon,
+      onPressed: onPressed,
+    );
+  }
+
+  Widget _mouseOrTouchButton() => _barButton(
+      Icon(gFFI.ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
+      () => setState(() => _showGestureHelp = !_showGestureHelp),
+      tooltip:
+          translate(gFFI.ffiModel.touchMode ? 'Touch mode' : 'Mouse mode'));
 
   /// A phone or TV does not say where its pointer is, so it starts in the middle.
   Future<void> _placePointer() async {
@@ -905,12 +901,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     await cursor.move(size.width / 2, size.height / 2);
   }
 
-  Widget _pcKeyboardButton() => IconButton(
-        color: Colors.white,
-        tooltip: translate('pc-keyboard'),
-        icon: const Icon(Icons.keyboard_alt_outlined),
-        onPressed: _openPcKeyboard,
-      );
+  Widget _pcKeyboardButton() => _barButton(
+      const Icon(Icons.keyboard_alt_outlined), _openPcKeyboard,
+      tooltip: translate('pc-keyboard'));
 
   bool get showCursorPaint =>
       !(gFFI.ffiModel.isPeerAndroid && gFFI.ffiModel.touchMode) &&

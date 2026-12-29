@@ -31,7 +31,7 @@ impl LoginConfigHandler {
 #[cfg(all(test, feature = "flutter"))]
 mod tests {
     use crate::{client, flutter::FlutterHandler, ui_session_interface::Session};
-    use base::message_proto::{Hash, Message, PeerInfo};
+    use base::message_proto::{Hash, LoginResponse, Message, PeerInfo};
     use hbb_common::{
         config::PeerConfig, protobuf::Message as _, rendezvous_proto::ConnType, tcp::FramedStream,
         tokio, Stream,
@@ -252,19 +252,24 @@ mod tests {
             assert!(!lc.set_login_method("password"));
             assert!(lc.set_login_method("request-approval"));
         }
+        let mut trust = Default::default();
         assert!(
             client::handle_hash(
                 session.lc.clone(),
                 "",
                 Hash::default(),
                 &session,
-                &mut Default::default(),
+                &mut trust,
                 &mut stream,
             )
             .await
         );
         let first = received_password(&mut peer).await;
         assert!(first.is_empty());
+        // Somebody there accepted it. Nobody asked the other side to know the saved password.
+        let mut accepted = LoginResponse::new();
+        accepted.set_peer_info(PeerInfo::default());
+        assert!(trust.respond(accepted, &session).await.has_peer_info());
         session
             .lc
             .write()
@@ -273,5 +278,59 @@ mod tests {
         let saved = PeerConfig::load(&id).password;
         PeerConfig::remove(&id);
         assert_eq!(saved, config.password);
+    }
+
+    #[test]
+    fn a_saved_password_goes_only_when_it_was_refused_and_the_new_one_is_not_wanted() {
+        crate::trusted_devices::tests::initialize_config();
+        let id = format!("saved-password-test-{}", uuid::Uuid::new_v4());
+        let open = || {
+            let mut lc = client::LoginConfigHandler::default();
+            lc.initialize(id.clone(), ConnType::DEFAULT_CONN, None, false, None, None, None, "");
+            lc
+        };
+        let save = |password: Vec<u8>| {
+            let mut config = PeerConfig::load(&id);
+            config.password = password;
+            config.store(&id);
+        };
+        let saved = || PeerConfig::load(&id).password;
+
+        // This session is older than the saved password, and logs in once more.
+        let mut early = open();
+        early.password = vec![3; 32];
+        save(vec![3; 32]);
+        early.handle_peer_info(&PeerInfo::default());
+        assert_eq!(saved(), vec![3; 32]);
+
+        // One that works only once takes the place of nothing.
+        let once = PeerInfo {
+            one_time_password: true,
+            ..Default::default()
+        };
+        for remember in [true, false] {
+            let mut lc = open();
+            lc.password = vec![4; 32];
+            lc.remember = remember;
+            lc.save_typed = remember;
+            lc.handle_peer_info(&once);
+            assert_eq!(saved(), vec![3; 32]);
+            assert_eq!([lc.could_not_save(&once), lc.could_not_save(&once)], [remember, false]);
+        }
+
+        // The other side has another one now.
+        for remember in [true, false] {
+            save(vec![3; 32]);
+            let session = Session::<FlutterHandler>::default();
+            *session.lc.write().unwrap() = open();
+            session.lc.write().unwrap().password = vec![3; 32];
+            client::handle_login_error(session.lc.clone(), client::LOGIN_MSG_PASSWORD_WRONG, &session);
+            let mut lc = session.lc.write().unwrap();
+            lc.password = vec![5; 32];
+            lc.remember = remember;
+            lc.handle_peer_info(&PeerInfo::default());
+            assert_eq!(saved(), if remember { vec![5; 32] } else { Vec::new() });
+        }
+        PeerConfig::remove(&id);
     }
 }

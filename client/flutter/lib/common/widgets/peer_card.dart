@@ -1015,14 +1015,13 @@ abstract class BasePeerCard extends StatelessWidget {
         onSubmit() async {
           switch (tab) {
             case PeerTabIndex.recent:
-              await bind.mainRemovePeer(id: id);
-              await linkModel.forget([id]);
-              bind.mainLoadRecentPeers();
+              await forgetSessions([id]);
               break;
             case PeerTabIndex.fav:
               final favs = (await bind.mainGetFav()).toList();
               if (favs.remove(id)) {
                 await bind.mainStoreFav(favs: favs);
+                await forgetUnlisted([id]);
                 bind.mainLoadFavPeers();
               }
               break;
@@ -1128,6 +1127,7 @@ abstract class BasePeerCard extends StatelessWidget {
           final favs = (await bind.mainGetFav()).toList();
           if (favs.remove(id)) {
             await bind.mainStoreFav(favs: favs);
+            await forgetUnlisted([id]);
             await reloadFunc();
           }
           showToast(translate('Successful'));

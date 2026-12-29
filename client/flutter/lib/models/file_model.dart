@@ -580,6 +580,9 @@ class FileController {
     openDirectory(homePath);
   }
 
+  /// Something else was open before.
+  bool get canGoBack => history.any((p) => p.isNotEmpty && p != directory.value.path);
+
   void goBack() {
     if (history.isEmpty) return;
     final path = history.removeAt(history.length - 1);
@@ -830,8 +833,7 @@ class FileController {
               deleteJobId,
             );
           } else {
-            jobController.updateJobStatus(deleteJobId,
-                error: "cancel", state: JobState.done);
+            jobController.forgetJob(deleteJobId);
           }
           return;
         }
@@ -867,9 +869,11 @@ class FileController {
                 res['file_num'] == (entries.length - 1).toString()) {
               await sendRemoveEmptyDir(item.path, i, deleteJobId);
             }
+          } else if (item.isFile) {
+            jobController.forgetJob(deleteJobId);
           } else {
             jobController.updateJobStatus(deleteJobId,
-                file_num: i, error: "cancel");
+                file_num: i, error: "cancel", state: JobState.done);
           }
           if (_removeCheckboxRemember) {
             if (confirm == true) {
@@ -1325,6 +1329,9 @@ class JobController {
     }
     jobTable.refresh();
   }
+
+  /// The user thought better of it before anything happened, so there is nothing to tell.
+  void forgetJob(int id) => jobTable.removeWhere((job) => job.id == id);
 
   Future<void> cancelJob(int id) async {
     unregisterTransferConflictJob(id);

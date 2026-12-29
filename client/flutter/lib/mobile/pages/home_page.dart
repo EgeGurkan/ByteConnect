@@ -72,6 +72,8 @@ class HomePageState extends State<HomePage> {
             setState(() {
               _selectedIndex = 0;
             });
+          } else if (gFFI.peerTabModel.multiSelectionMode) {
+            gFFI.peerTabModel.setMultiSelectionMode(false);
           } else {
             return true;
           }
@@ -87,7 +89,8 @@ class HomePageState extends State<HomePage> {
             actions: [
               ..._pages.elementAt(_selectedIndex).appBarActions,
               const LanguageButton(),
-              const ThemeButton(),
+              // Its name is in the chosen language.
+              ThemeButton(key: ValueKey(currentLanguage())),
               const SizedBox(width: 8),
             ],
           ),

@@ -536,6 +536,7 @@ class FfiModel with ChangeNotifier {
           content: SelectionArea(
               child: msgboxContent(msgBoxType, msgBoxTitle, msgBoxText)),
           actions: buttons,
+          onBack: cancel,
         ),
         tag: '$msgBoxType-$msgBoxTitle-$msgBoxTitle',
       );
@@ -1016,7 +1017,16 @@ class FfiModel with ChangeNotifier {
     final text = evt['text'] ?? '';
     final durMsc = evt['dur_msec'] ?? 2000;
     final duration = Duration(milliseconds: durMsc);
-    if ((text).isEmpty) {
+    if (isAndroid) {
+      // The notices of BotToast show only on a computer.
+      if (text.isNotEmpty) {
+        showToast(
+            type.contains('error')
+                ? ErrorText.plain(text, translate)
+                : translate(text),
+            timeout: duration);
+      }
+    } else if ((text).isEmpty) {
       BotToast.showLoading(
         duration: duration,
         clickClose: true,

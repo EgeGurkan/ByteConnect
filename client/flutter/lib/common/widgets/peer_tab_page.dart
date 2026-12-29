@@ -575,11 +575,7 @@ class _PeerTabPageState extends State<PeerTabPage>
             final peers = model.selectedPeers;
             switch (model.currentTab) {
               case 0:
-                for (var p in peers) {
-                  await bind.mainRemovePeer(id: p.id);
-                }
-                await linkModel.forget(peers.map((p) => p.id).toList());
-                bind.mainLoadRecentPeers();
+                await forgetSessions(peers.map((p) => p.id).toList());
                 break;
               case 1:
                 final favs = (await bind.mainGetFav()).toList();
@@ -587,6 +583,7 @@ class _PeerTabPageState extends State<PeerTabPage>
                   favs.remove(p.id);
                 }).toList();
                 await bind.mainStoreFav(favs: favs);
+                await forgetUnlisted(peers.map((p) => p.id).toList());
                 bind.mainLoadFavPeers();
                 break;
               case 2:

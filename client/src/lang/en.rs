@@ -995,5 +995,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("screen-sound-off", "Stop sharing the sound"),
         ("screen-limit-tip", "Pale ones are more than this screen has. High values need a fast device and network; else fewer pictures arrive."),
         ("call-show", "Show"),
+        ("password-once-tip", "A one-time password is not saved. For a permanent one see Fixed Access on the other device."),
     ].iter().cloned().collect();
 }

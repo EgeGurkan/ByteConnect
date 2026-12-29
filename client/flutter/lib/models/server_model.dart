@@ -523,6 +523,10 @@ class ServerModel with ChangeNotifier {
         debugPrint("Failed to decode clientJson '$clientJson', error $e");
       }
     }
+    if (isAndroid) {
+      // The app may have been closed when they asked.
+      _clients.where((c) => !c.authorized).forEach(showLoginDialog);
+    }
     if (desktopType == DesktopType.cm) {
       if (_clients.isEmpty) {
         hideCmWindow();
@@ -640,6 +644,7 @@ class ServerModel with ChangeNotifier {
 
   showClientDialog(Client client, String title, String contentTitle,
       String content, VoidCallback onCancel, VoidCallback onSubmit) {
+    parent.target?.dialogManager.dismissByTag(getLoginDialogTag(client.id));
     parent.target?.dialogManager.show((setState, close, context) {
       cancel() {
         onCancel();
@@ -684,6 +689,8 @@ class ServerModel with ChangeNotifier {
   scrollToBottom() {
     if (isDesktop) return;
     Future.delayed(Duration(milliseconds: 200), () {
+      // Another page may be open.
+      if (!controller.hasClients) return;
       controller.animateTo(controller.position.maxScrollExtent,
           duration: Duration(milliseconds: 200),
           curve: Curves.fastLinearToSlowEaseIn);

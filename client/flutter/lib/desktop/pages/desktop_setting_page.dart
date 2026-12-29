@@ -71,6 +71,13 @@ enum SettingsTabKey {
   account,
 }
 
+/// Printing over a connection needs a driver, and Windows takes only a signed one. Without it nothing of
+/// that shows.
+final _hasPrinterDriver = isWindows &&
+    File('${File(Platform.resolvedExecutable).parent.path}'
+            r'\drivers\RustDeskPrinterDriver\RustDeskPrinterDriver.inf')
+        .existsSync();
+
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
   static final List<SettingsTabKey> tabKeys = [
@@ -84,7 +91,7 @@ class DesktopSettingPage extends StatefulWidget {
     if (!bind.isDisableSettings() && !isServerHidden()) SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
     if (callModel.supported) SettingsTabKey.sound,
-    if (isWindows &&
+    if (_hasPrinterDriver &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
       SettingsTabKey.printer,
@@ -1273,7 +1280,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             _OptionCheckBox(
                 context, 'Enable keyboard/mouse', kOptionEnableKeyboard,
                 enabled: enabled, fakeValue: fakeValue),
-            if (isWindows)
+            if (_hasPrinterDriver)
               _OptionCheckBox(
                   context, 'Enable remote printer', kOptionEnableRemotePrinter,
                   enabled: enabled, fakeValue: fakeValue),

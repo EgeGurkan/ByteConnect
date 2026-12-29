@@ -994,14 +994,18 @@ impl InvokeUiSession for FlutterHandler {
     fn on_connected(&self, _conn_type: ConnType) {}
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool) {
-        if msgtype == "custom-error-trusted-device" {
-            const ERROR_DURATION_MS: u32 = 10_000;
+        let toast = match msgtype {
+            "custom-error-trusted-device" => Some(("error", 10_000)),
+            "custom-note" => Some(("info", 8_000)),
+            _ => None,
+        };
+        if let Some((kind, time)) = toast {
             self.push_event(
                 "toast",
                 &[
-                    ("type", json!("error")),
+                    ("type", json!(kind)),
                     ("text", json!(text)),
-                    ("dur_msec", json!(ERROR_DURATION_MS)),
+                    ("dur_msec", json!(time)),
                 ],
                 &[],
             );

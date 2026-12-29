@@ -2112,6 +2112,7 @@ impl Connection<'_> {
         let mut pi = PeerInfo {
             username: username.clone(),
             version: VERSION.to_owned(),
+            one_time_password: self.conn_audit_primary_auth == ConnAuditPrimaryAuth::TemporaryPassword,
             ..Default::default()
         };
 

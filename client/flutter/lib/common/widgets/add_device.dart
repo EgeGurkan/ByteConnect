@@ -17,6 +17,7 @@ void removeDevices(List<Peer> peers, {VoidCallback? onDone}) {
   final ids = peers.map((p) => p.id).toList();
   remove() async {
     await linkModel.remove(ids);
+    await forgetUnlisted(ids);
     onDone?.call();
     showToast(translate('device-removed'));
   }
