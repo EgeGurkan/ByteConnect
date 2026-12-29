@@ -17,6 +17,15 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'home_page.dart';
 
+/// The field for the ID goes away when the user scrolls up, and comes back as soon as it goes down again.
+/// The list below scrolls together with it, whether it is long, short or empty.
+@visibleForTesting
+Widget listsBelow(Widget field, Widget lists) => NestedScrollView(
+      floatHeaderSlivers: true,
+      headerSliverBuilder: (_, __) => [SliverToBoxAdapter(child: field)],
+      body: lists,
+    );
+
 /// Connection page for connecting to a remote peer.
 class ConnectionPage extends StatefulWidget implements PageShape {
   ConnectionPage({Key? key, required this.appBarActions}) : super(key: key);
@@ -79,18 +88,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
-    return CustomScrollView(
-      slivers: [
-        SliverList(
-            delegate: SliverChildListDelegate([
-          _buildRemoteIDTextField(),
-        ])),
-        SliverFillRemaining(
-          hasScrollBody: true,
-          child: PeerTabPage(),
-        )
-      ],
-    ).marginOnly(top: 2, left: 12, right: 12);
+    return listsBelow(_buildRemoteIDTextField(), PeerTabPage())
+        .marginOnly(top: 2, left: 12, right: 12);
   }
 
   /// Callback for the connect button.

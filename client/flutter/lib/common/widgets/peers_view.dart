@@ -292,7 +292,10 @@ class _PeersViewState extends State<_PeersView>
             }
 
             final child = DeviceCards(
-                count: count, card: card, controller: _scrollController);
+                count: count,
+                card: card,
+                // On Android the list scrolls together with the field above it.
+                controller: isMobile ? null : _scrollController);
 
             if (updateEvent == UpdateEvent.load) {
               _curPeers.clear();
