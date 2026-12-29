@@ -13,6 +13,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.VolumeProvider
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
@@ -90,6 +93,10 @@ class CallService : Service() {
         /** A key for the volume means: I noticed. Also on the lock screen and in another app. */
         private var quiet: BroadcastReceiver? = null
 
+        /** The keys come here while another app is open or the screen is locked, also when the ringing is at
+         * zero already and nothing would change. */
+        private var keys: MediaSession? = null
+
         val rings get() = player != null
 
         fun ring(context: Context, on: Boolean) {
@@ -97,6 +104,8 @@ class CallService : Service() {
             player = null
             quiet?.let { context.unregisterReceiver(it) }
             quiet = null
+            keys?.release()
+            keys = null
             if (!on) return
             try {
                 val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE) ?: return
@@ -124,6 +133,19 @@ class CallService : Service() {
                     ContextCompat.RECEIVER_EXPORTED
                 )
                 quiet = listener
+                keys = MediaSession(context, "ring").apply {
+                    // Android hands the keys over only to a session with a callback.
+                    setCallback(object : MediaSession.Callback() {}, Handler(Looper.getMainLooper()))
+                    setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 1, 1) {
+                        override fun onAdjustVolume(direction: Int) {
+                            if (direction != 0) Handler(Looper.getMainLooper()).post { ring(context, false) }
+                        }
+                    })
+                    setPlaybackState(
+                        PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+                    )
+                    isActive = true
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "ringing: $e")
             }
