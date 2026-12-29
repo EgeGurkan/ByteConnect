@@ -18,6 +18,7 @@ import 'package:get/get.dart' hide navigator;
 
 import '../common.dart';
 import '../common/widgets/call_view.dart';
+import '../common/widgets/screen_size.dart';
 import 'lan_model.dart';
 import 'link_model.dart';
 import 'message_model.dart';
@@ -66,15 +67,21 @@ String withoutAddresses(String sdp) => sdp
     .where((l) => !l.startsWith('a=candidate') && l != 'a=end-of-candidates')
     .join('\r\n');
 
-/// The sound of a screen is music and not a voice: the last part of the description gets two channels.
+/// What a voice and what the sound of a screen may take, in bits. Pictures get less when there are more
+/// who look. Sound never does.
+const voiceBits = 96000, musicBits = 256000;
+
+/// Full quality for both sounds. The one of a screen is music and not a voice: the last part of the
+/// description gets two channels.
 String withMusic(String sdp) {
-  final at = sdp.lastIndexOf('m=audio');
-  if (at <= sdp.indexOf('m=audio')) return sdp;
-  return sdp.substring(0, at) +
-      sdp.substring(at).replaceAllMapped(
-          RegExp(r'a=fmtp:(\d+) (minptime=[^\r\n]*)'),
-          (m) =>
-              'a=fmtp:${m[1]} ${m[2]};stereo=1;sprop-stereo=1;maxaveragebitrate=128000');
+  String say(String part, String more) => part.replaceAllMapped(
+      RegExp(r'a=fmtp:(\d+) (minptime=[^\r\n]*)'),
+      (m) => 'a=fmtp:${m[1]} ${m[2]};$more');
+  final first = sdp.indexOf('m=audio'), at = sdp.lastIndexOf('m=audio');
+  if (at <= first) return sdp;
+  return say(sdp.substring(0, at), 'maxaveragebitrate=$voiceBits') +
+      say(sdp.substring(at),
+          'stereo=1;sprop-stereo=1;maxaveragebitrate=$musicBits');
 }
 
 /// How a screen is shared.
@@ -296,10 +303,8 @@ class CallModel with WidgetsBindingObserver {
     () async {
       while (true) {
         try {
-          if (!_mayListen) {
-            await Future.delayed(const Duration(seconds: 3));
-            continue;
-          }
+          // Also in the pocket, or a call would ring for the caller only. The core waits, so this costs
+          // next to nothing.
           final r = await linkModel
               .ask({'op': 'signals', 'after': _last, 'wait': 10000});
           if (r['ok'] != true) {
@@ -318,6 +323,7 @@ class CallModel with WidgetsBindingObserver {
     }();
     Timer.periodic(const Duration(seconds: 2), (_) => _tidy());
     if (isAndroid) WidgetsBinding.instance.addObserver(this);
+    unawaited(askFastestRate());
     FlutterWebRTCEvents.onScreenShareEnded(() => stopScreen());
   }
 
@@ -336,16 +342,6 @@ class CallModel with WidgetsBindingObserver {
     }
   }
 
-  /// A phone in the pocket sleeps, like for the messages.
-  bool get _mayListen {
-    final life = WidgetsBinding.instance.lifecycleState;
-    return isDesktop ||
-        active != null ||
-        life == null ||
-        life == AppLifecycleState.resumed ||
-        gFFI.serverModel.isStart ||
-        lanModel.on.value;
-  }
 
   Future<String> _me() async =>
       myNode ??= (await linkModel.ask({'op': 'node'}))['node'] as String;
@@ -430,10 +426,15 @@ class CallModel with WidgetsBindingObserver {
     final looksNow = watched != peer.watches;
     peer.watches = watched;
     if (!peer.screen) watching.remove(node);
-    if (active?.number == call && !place.isRoom && peer.screen && watching.add(node)) {
+    if (active?.number == call &&
+        peer.screen &&
+        (!place.isRoom && !_refused.contains(node) || _wanted.contains(node)) &&
+        watching.add(node)) {
       unawaited(_say(node, _hereNote()));
     }
-    if (looksNow && active?.number == call) _links[node]?.send();
+    if (looksNow && active?.number == call) {
+      _shareOut();
+    }
     if (active?.number == call) {
       active!.rings = false;
       active!.together ??= DateTime.now();
@@ -442,6 +443,7 @@ class CallModel with WidgetsBindingObserver {
       if (link == null || link.theirVisit != visit) {
         await link?.close();
         final l = _links[node] = _Link(this, node, visit, myNode!);
+        _shareOut();
         // The other one may not know yet that this one is in it.
         await _say(node, _hereNote());
         unawaited(l.open());
@@ -455,6 +457,13 @@ class CallModel with WidgetsBindingObserver {
     changed();
   }
 
+  /// All who look share what this device can send.
+  void _shareOut() {
+    for (final l in _links.values) {
+      l.send();
+    }
+  }
+
   void _left(String call, String node) {
     others[call]?.remove(node);
     watching.remove(node);
@@ -464,6 +473,7 @@ class CallModel with WidgetsBindingObserver {
     }
     if (active?.number == call) {
       _links.remove(node)?.close();
+      _shareOut();
       if (!active!.place.isRoom) {
         showToast(translate('call-ended'));
         leave(tell: false);
@@ -589,8 +599,25 @@ class CallModel with WidgetsBindingObserver {
       .where((p) => watching.contains(p.node) && screenOf(p.node) != null)
       .toList();
 
+  /// Whose cameras are there.
+  List<CallPeer> get cams {
+    final a = active;
+    return a == null
+        ? const []
+        : inside(a.place).where((p) => p.cam && camOf(p.node) != null).toList();
+  }
+
+  /// How many pictures there are: screens, also the ones that the user may still look at, and cameras.
+  int get pictures =>
+      active == null ? 0 : sharers.length + cams.length + (camOn ? 1 : 0);
+
+  /// Whoever was watched once in this call is watched again after a pause.
+  final _wanted = <String>{}, _refused = <String>{};
+
   void watch(String node, bool on) {
     on ? watching.add(node) : watching.remove(node);
+    on ? _wanted.add(node) : _wanted.remove(node);
+    on ? _refused.remove(node) : _refused.add(node);
     _stateChanged();
   }
 
@@ -631,10 +658,15 @@ class CallModel with WidgetsBindingObserver {
     final a = active;
     if (a == null) return;
     final note = _hereNote();
+    // One that is off takes seconds to answer nothing. Asking it again meanwhile would keep all threads
+    // of a phone busy, and those that are there could not come through.
     for (final n in {..._targets(a.place), ...?others[a.number]?.keys}) {
-      _say(n, note);
+      if (!_asked.add(n)) continue;
+      _say(n, note).whenComplete(() => _asked.remove(n));
     }
   }
+
+  final _asked = <String>{};
 
   /// Starts the call of this place, or comes into the one that is there. Returns an error message or null.
   Future<String?> join(CallPlace place, CallKind kind, {bool sound = true}) async {
@@ -758,6 +790,8 @@ class CallModel with WidgetsBindingObserver {
     active = null;
     _camWaits = false;
     watching.clear();
+    _wanted.clear();
+    _refused.clear();
     leaveCallStage();
     hideCallBar();
     if (!a.place.isRoom) others.remove(a.number);
@@ -1173,15 +1207,36 @@ class _Link {
     if (tracks[_screen] != null) {
       final how = m.quality;
       await _limit(_parts[_screen].sender,
-          bits: how.bitsFor(m.screenSize()?.shortestSide.round() ?? 0),
+          bits: max(
+              500000,
+              how.bitsFor(m.screenSize()?.shortestSide.round() ?? 0) ~/
+                  max(1, m._links.keys.where(m.isWatched).length)),
           fps: how.fps,
           height: how.height);
     }
     if (tracks[_cam] != null) {
       await _limit(_parts[_cam].sender,
-          bits: (m.active?.place.isRoom ?? false) ? 700000 : 2000000, fps: 30);
+          bits: max(250000, 2500000 ~/ max(1, m._links.length)), fps: 30);
+    }
+    for (final (i, bits) in [(_voice, voiceBits), (_music, musicBits)]) {
+      if (tracks[i] != null) await _soundFirst(_parts[i].sender, bits);
     }
     assert(_voice == 0 && _music == 3);
+  }
+
+  Future<void> _soundFirst(RTCRtpSender s, int bits) async {
+    try {
+      final p = s.parameters;
+      final all = p.encodings;
+      if (all == null || all.isEmpty) return;
+      all.first
+        ..maxBitrate = bits
+        ..priority = RTCPriorityType.high
+        ..networkPriority = RTCPriorityType.high;
+      await s.setParameters(p);
+    } catch (e) {
+      debugPrint('quality of the sound: $e');
+    }
   }
 
   Future<void> _limit(RTCRtpSender s,

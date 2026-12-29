@@ -245,7 +245,10 @@ class CallStrip extends StatelessWidget {
 class CallPanel extends StatelessWidget {
   final CallPlace place;
   final void Function(String?) tell;
-  const CallPanel(this.place, this.tell, {super.key});
+
+  /// Who is there and the buttons beside each other, so that the chat below has more room.
+  final bool flat;
+  const CallPanel(this.place, this.tell, {super.key, this.flat = false});
 
   @override
   Widget build(BuildContext context) => Obx(() {
@@ -282,70 +285,40 @@ class CallPanel extends StatelessWidget {
       });
 
   Widget _inside(BuildContext context, List<CallPeer> all) {
-    final cams = all.where((p) => p.cam && callModel.camOf(p.node) != null).toList();
-    final m = callModel;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
           color: const Color(0xFF1B2333), borderRadius: BorderRadius.circular(16)),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (cams.isNotEmpty || m.camOn)
-          SizedBox(
-            // On a small phone the chat below needs the room.
-            height: MediaQuery.of(context).size.height < 760 ? 100 : 148,
-            child: Center(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(children: [
-                  for (final p in cams)
-                    _picture(
-                        m.camOf(p.node)!, p.name, () => _showStage(cam: p.node)),
-                  if (m.camOn)
-                    _picture(m.myCam, translate('call-me'), null, mirror: true),
-                ]),
-              ),
-            ),
-          ),
-        for (final p in m.sharers)
-          if (!m.watching.contains(p.node))
-            Container(
-              margin: const EdgeInsets.only(top: 8),
-              padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
-              decoration: BoxDecoration(
-                  color: Colors.white10, borderRadius: BorderRadius.circular(12)),
-              child: Row(children: [
-                const Icon(Icons.screen_share_rounded, size: 18, color: _green),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: Text('${p.name}: ${translate('call-screen')}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13, color: Colors.white))),
-                TextButton(
-                    onPressed: () => m.watch(p.node, true),
-                    child: Text(translate('screen-watch'),
-                        style: const TextStyle(
-                            color: _green, fontWeight: FontWeight.w700))),
-              ]),
-            ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
-          child: Wrap(
-              spacing: 4,
-              runSpacing: 2,
-              alignment: WrapAlignment.center,
-              children: [
-                if (all.isEmpty)
-                  Text(translate(place.isRoom ? 'call-alone' : 'call-ringing'),
-                      style: const TextStyle(fontSize: 13, color: Colors.white70)),
-                for (final p in all) _person(p),
-              ]),
-        ),
-        CallControls(tell),
-      ]),
+      child: flat
+          ? Row(children: [
+              Expanded(child: _people(all)),
+              const SizedBox(width: 12),
+              Flexible(
+                  child: Align(
+                      alignment: Alignment.centerRight,
+                      heightFactor: 1,
+                      child: CallControls(tell, size: 38))),
+            ])
+          : Column(mainAxisSize: MainAxisSize.min, children: [
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+                  child: _people(all)),
+              CallControls(tell),
+            ]),
     );
   }
+
+  Widget _people(List<CallPeer> all) => Wrap(
+          spacing: 4,
+          runSpacing: 2,
+          alignment: flat ? WrapAlignment.start : WrapAlignment.center,
+          children: [
+            if (all.isEmpty)
+              Text(translate(place.isRoom ? 'call-alone' : 'call-ringing'),
+                  style: const TextStyle(fontSize: 13, color: Colors.white70)),
+            for (final p in all) _person(p),
+          ]);
 
   /// A tap on somebody changes how loud they are.
   Widget _person(CallPeer p) {
@@ -400,27 +373,6 @@ class CallPanel extends StatelessWidget {
     );
   }
 
-  Widget _picture(RTCVideoRenderer r, String name, VoidCallback? onTap,
-          {bool mirror = false}) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: InkWell(
-            onTap: onTap,
-            child: SizedBox(
-              width: 196,
-              child: Stack(fit: StackFit.expand, children: [
-                Container(color: Colors.black),
-                RTCVideoView(r,
-                    mirror: mirror,
-                    objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
-                Positioned(left: 8, bottom: 6, child: _label(name)),
-              ]),
-            ),
-          ),
-        ),
-      );
 }
 
 Widget _label(String text) => Container(
@@ -579,47 +531,221 @@ class _CallDotState extends State<CallDot> with SingleTickerProviderStateMixin {
       });
 }
 
-/// The screens that the user watches, beside the chat. One is in the middle, more of them share the place.
-class SharedScreens extends StatelessWidget {
-  const SharedScreens({super.key});
+/// Width by height as it is shown. The picture of a phone may lie on its side.
+double _ratioOf(RTCVideoRenderer? r) =>
+    r == null || r.videoWidth == 0 || r.videoHeight == 0
+        ? 16 / 9
+        : r.value.aspectRatio;
+
+/// All screens and cameras of the call. They share the place in boxes. On a phone they keep their size
+/// and stand in a row that scrolls.
+class CallPictures extends StatelessWidget {
+  final bool row;
+  const CallPictures({super.key, this.row = false});
 
   @override
   Widget build(BuildContext context) => Obx(() {
         callModel.changes.value;
-        return _grid(callModel.screens, _tile);
+        final m = callModel;
+        final all = <(double, Widget)>[
+          for (final p in m.sharers)
+            m.watching.contains(p.node) && m.screenOf(p.node) != null
+                ? (_ratioOf(m.screenOf(p.node)), _screen(p))
+                : (16 / 9, _offer(p)),
+          for (final p in m.cams)
+            (
+              _ratioOf(m.camOf(p.node)),
+              _cam(m.camOf(p.node)!, p.name, () => _showStage(cam: p.node))
+            ),
+          if (m.camOn)
+            (
+              _ratioOf(m.myCam),
+              _cam(m.myCam, translate('call-me'), null, mirror: true)
+            ),
+        ];
+        if (all.isEmpty) return const SizedBox.shrink();
+        return row
+            ? PictureRow([for (final (_, w) in all) w])
+            : _grid(all);
       });
 
-  Widget _tile(CallPeer p) => ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: Stack(fit: StackFit.expand, children: [
-          GestureDetector(
-              onDoubleTap: () => _showStage(node: p.node),
-              child: Container(
-                  color: Colors.black,
-                  child: RTCVideoView(callModel.screenOf(p.node)!))),
-          Positioned(left: 10, top: 10, right: 60, child: Align(
-              alignment: Alignment.topLeft, child: _label(p.name))),
-          Positioned(
-            right: 8,
-            top: 8,
-            child: _round(Icons.close_rounded, 'screen-unwatch',
-                () => callModel.watch(p.node, false),
-                size: 32, color: Colors.black54),
-          ),
-          Positioned(
-            right: 8,
-            bottom: 8,
-            child: Row(children: [
-              _round(Icons.picture_in_picture_alt_rounded, 'screen-popup',
-                  () => _showStage(popup: true, node: p.node),
-                  size: 36, color: Colors.black54),
-              const SizedBox(width: 8),
-              _round(Icons.fullscreen_rounded, 'screen-full',
-                  () => _showStage(node: p.node),
-                  size: 36, color: Colors.black54),
+  Widget _box(List<Widget> parts) => ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Stack(fit: StackFit.expand, children: [
+        Container(color: Colors.black),
+        ...parts,
+      ]));
+
+  Widget _name(String name) => Positioned(
+      left: 10,
+      top: 10,
+      right: 54,
+      child: Align(alignment: Alignment.topLeft, child: _label(name)));
+
+  /// Somebody shares, and the user has not said yet whether to look.
+  Widget _offer(CallPeer p) => _box([
+        Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.screen_share_rounded, size: 30, color: _green),
+              const SizedBox(height: 8),
+              Text('${p.name}\n${translate('call-screen')}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 13, height: 1.4, color: Colors.white)),
+              const SizedBox(height: 10),
+              FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: _green, foregroundColor: Colors.white),
+                  onPressed: () => callModel.watch(p.node, true),
+                  child: Text(translate('screen-watch'))),
             ]),
           ),
-        ]),
+        ),
+      ]);
+
+  Widget _cam(RTCVideoRenderer r, String name, VoidCallback? onTap,
+          {bool mirror = false}) =>
+      _box([
+        GestureDetector(
+            onTap: onTap,
+            child: RTCVideoView(r,
+                mirror: mirror,
+                objectFit: row
+                    ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                    : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)),
+        _name(name),
+      ]);
+
+  Widget _screen(CallPeer p) => _box([
+        GestureDetector(
+            onTap: row ? () => _showStage(node: p.node) : null,
+            onDoubleTap: row ? null : () => _showStage(node: p.node),
+            child: RTCVideoView(callModel.screenOf(p.node)!)),
+        _name(p.name),
+        Positioned(
+          right: 8,
+          top: 8,
+          child: _round(Icons.close_rounded, 'screen-unwatch',
+              () => callModel.watch(p.node, false),
+              size: 32, color: Colors.black54),
+        ),
+        Positioned(
+          right: 8,
+          bottom: 8,
+          child: Row(children: [
+            _round(Icons.picture_in_picture_alt_rounded, 'screen-popup',
+                () => _showStage(popup: true, node: p.node),
+                size: 36, color: Colors.black54),
+            const SizedBox(width: 8),
+            _round(Icons.fullscreen_rounded, 'screen-full',
+                () => _showStage(node: p.node),
+                size: 36, color: Colors.black54),
+          ]),
+        ),
+      ]);
+}
+
+/// Pictures beside each other that keep their size. When another one comes the row moves a little and
+/// back, so that the user sees that there is more.
+class PictureRow extends StatefulWidget {
+  final List<Widget> all;
+  const PictureRow(this.all, {super.key});
+
+  @override
+  State<PictureRow> createState() => _PictureRowState();
+}
+
+class _PictureRowState extends State<PictureRow> {
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _hint();
+  }
+
+  @override
+  void didUpdateWidget(PictureRow old) {
+    super.didUpdateWidget(old);
+    if (widget.all.length > old.all.length) _hint();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _hint() async {
+    if (widget.all.length < 2) return;
+    await Future.delayed(const Duration(milliseconds: 500));
+    if (!mounted || !_scroll.hasClients) return;
+    final from = _scroll.offset, most = _scroll.position.maxScrollExtent;
+    final to = from + 90 <= most ? from + 90 : from - 90;
+    if (most < 20 || to < 0) return;
+    await _scroll.animateTo(to,
+        duration: const Duration(milliseconds: 380), curve: Curves.easeOut);
+    if (!mounted || !_scroll.hasClients) return;
+    await _scroll.animateTo(from,
+        duration: const Duration(milliseconds: 420), curve: Curves.easeInOut);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, box) {
+        final all = widget.all;
+        if (all.length == 1) return all.first;
+        // A piece of the next one is always there.
+        final width = box.maxWidth * 0.86;
+        return Stack(fit: StackFit.expand, children: [
+          ListView.separated(
+            controller: _scroll,
+            scrollDirection: Axis.horizontal,
+            itemCount: all.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, i) => SizedBox(width: width, child: all[i]),
+          ),
+          _arrow(false, width + 8),
+          _arrow(true, width + 8),
+        ]);
+      });
+
+  /// Leads to the card on this side, as long as there is one.
+  Widget _arrow(bool right, double step) => Align(
+        alignment: right ? Alignment.centerRight : Alignment.centerLeft,
+        child: ListenableBuilder(
+          listenable: _scroll,
+          builder: (context, _) {
+            final p = _scroll.hasClients && _scroll.position.hasContentDimensions
+                ? _scroll.position
+                : null;
+            // Before the first time there is a card on the right only.
+            final more = p == null
+                ? right
+                : right
+                    ? p.pixels < p.maxScrollExtent - 4
+                    : p.pixels > 4;
+            if (!more) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: _round(
+                  right
+                      ? Icons.chevron_right_rounded
+                      : Icons.chevron_left_rounded,
+                  right ? 'picture-next' : 'picture-before', () {
+                if (!_scroll.hasClients) return;
+                final at = _scroll.position;
+                final n = at.pixels / step;
+                final to = (right ? (n + 0.02).floor() + 1 : (n - 0.02).ceil() - 1) * step;
+                _scroll.animateTo(to.clamp(0, at.maxScrollExtent).toDouble(),
+                    duration: const Duration(milliseconds: 280),
+                    curve: Curves.easeOut);
+              }, size: 38, color: Colors.black54),
+            );
+          },
+        ),
       );
 }
 
@@ -641,32 +767,23 @@ int columnsFor(List<double> ratios, double width, double height) {
   return best;
 }
 
-Widget _grid(List<CallPeer> all, Widget Function(CallPeer) tile) {
-  if (all.isEmpty) return const SizedBox.shrink();
-  if (all.length == 1) return Center(child: tile(all.first));
-  return LayoutBuilder(builder: (context, box) {
-    final columns = columnsFor([
-      for (final p in all)
-        switch (callModel.screenOf(p.node)) {
-          final r? when r.videoWidth > 0 && r.videoHeight > 0 =>
-            r.videoWidth / r.videoHeight,
-          _ => 16 / 9
-        }
-    ], box.maxWidth, box.maxHeight);
-    final rows = (all.length / columns).ceil();
-    return Column(children: [
-      for (var r = 0; r < rows; r++)
-        Expanded(
-          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            for (final p in all.skip(r * columns).take(columns))
-              Expanded(
-                  child: Padding(
-                      padding: const EdgeInsets.all(3), child: tile(p))),
-          ]),
-        ),
-    ]);
-  });
-}
+Widget _grid(List<(double, Widget)> all) => LayoutBuilder(builder: (context, box) {
+      final columns = columnsFor(
+          [for (final (ratio, _) in all) ratio], box.maxWidth, box.maxHeight);
+      final rows = (all.length / columns).ceil();
+      return Column(children: [
+        for (var r = 0; r < rows; r++)
+          Expanded(
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              for (final (_, tile) in all.skip(r * columns).take(columns))
+                Expanded(
+                    child: Padding(
+                        padding: EdgeInsets.all(all.length == 1 ? 0 : 3),
+                        child: tile)),
+            ]),
+          ),
+      ]);
+    });
 
 // ---- over everything ----
 
@@ -689,9 +806,7 @@ Future<void> _showStage({bool popup = false, String? cam, String? node}) async {
   final r = cam != null
       ? callModel.camOf(cam)
       : callModel.screenOf(node ?? '');
-  final ratio = r == null || r.videoHeight == 0
-      ? 16 / 9
-      : (r.videoWidth / r.videoHeight).clamp(0.42, 2.39).toDouble();
+  final ratio = _ratioOf(r).clamp(0.42, 2.39).toDouble();
   if (isAndroid) {
     if (popup) {
       await gFFI.invokeMethod('pip', [(ratio * 1000).round(), 1000]);
@@ -939,37 +1054,43 @@ void chooseScreen(CallPlace place, void Function(String?) tell,
       tell(await callModel.shareScreen(source: chosen, how: fits, sound: sound));
     }
 
-    Widget choice(String title, List<(String, bool, bool, VoidCallback)> all) =>
-        Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(
-                width: 104,
-                child: Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(translate(title),
-                        style: TextStyle(fontSize: 14, color: g.text)))),
-            Expanded(
-              child: Wrap(spacing: 6, runSpacing: 6, children: [
-                for (final (name, on, may, set) in all)
-                  ChoiceChip(
-                      label: Text(name,
-                          style: TextStyle(
-                              color: on
-                                  ? Colors.white
-                                  : may
-                                      ? g.text
-                                      : g.textDim.withOpacity(0.5))),
-                      selected: on,
-                      selectedColor: MyTheme.button,
-                      disabledColor: Colors.transparent,
-                      showCheckmark: false,
-                      onSelected: may ? (_) => setState(set) : null),
+    // Beside the choices the name of them leaves too little of a phone.
+    final narrow = MediaQuery.of(context).size.width < 520;
+    Widget choice(String title, List<(String, bool, bool, VoidCallback)> all) {
+      final name = Text(translate(title),
+          style: TextStyle(fontSize: 14, color: g.text));
+      final chips = Wrap(spacing: 6, runSpacing: narrow ? 0 : 6, children: [
+        for (final (name, on, may, set) in all)
+          ChoiceChip(
+              label: Text(name,
+                  style: TextStyle(
+                      color: on
+                          ? Colors.white
+                          : may
+                              ? g.text
+                              : g.textDim.withOpacity(0.5))),
+              visualDensity: narrow ? VisualDensity.compact : null,
+              selected: on,
+              selectedColor: MyTheme.button,
+              disabledColor: Colors.transparent,
+              showCheckmark: false,
+              onSelected: may ? (_) => setState(set) : null),
+      ]);
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: narrow
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [name, const SizedBox(height: 4), chips])
+            : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(
+                    width: 104,
+                    child: Padding(
+                        padding: const EdgeInsets.only(top: 8), child: name)),
+                Expanded(child: chips),
               ]),
-            ),
-          ]),
-        );
-
+      );
+    }
     return CustomAlertDialog(
       title: Text(translate('share-screen')),
       contentBoxConstraints: const BoxConstraints(maxWidth: 640),

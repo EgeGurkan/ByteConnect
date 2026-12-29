@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:back_button_interceptor/back_button_interceptor.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
 import '../../models/call_model.dart';
@@ -45,6 +49,12 @@ class ChatLine {
 
   /// How much of the file is on this device in percent, or null when it is all there.
   final int? came;
+
+  /// Its writer wrote it anew.
+  final bool edited;
+
+  /// Writes it anew, or deletes it when there is no text. Returns an error message or null.
+  final Future<String?> Function(String? text)? change;
   const ChatLine(this.mine, this.at, this.text,
       {this.name,
       this.state,
@@ -54,7 +64,9 @@ class ChatLine {
       this.onFile,
       this.id = '',
       this.save,
-      this.came});
+      this.came,
+      this.edited = false,
+      this.change});
 }
 
 void showDeviceMessages(String id) {
@@ -77,6 +89,8 @@ void showDeviceMessages(String id) {
                   sent: messageModel.sending[m.id],
                   id: '$id ${m.id} ${m.at.millisecondsSinceEpoch}',
                   save: (dir) => messageModel.saveFile(m.id, dir),
+                  edited: m.edited,
+                  change: (text) => messageModel.change(m.id, text),
                   onFile: () async => _tell(await openMessageFile(m)))
           ],
       send: (text) => messageModel.send(id, text),
@@ -111,6 +125,8 @@ void showRoomChat(String rid) {
                   came: m.file == null ? null : came(m),
                   id: '$rid ${m.id} ${m.at.millisecondsSinceEpoch}',
                   save: (dir) => lanModel.saveFile(rid, m.id, dir),
+                  edited: m.edited,
+                  change: (text) => lanModel.change(rid, m, text),
                   onFile: () async {
                     final n = came(m);
                     _tell(n != null
@@ -122,6 +138,7 @@ void showRoomChat(String rid) {
           ],
       send: (text) => lanModel.say(rid, text),
       sendFile: (path) => lanModel.sendFile(rid, path),
+      clear: () => lanModel.clearChat(rid),
       onClose: () {
         if (lanModel.openChat == rid) lanModel.openChat = null;
       });
@@ -142,22 +159,24 @@ void _tell(String? text) {
   _noteEnd = Timer(const Duration(seconds: 4), () => _note.value = '');
 }
 
-/// How large the chat is: with a shared screen it gets as much place as there is.
-({double width, double height, bool wide, bool screen}) _shape(
+/// How large the chat is. On a computer it takes nearly the whole window, and so it does everywhere when
+/// there are pictures to show above it.
+({double width, double height, bool wide, bool pictures}) _shape(
     BuildContext context, CallPlace? place) {
   final all = MediaQuery.of(context).size;
   final inCall = place != null && callModel.isActive(place);
-  final screen = inCall && callModel.screens.isNotEmpty;
-  final wide = screen && all.width >= 900;
+  final pictures = inCall && callModel.pictures > 0;
+  final wide = pictures && all.width >= 900;
+  final large = wide || isDesktop && !callPopup;
   final high = all.height -
       MediaQuery.of(context).viewInsets.bottom -
-      (all.height < 600 ? 150 : 200);
+      (isDesktop ? 170 : all.height < 600 ? 150 : 200);
   return (
-    width: wide ? (all.width - 130).clamp(760, 1500).toDouble() : 440,
-    height: (wide ? high : high.clamp(200, screen ? 720 : (inCall ? 560 : 400)))
-        .toDouble(),
+    width: large ? max(300, all.width - (isDesktop ? 110 : 130)) : 440,
+    height: max(
+        120, large || pictures ? high : min(high, inCall ? 560.0 : 400.0)),
     wide: wide,
-    screen: screen
+    pictures: pictures
   );
 }
 
@@ -179,6 +198,8 @@ void _showChat({
   final sending = false.obs;
   final emoji = false.obs;
   final voice = VoiceRecorder();
+  // The message that is written anew at the moment.
+  final editing = Rxn<ChatLine>();
   Worker? watch;
   Object? shown;
   _note.value = '';
@@ -202,9 +223,14 @@ void _showChat({
     submit() async {
       if (sending.value || input.text.trim().isEmpty) return;
       sending.value = true;
-      error.value = await send(input.text) ?? '';
+      final old = editing.value;
+      error.value =
+          await (old == null ? send(input.text) : old.change!(input.text)) ?? '';
       sending.value = false;
-      if (error.isEmpty) input.clear();
+      if (error.isEmpty) {
+        input.clear();
+        editing.value = null;
+      }
       focus.requestFocus();
     }
 
@@ -235,9 +261,17 @@ void _showChat({
       if (place != null)
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: shape.height * 0.66),
-          child: SingleChildScrollView(child: CallPanel(place, call)),
+          child: SingleChildScrollView(
+              child: CallPanel(place, call, flat: shape.width >= 700)),
         ),
-      Expanded(child: Obx(() => _list(context, lines(), empty))),
+      Expanded(
+          child: Obx(() => chatLines(context, lines(), empty, (m) {
+                editing.value = m;
+                input.text = m.text;
+                input.selection =
+                    TextSelection.collapsed(offset: input.text.length);
+                focus.requestFocus();
+              }))),
       Obx(() {
         final text = error.isEmpty ? _note.value : error.value;
         if (text.isEmpty) return const SizedBox(height: 10);
@@ -248,6 +282,26 @@ void _showChat({
                 style: TextStyle(
                     fontSize: 13, color: error.isEmpty ? g.text : Glass.error)));
       }),
+      Obx(() => editing.value == null
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: const EdgeInsets.only(left: 6, bottom: 4),
+              child: Row(children: [
+                Icon(Icons.edit_rounded, size: 16, color: g.accent),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text(translate('message-editing'),
+                        style: TextStyle(fontSize: 13, color: g.accent))),
+                GlassIconButton(
+                    size: 30,
+                    iconSize: 16,
+                    icon: Icons.close_rounded,
+                    tooltip: translate('Cancel'),
+                    onPressed: () {
+                      editing.value = null;
+                      input.clear();
+                    }),
+              ]))),
       Obx(() => voice.recording.value
           ? RecordingRow(voice,
               onCancel: voice.cancel,
@@ -323,7 +377,13 @@ void _showChat({
         Icon(icon, size: 20, color: g.accent),
         const SizedBox(width: 10),
         Expanded(
-            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                // The window goes along, like with its own bar.
+                onPanStart:
+                    isDesktop ? (_) => windowManager.startDragging() : null,
+                child: Text(title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis))),
         if (place != null) CallButtons(place, call),
         if (clear != null)
           Obx(() => lines().isEmpty
@@ -342,32 +402,38 @@ void _showChat({
       contentBoxConstraints: BoxConstraints(maxWidth: shape.width),
       insetPadding: narrow
           ? const EdgeInsets.symmetric(horizontal: 10, vertical: 16)
-          : null,
+          : isDesktop
+              ? const EdgeInsets.symmetric(horizontal: 16, vertical: 12)
+              : null,
       content: _dropZone(
         width: shape.width,
         height: shape.height,
         onDrop: sendFile == null
             ? null
             : (paths) => attach((send) => sendAll(paths, send)),
-        child: shape.wide
-            ? Row(children: [
-                const Expanded(child: SharedScreens()),
-                const SizedBox(width: 18),
-                SizedBox(width: 400, child: talk),
+        // The pictures are above the chat everywhere. Where there is room for it they stand in boxes.
+        child: shape.pictures
+            ? Column(children: [
+                SizedBox(
+                    height: max(
+                        96,
+                        shape.height *
+                            (!shape.wide
+                                ? 0.33
+                                : shape.height < 480
+                                    ? 0.5
+                                    : 0.6)),
+                    child: CallPictures(row: !shape.wide)),
+                const SizedBox(height: 10),
+                Expanded(child: talk),
               ])
-            : shape.screen
-                ? Column(children: [
-                    SizedBox(
-                        height: shape.height * 0.4, child: const SharedScreens()),
-                    const SizedBox(height: 10),
-                    Expanded(child: talk),
-                  ])
-                : talk,
+            : talk,
       ),
       onSubmit: submit,
       onCancel: close,
     );
-  }, tag: _tag, clickMaskDismiss: true, backDismiss: true).then((_) => gone());
+  }, tag: _tag, clickMaskDismiss: true, backDismiss: true, belowBar: true)
+      .then((_) => gone());
 }
 
 Widget _dropZone(
@@ -529,7 +595,95 @@ String _timeOf(DateTime at) {
   return today ? time : '${two(at.day)}.${two(at.month)} $time';
 }
 
-Widget _list(BuildContext context, List<ChatLine> all, String empty) {
+/// What can be done with a message. A menu of the app itself would be behind the chat.
+void _lineMenu(
+    BuildContext context, Offset at, ChatLine m, void Function(ChatLine) edit) {
+  final overlay = globalKey.currentState?.overlay;
+  if (overlay == null) return;
+  final g = Glass.of(context), size = MediaQuery.of(context).size;
+  late final OverlayEntry menu;
+  var open = true;
+  close() {
+    if (!open) return;
+    open = false;
+    BackButtonInterceptor.removeByName('message-menu');
+    menu.remove();
+  }
+
+  final all = <(IconData, String, VoidCallback)>[
+    if (m.file == null)
+      (
+        Icons.copy_rounded,
+        'message-copy',
+        () => Clipboard.setData(ClipboardData(text: m.text))
+      ),
+    if (m.mine && m.file == null && m.change != null)
+      (Icons.edit_rounded, 'Edit', () => edit(m)),
+    if (m.change != null)
+      (
+        Icons.delete_outline_rounded,
+        m.mine ? 'message-delete-all' : 'message-delete-here',
+        () async => _tell(await m.change!(null))
+      ),
+  ];
+  if (all.isEmpty) return;
+  const width = 230.0;
+  final height = all.length * 46.0 + 12;
+  menu = OverlayEntry(
+    builder: (_) => Stack(children: [
+      Positioned.fill(
+          child: Listener(
+              behavior: HitTestBehavior.opaque, onPointerDown: (_) => close())),
+      Positioned(
+        left: at.dx.clamp(8, max(8, size.width - width - 8)).toDouble(),
+        top: at.dy.clamp(8, max(8, size.height - height - 8)).toDouble(),
+        width: width,
+        child: Material(
+          color: g.solid,
+          elevation: 10,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: g.border)),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final (icon, text, act) in all)
+                InkWell(
+                  onTap: () {
+                    close();
+                    act();
+                  },
+                  child: SizedBox(
+                    height: 46,
+                    child: Row(children: [
+                      const SizedBox(width: 16),
+                      Icon(icon, size: 19, color: g.textDim),
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: Text(translate(text),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 14, color: g.text))),
+                    ]),
+                  ),
+                ),
+            ]),
+          ),
+        ),
+      ),
+    ]),
+  );
+  BackButtonInterceptor.add((_, __) {
+    close();
+    return true;
+  }, name: 'message-menu', zIndex: 12);
+  overlay.insert(menu);
+}
+
+@visibleForTesting
+Widget chatLines(BuildContext context, List<ChatLine> all, String empty,
+    void Function(ChatLine) edit) {
   final g = Glass.of(context);
   if (all.isEmpty) {
     return Center(
@@ -550,8 +704,21 @@ Widget _list(BuildContext context, List<ChatLine> all, String empty) {
           (n == 0 || all[n - 1].mine || all[n - 1].name != m.name);
       return Align(
         alignment: m.mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 320),
+        child: Listener(
+          onPointerDown: (e) {
+            if (e.buttons == kSecondaryMouseButton) {
+              _lineMenu(context, e.position, m, edit);
+            }
+          },
+          child: GestureDetector(
+          onLongPressStart: isDesktop
+              ? null
+              : (e) {
+                  HapticFeedback.selectionClick();
+                  _lineMenu(context, e.globalPosition, m, edit);
+                },
+          child: Container(
+          constraints: const BoxConstraints(maxWidth: 420),
           margin: const EdgeInsets.only(top: 6, right: 4),
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 7),
           decoration: BoxDecoration(
@@ -580,8 +747,14 @@ Widget _list(BuildContext context, List<ChatLine> all, String empty) {
                     tell: _tell)
               else if (m.file != null)
                 _fileOf(m, color)
+              else if (isDesktop)
+                // Without its own menu, because the message has one.
+                SelectableText.rich(
+                    withEmoji(m.text,
+                        TextStyle(fontSize: 14, height: 1.35, color: color)),
+                    contextMenuBuilder: null)
               else
-                SelectableText.rich(withEmoji(m.text,
+                Text.rich(withEmoji(m.text,
                     TextStyle(fontSize: 14, height: 1.35, color: color))),
               const SizedBox(height: 2),
               Text.rich(
@@ -589,6 +762,7 @@ Widget _list(BuildContext context, List<ChatLine> all, String empty) {
                     TextSpan(
                         text: [
                       _timeOf(m.at),
+                      if (m.edited) translate('message-edited'),
                       if (m.sent != null)
                         '%${m.sent}'
                       else if (m.state != null)
@@ -616,6 +790,8 @@ Widget _list(BuildContext context, List<ChatLine> all, String empty) {
                   style:
                       TextStyle(fontSize: 11, color: color.withOpacity(0.75))),
             ],
+          ),
+          ),
           ),
         ),
       );

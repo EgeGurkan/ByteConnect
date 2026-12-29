@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -117,6 +118,9 @@ class LanRoom {
   /// The number of the last chat message.
   int get lastChat => _json['chat'] ?? 0;
 
+  /// Another one when a message was changed or deleted.
+  String get chatChanges => _json['changes'] ?? '';
+
   late final List<LanMember> members =
       _maps(_json['members']).map(LanMember.new).toList();
   late final List<LanRequest> requests =
@@ -190,8 +194,10 @@ class RoomMessage {
   final bool mine;
   final DateTime at;
   final MessageFile? file;
+  final bool edited;
   RoomMessage(Map<String, dynamic> j)
       : id = j['id'] ?? 0,
+        edited = j['edited'] == true,
         name = j['name'] ?? '',
         text = j['text'] ?? '',
         mine = j['me'] == true,
@@ -710,6 +716,9 @@ class LanModel {
       unread.removeWhere((k, _) => s.room(k) == null);
     }
     for (final r in s.rooms) {
+      final was = _chatChanges[r.rid];
+      _chatChanges[r.rid] = r.chatChanges;
+      if (was != null && was != r.chatChanges) await _chatAgain(r.rid);
       final had = chats[r.rid];
       final last = had == null || had.isEmpty ? 0 : had.last.id;
       if (r.lastChat <= last) continue;
@@ -719,6 +728,45 @@ class LanModel {
     for (final r in s.rooms) {
       chats.putIfAbsent(r.rid, () => []);
     }
+  }
+
+  final _chatChanges = <String, String>{};
+
+  /// A message that is on the screen already was changed or deleted.
+  Future<void> _chatAgain(String rid) async {
+    final all = chats[rid];
+    if (all == null || all.isEmpty) return;
+    final reply = await _ask({'op': 'chat', 'rid': rid, 'after': 0});
+    if (reply['messages'] is! List) return;
+    // The new ones come with their notification.
+    final last = all.last.id;
+    final now = chats[rid] = _maps(reply['messages'])
+        .map(RoomMessage.new)
+        .where((m) => m.id <= last)
+        .toList();
+    unread[rid] = min(unread[rid] ?? 0, now.where((m) => !m.mine).length);
+  }
+
+  /// Writes an own message anew, or deletes one: an own one for everybody, another one only here.
+  /// Returns an error message or null.
+  Future<String?> change(String rid, RoomMessage m, String? text) async {
+    final reply = await _ask(text == null && !m.mine
+        ? {'op': 'hide', 'rid': rid, 'n': m.id}
+        : {
+            'op': 'change',
+            'rid': rid,
+            'n': m.id,
+            if (text != null) 'text': text.trim()
+          });
+    if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
+    await refresh();
+    return null;
+  }
+
+  /// Empties the chat of a room on this device.
+  Future<void> clearChat(String rid) async {
+    await _ask({'op': 'hide', 'rid': rid});
+    await refresh();
   }
 
   void _addChat(LanRoom r, Map<String, dynamic> reply, {required bool tell}) {

@@ -44,6 +44,10 @@ pub(crate) const QUEUE: usize = 192 << 10;
 /// Pictures stop earlier, and what is too much of them is lost, which tells WebRTC to send less. The rest is
 /// for STUN: when that is late, WebRTC takes the way for broken in the middle of a call.
 const FOR_PICTURES: usize = 96 << 10;
+/// Sound comes in small packets. It goes on when there is no place for pictures any more, and leaves only
+/// this much for STUN.
+const SOUND: usize = 900;
+const FOR_STUN: usize = 24 << 10;
 /// Sockets of the app that asked something in this time are alive.
 const RECENT: Duration = Duration::from_secs(8);
 
@@ -177,8 +181,11 @@ fn packet(call: u64, part: u8, n: u16, b: &[u8]) -> Vec<u8> {
 
 fn send(c: &Connection, call: u64, n: u16, b: &[u8]) {
     let Some(most) = c.max_datagram_size() else { return };
-    if stun(b).is_none() && c.datagram_send_buffer_space() < QUEUE - FOR_PICTURES + b.len() {
-        return;
+    if stun(b).is_none() {
+        let kept = if b.len() <= SOUND { FOR_STUN } else { QUEUE - FOR_PICTURES };
+        if c.datagram_send_buffer_space() < kept + b.len() {
+            return;
+        }
     }
     if b.len() + HEAD <= most {
         c.send_datagram(packet(call, WHOLE, n, b).into()).ok();
@@ -205,8 +212,14 @@ impl Engine {
             if !self.is_member(&text) && !self.book.lock().unwrap().is_friend(&text) {
                 return Err("offline".into());
             }
-            return match self.live(node) {
-                Some(c) => Ok(c),
+            if let Some(c) = self.live(node) {
+                return Ok(c);
+            }
+            // A device of the list may have moved, or answer only over its relay: a phone with a VPN of
+            // another app does. Its ID leads to where it is now, the same way as for a message.
+            let id = self.book.lock().unwrap().by_node(&text).filter(|d| d.is_friend()).map(|d| d.card.id.clone());
+            return match id.filter(|id| !id.is_empty() && !self.is_member(&text)) {
+                Some(id) => self.link(&id, &self.peer_hints(&node)).await.and_then(|c| if c.remote_id() == node { Ok(c) } else { Err("offline".into()) }),
                 None => self.member_link(&self.place_of(&text)).await,
             };
         }

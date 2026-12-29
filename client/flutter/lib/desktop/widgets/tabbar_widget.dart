@@ -25,11 +25,10 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../utils/multi_window_manager.dart';
 
 const double _kTabBarHeight = kDesktopRemoteTabBarHeight;
-const double _kMainBarHeight = 40;
 const double _kIconSize = 18;
 
 double _barHeight(DesktopTabType type) =>
-    type == DesktopTabType.main ? _kMainBarHeight : _kTabBarHeight;
+    type == DesktopTabType.main ? kMainBarHeight : _kTabBarHeight;
 const double _kDividerIndent = 10;
 const double _kActionIconSize = 12;
 

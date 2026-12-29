@@ -110,6 +110,10 @@ class LinkModel {
   static const _poll = Duration(seconds: 2);
   static const _patience = Duration(seconds: 15);
 
+  /// In the pocket every fifth time is enough for the notification of a message.
+  static const _rarely = 5;
+  int _slept = 0;
+
   LinkStatus status = LinkStatus({});
   final state = LinkState.starting.obs;
   DateTime _lastWell = DateTime.now();
@@ -124,7 +128,7 @@ class LinkModel {
     () async {
       while (true) {
         try {
-          if (_mayAsk) {
+          if (_mayAsk || ++_slept % _rarely == 0) {
             await refresh();
             await messageModel.readOpenChat();
           }
@@ -148,7 +152,7 @@ class LinkModel {
       _lastWell = DateTime.now();
     }
     _life = life;
-    // A phone in the pocket sleeps, unless it shares its screen or is in a room.
+    // A phone in the pocket asks only now and then, unless it shares its screen or is in a room.
     return isDesktop ||
         life == null ||
         life == AppLifecycleState.resumed ||

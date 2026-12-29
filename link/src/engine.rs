@@ -6,7 +6,7 @@
 //! Anybody may call. Whether somebody gets in is decided by the app, which asks for the password.
 //! Messages, invitations and wake packets are taken from friends only (see `book.rs`).
 use crate::{
-    book::{Book, Card, Note, ARRIVED, LOST, READ, REFUSED, TOO_OLD},
+    book::{Book, Card, Change, Note, ARRIVED, LOST, READ, REFUSED, TOO_OLD},
     files::Files,
     keys::{canonical, digest, place_of_id, random_hex, seal, unseal},
     nearest, punch, rooms::Mine, wake, wire,
@@ -1144,7 +1144,7 @@ impl Engine {
         let mut friend = self.book.lock().unwrap().is_friend(&who);
         // A call to this device alone is like a message. One in a room does not make the two known.
         let rings = call.s == "signal" && call.v["room"].is_null();
-        if !friend && (rings || matches!(call.s.as_str(), "say" | "seen" | "file")) {
+        if !friend && (rings || matches!(call.s.as_str(), "say" | "seen" | "change" | "file")) {
             friend = self.know_member(&who).await;
         }
         let me = self.settings();
@@ -1285,6 +1285,13 @@ impl Engine {
             "seen" => {
                 let mids: Vec<String> = serde_json::from_value(call.v).unwrap_or_default();
                 if self.book.lock().unwrap().were_read(&who, &mids) {
+                    self.news();
+                }
+                wire::send(&mut s, &json!({ "ok": true })).await?;
+            }
+            "change" => {
+                let all: Vec<Change> = serde_json::from_value(call.v).unwrap_or_default();
+                if self.book.lock().unwrap().were_changed(&who, all) {
                     self.news();
                 }
                 wire::send(&mut s, &json!({ "ok": true })).await?;
@@ -1624,6 +1631,16 @@ impl Engine {
             self.book.lock().unwrap().mark(&notes, state);
             self.news();
         }
+        loop {
+            let all = self.book.lock().unwrap().changes_for(&who);
+            if all.is_empty() {
+                break;
+            }
+            // An older version does not know what that is, and keeps what it has.
+            self.ask(c, "change", json!(all)).await.map_err(|_| "offline")?;
+            self.book.lock().unwrap().changes_told(&who, &all);
+            self.news();
+        }
         let read = self.book.lock().unwrap().to_tell(&who);
         if !read.is_empty() {
             // An older version does not know what that is. It is told once and not again.
@@ -1669,7 +1686,7 @@ impl Engine {
             b.devices()
                 .map(|d| {
                     let file = self.files.may_try(&d.node) && b.waiting_file(&d.node).is_some();
-                    let waiting = b.waiting(&d.node).len() + b.to_tell(&d.node).len() + file as usize;
+                    let waiting = b.waiting(&d.node).len() + b.to_tell(&d.node).len() + b.changes_for(&d.node).len() + file as usize;
                     (canonical(&d.card.id), d.node.clone(), d.listed || waiting > 0, waiting)
                 })
                 .collect()
@@ -2565,7 +2582,7 @@ impl Engine {
                 let all = b.messages(v["after"].as_u64().unwrap_or(0));
                 let all: Vec<Value> = all[all.len().saturating_sub(400)..]
                     .iter()
-                    .map(|(n, with, m)| json!({ "id": n, "with": with, "mine": m.mine, "at": m.at, "text": m.body, "file": m.file }))
+                    .map(|(n, with, m)| json!({ "id": n, "with": with, "mine": m.mine, "at": m.at, "text": m.body, "file": m.file, "edited": m.edited }))
                     .collect();
                 let (waiting, refused) = b.undelivered();
                 let sending: HashMap<String, u8> = waiting
@@ -2575,6 +2592,7 @@ impl Engine {
                 json!({
                     "ok": true, "data": all, "waiting": waiting, "refused": refused, "sending": sending,
                     "read": b.own_in(READ), "old": b.own_in(TOO_OLD), "lost": b.own_in(LOST),
+                    "changes": b.changes,
                 })
             }
             "read" => {
@@ -2584,6 +2602,17 @@ impl Engine {
                     self.news();
                 }
                 json!({ "ok": true })
+            }
+            "change" => {
+                let done = self.book.lock().unwrap().change(v["n"].as_u64().unwrap_or(0), v["text"].as_str());
+                match done {
+                    Ok(id) => {
+                        self.hurry_to(&id);
+                        self.news();
+                        json!({ "ok": true })
+                    }
+                    Err(e) => json!({ "error": e }),
+                }
             }
             "clear" => {
                 let ok = self.book.lock().unwrap().clear(&text("id"));

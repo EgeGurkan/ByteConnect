@@ -592,6 +592,12 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "screen_turn" -> result.success(screenTurn.set(call.arguments as? String))
+                "screen_rate" -> {
+                    @Suppress("DEPRECATION")
+                    val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+                    val modes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) screen?.supportedModes else null
+                    result.success(modes?.maxOfOrNull { it.refreshRate.toDouble() } ?: 0.0)
+                }
                 "session_keep_alive" -> {
                     val active = call.arguments as? Boolean ?: false
                     SessionKeepAliveService.set(this, active)

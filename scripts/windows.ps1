@@ -1,4 +1,4 @@
-﻿# The window (Flutter), and everything together in one ByteConnect.exe.
+# The window (Flutter), and everything together in one ByteConnect.exe.
 . "$PSScriptRoot\env.ps1"
 $d = $Root; $c = "$d\client"
 $env:CMAKE_POLICY_VERSION_MINIMUM = '3.5'
@@ -51,7 +51,7 @@ $old = [IO.File]::ReadAllText($m)
 try {
   [IO.File]::WriteAllText($m, (($old -split "`n" | Where-Object { $_ -notmatch 'dpiAware' }) -join "`n"))
   Set-Location -LiteralPath "$c\libs\portable"
-  python .\generate.py -f $stage -o . -e "$stage\ByteConnect.exe" 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'Compiling' } | Select-Object -Last 12
+  python .\generate.py -f $stage -o . -e "$stage\ByteConnect.exe" 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'Compiling|^Processing' } | Select-Object -Last 12
 } finally { [IO.File]::WriteAllText($m, $old) }
 $exe = "$Tools\target\release\rustdesk-portable-packer.exe"
 if (Test-Path $exe) { Copy-Item $exe "$d\dist\ByteConnect.exe" -Force; $i = Get-Item "$d\dist\ByteConnect.exe"; "$($i.Name) $([math]::Round($i.Length/1MB,1)) MB, $($i.VersionInfo.ProductName) $($i.VersionInfo.FileVersion)" } else { 'FAILED: no packer' }

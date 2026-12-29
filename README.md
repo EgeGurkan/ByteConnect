@@ -157,6 +157,7 @@ Devices that know each other, and members of the same room, can write to each ot
 
 - **Voice messages:** the microphone button records up to 10 minutes. Play them at 1 to 5 times the speed without a higher voice, and tap the wave to jump.
 - **Emoji:** the button beside the text field, in every chat.
+- **Edit and delete:** right-click a message, or hold it on Android. Your own messages change or go on all devices, those of others go from this device only. The bin in the title empties a chat on this device. Versions before 1.7.6 keep the old text.
 
 All of it works in the chat of a room too. There, every member keeps the files and fetches them from whichever member has them, up to 500 MB for each room. An older version sees only the name of a file in a room.
 
@@ -171,6 +172,7 @@ The chat of a device and of a room has buttons for a **voice call**, a **video c
 - **How fast it gets** depends on the devices and the network. Every device sends its picture to each of the others by itself, so with many viewers choose less, and a slow relay is enough for voices only.
 - **Sound:** *Settings → Sound and picture* has the microphone, speaker and camera of every call, how loud both sides are, and a threshold below which your microphone is silent. *Test* plays your own voice back as the others would hear it. The same settings in a call change only that call. On Windows voice messages and the sound of a remote session use the same microphone and speaker.
 - **Noise suppression:** off, WebRTC (as before), a noise gate, RNNoise, GTCRN or DeepFilterNet. It works on your device, nothing is sent anywhere for it. A device that is too slow for one of the last two changes to RNNoise by itself.
+- **Pictures and sound:** screens and cameras stand in boxes above the chat, and on a phone in a row that you swipe or move with the arrows. What a device can send is shared out among all who look. Sound always keeps its full quality and goes first.
 - **People:** a tap on a name in the call makes that person louder, quieter or mute, only for you. The headphones button turns off everybody and your microphone.
 - **In the background:** voice and shared screen go on when the phone is locked or another app is open, and when the window on Windows is minimized or in the notification area. The camera pauses until you are back. Android 15 and newer may end a shared screen when the phone locks.
 - **A green dot** marks a room or device with a call. It blinks while you have not taken it.

@@ -132,7 +132,24 @@ pub struct Line {
     /// What is in it comes from whichever member has it, see `files.rs`. `gone` is about this device only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<FileInfo>,
+    /// When its writer changed it last. The newest change counts.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub edit: u64,
+    /// Its writer took it back. This much stays, so that no older copy brings it back.
+    #[serde(skip_serializing_if = "is_false")]
+    pub dead: bool,
 }
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// What is left of a line that its writer took back. Not empty, because an older version drops empty lines.
+const TAKEN_BACK: &str = "\u{1F5D1}";
 
 impl Line {
     /// The name of its file on the disk.
@@ -144,7 +161,7 @@ impl Line {
         let hex = |t: &str| t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         self.id.len() == 24
             && hex(&self.id)
-            && self.at <= now_ms() + MAX_AHEAD_MS
+            && self.at.max(self.edit) <= now_ms() + MAX_AHEAD_MS
             && !self.text.trim().is_empty()
             && self.text.chars().count() <= MAX_LINE
             && self.name.chars().count() <= 40
@@ -155,7 +172,24 @@ impl Line {
         if let Some(f) = &mut self.file {
             (f.name, f.gone) = (clean_name(&f.name), false);
         }
+        if self.dead {
+            (self.text, self.file) = (TAKEN_BACK.into(), None);
+        }
         self
+    }
+
+    /// Takes what the same writer made of this line. Returns whether that was newer.
+    fn take(&mut self, o: &Self) -> bool {
+        if o.id != self.id || o.who != self.who || o.edit <= self.edit || self.dead {
+            return false;
+        }
+        (self.edit, self.dead) = (o.edit, o.dead);
+        if o.dead {
+            (self.text, self.file) = (TAKEN_BACK.into(), None);
+        } else {
+            self.text.clone_from(&o.text);
+        }
+        true
     }
 }
 
@@ -415,16 +449,34 @@ impl Room {
         }
         let name = self.members.get(key).map(|m| m.name.v.clone()).unwrap_or_default();
         let at = now.max(self.chat.last().map_or(0, |l| l.at + 1));
-        let line = Line { id, who: key.into(), name, at, text: text.into(), file };
+        let line = Line { id, who: key.into(), name, at, text: text.into(), file, ..Default::default() };
         self.chat.push(line.clone());
         self.trim_chat();
         Ok(line)
     }
 
+    /// Its writer writes a line anew, or takes it back when there is no text.
+    pub fn change(&mut self, key: &str, id: &str, text: Option<&str>) -> Res<Line> {
+        let text = text.map(str::trim);
+        if text.map_or(false, |t| t.is_empty() || t.chars().count() > MAX_LINE) {
+            return Err("Mesaj boş ya da çok uzun".into());
+        }
+        let l = self.chat.iter_mut().find(|l| l.id == id && l.who == key && !l.dead).ok_or("Failed")?;
+        if text.is_some() && l.file.is_some() {
+            return Err("Failed".into());
+        }
+        let new = Line { edit: now_ms().max(l.edit + 1), dead: text.is_none(), text: text.unwrap_or(TAKEN_BACK).into(), file: None, ..l.clone() };
+        l.take(&new);
+        Ok(new)
+    }
+
     /// Merges a single live-pushed chat line from a member without transferring the full room.
     pub fn merge_line(&mut self, line: Line) -> bool {
-        if !self.has(&line.who) || !line.is_fine() || self.chat.iter().any(|l| l.id == line.id) {
+        if !self.has(&line.who) || !line.is_fine() {
             return false;
+        }
+        if let Some(mine) = self.chat.iter_mut().find(|l| l.id == line.id) {
+            return mine.take(&line);
         }
         self.chat.push(line.cleaned());
         self.trim_chat();
@@ -470,7 +522,8 @@ impl Room {
     pub fn digest(&self, a: &str, b: &str) -> String {
         let since = |k: &str| self.members.get(k).map_or(u64::MAX, |m| m.joined);
         let since = since(a).max(since(b));
-        let lines: Vec<&str> = self.chat.iter().filter(|l| l.at >= since).map(|l| l.id.as_str()).collect();
+        let name = |l: &Line| if l.edit == 0 { l.id.clone() } else { format!("{}:{}", l.id, l.edit) };
+        let lines: Vec<String> = self.chat.iter().filter(|l| l.at >= since).map(name).collect();
         let all = (&self.rid, self.subnet, &self.name, (&self.password, &self.pass, &self.discoverable), &self.net, &self.members, &self.asks, lines);
         digest(&serde_json::to_string(&all).unwrap_or_default())
     }
@@ -527,9 +580,12 @@ impl Room {
         let known: BTreeSet<String> = self.chat.iter().map(|l| l.id.clone()).collect();
         let (old, news): (Vec<Line>, Vec<Line>) = o.chat.into_iter().filter(Line::is_fine).map(Line::cleaned).partition(|l| known.contains(&l.id));
         // It may have come by a member whose version drops the file.
-        for l in old.into_iter().filter(|l| l.file.is_some()) {
-            if let Some(mine) = self.chat.iter_mut().find(|m| m.id == l.id && m.file.is_none() && m.who == l.who) {
-                mine.file = l.file;
+        for l in old.into_iter().filter(|l| l.file.is_some() || l.edit > 0) {
+            if let Some(mine) = self.chat.iter_mut().find(|m| m.id == l.id && m.who == l.who) {
+                mine.take(&l);
+                if mine.file.is_none() && !mine.dead {
+                    mine.file = l.file;
+                }
             }
         }
         self.chat.extend(news.into_iter().take(KEPT_LINES));
@@ -584,6 +640,27 @@ mod tests {
         let to_b = a.1.for_member(&key(b.0));
         b.1.merge(to_b);
         assert_eq!(a.1.digest(&key(a.0), &key(b.0)), b.1.digest(&key(a.0), &key(b.0)));
+    }
+
+    #[test]
+    fn a_line_changes_for_everybody_and_only_by_its_writer() {
+        let (mut a, b) = (room(), key('b'));
+        a.let_in(&b, "Telefon", place("phone")).unwrap();
+        let mut b_copy = a.for_member(&b);
+        let (one, two) = (a.say(&key('a'), "bir").unwrap(), a.say(&key('a'), "iki").unwrap());
+        meet(('a', &mut a), ('b', &mut b_copy));
+        assert!(b_copy.change(&b, &one.id, Some("sahte")).is_err() && a.change(&key('a'), &one.id, Some(" ")).is_err());
+        let late = b_copy.clone();
+        // At once, and later by the copy of the room.
+        assert!(b_copy.merge_line(a.change(&key('a'), &one.id, Some("bir!")).unwrap()));
+        a.change(&key('a'), &two.id, None).unwrap();
+        meet(('a', &mut a), ('b', &mut b_copy));
+        let texts = |r: &Room| r.chat.iter().filter(|l| !l.dead).map(|l| l.text.clone()).collect::<Vec<_>>();
+        assert_eq!((texts(&a), texts(&b_copy)), (vec!["bir!".to_owned()], vec!["bir!".to_owned()]));
+        // Whoever has the old lines brings nothing back.
+        a.merge(late);
+        assert_eq!(texts(&a), ["bir!"]);
+        assert!(a.change(&key('a'), &two.id, Some("geri")).is_err());
     }
 
     #[test]

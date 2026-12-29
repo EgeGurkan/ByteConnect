@@ -1,9 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/call_view.dart';
 import 'package:flutter_hbb/common/widgets/emoji_panel.dart';
 import 'package:flutter_hbb/common/widgets/voice_message.dart';
 import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/models/message_model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// Knows no language: every text stays its key.
+class _Binding extends Fake implements RustdeskImpl {
+  @override
+  String translate(
+          {required String name, required String locale, dynamic hint}) =>
+      name;
+}
 
 void main() {
   test('both sides come to the same call', () {
@@ -38,7 +49,8 @@ void main() {
   test('the sound of a screen has two channels, a voice has one', () {
     final parts = withMusic(sdp).split('m=audio');
     expect(parts[1], isNot(contains('stereo')));
-    expect(parts[2], contains('stereo=1;sprop-stereo=1;maxaveragebitrate=128000'));
+    expect(parts[2], contains('stereo=1;sprop-stereo=1;maxaveragebitrate=256000'));
+    expect(parts[1], contains('maxaveragebitrate=96000'));
     const one = 'v=0\r\nm=audio 9\r\na=fmtp:111 minptime=10\r\n';
     expect(withMusic(one), one);
   });
@@ -96,6 +108,40 @@ void main() {
     await tester.tap(find.byIcon(Icons.pets_outlined));
     await tester.pumpAndSettle();
     expect(find.text('🐶').hitTestable(), findsOneWidget);
+  });
+  testWidgets('pictures keep their size in a row, which shows that there is more',
+      (tester) async {
+    platformFFI.setBindingForTesting(_Binding());
+    Widget row(int n) => MaterialApp(
+        home: Center(
+            child: SizedBox(
+                width: 300,
+                height: 150,
+                child: PictureRow([
+                  for (var i = 0; i < n; i++) ColoredBox(key: ValueKey(i), color: Colors.red)
+                ]))));
+    double left() => tester.getTopLeft(find.byKey(const ValueKey(0))).dx;
+    await tester.pumpWidget(row(1));
+    expect(tester.getSize(find.byKey(const ValueKey(0))).width, 300);
+    await tester.pumpWidget(row(2));
+    await tester.pump();
+    final start = left();
+    expect(tester.getSize(find.byKey(const ValueKey(0))).width, 300 * 0.86);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(left(), lessThan(start - 40));
+    await tester.pumpAndSettle();
+    expect(left(), start);
+    // The arrows lead from card to card, and are only there when there is one.
+    expect(find.byIcon(Icons.chevron_left_rounded), findsNothing);
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.pumpAndSettle();
+    expect(left(), lessThan(start - 100));
+    expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await tester.pumpAndSettle();
+    expect(left(), start);
   });
   test('an emoji goes where the cursor is', () {
     final c = TextEditingController(text: 'ab');

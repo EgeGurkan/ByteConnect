@@ -86,6 +86,19 @@ pub struct Message {
     pub state: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<FileInfo>,
+    /// Its writer wrote it anew.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+/// What the writer made of a message. Without a text it is taken back.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Change {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub with: String,
+    pub mid: String,
+    pub body: Option<String>,
 }
 
 /// A file that belongs to a message. What is in it lies beside the book, see `files.rs`.
@@ -162,6 +175,10 @@ pub struct Book {
     /// In the order in which this device got them.
     chats: Vec<(u64, Message)>,
     last: u64,
+    /// How often a message that the app may have already was changed or taken out.
+    pub changes: u64,
+    /// Changes of own messages that the other device has not heard of.
+    to_change: Vec<Change>,
     /// Devices last observed on the physical LAN, keyed by node public key.
     lan_seen: BTreeMap<String, LanSight>,
 }
@@ -442,7 +459,7 @@ impl Book {
             return Err("Mesaj çok uzun");
         }
         let with = self.met(id)?;
-        let m = Message { mid: random_hex(16), with, mine: true, at: now_ms() / 1000, body: body.into(), state: WAITS, file: None };
+        let m = Message { mid: random_hex(16), with, mine: true, at: now_ms() / 1000, body: body.into(), state: WAITS, ..Default::default() };
         self.keep(m);
         Ok(())
     }
@@ -455,7 +472,7 @@ impl Book {
     /// The user sends a file, which is on the disk already.
     pub fn say_file(&mut self, with: &str, mid: &str, file: FileInfo) {
         self.make_room(with, file.size);
-        self.keep(Message { mid: mid.into(), with: with.into(), mine: true, at: now_ms() / 1000, body: String::new(), state: WAITS, file: Some(file) });
+        self.keep(Message { mid: mid.into(), with: with.into(), mine: true, at: now_ms() / 1000, state: WAITS, file: Some(file), ..Default::default() });
     }
 
     /// The next file for a device.
@@ -482,7 +499,7 @@ impl Book {
     pub fn take_file(&mut self, node: &str, mid: &str, at: u64, file: FileInfo) {
         self.make_room(node, file.size);
         let at = at.min(now_ms() / 1000);
-        self.keep(Message { mid: mid.into(), with: node.into(), mine: false, at, body: String::new(), state: ARRIVED, file: Some(file) });
+        self.keep(Message { mid: mid.into(), with: node.into(), mine: false, at, state: ARRIVED, file: Some(file), ..Default::default() });
     }
 
     /// The oldest files go first, and the ones of the same device before the ones of others. One that still
@@ -587,7 +604,7 @@ impl Book {
                 continue;
             }
             // The clock of the other device may be ahead.
-            self.keep(Message { mid: n.mid, with: node.into(), mine: false, at: n.at.min(now), body: n.body, state: ARRIVED, file: None });
+            self.keep(Message { mid: n.mid, with: node.into(), mine: false, at: n.at.min(now), body: n.body, state: ARRIVED, ..Default::default() });
             news = true;
         }
         news
@@ -623,6 +640,57 @@ impl Book {
     /// The numbers of the own messages that have not arrived: the ones that wait and the refused ones.
     pub fn undelivered(&self) -> (Vec<u64>, Vec<u64>) {
         (self.own_in(WAITS), self.own_in(REFUSED))
+    }
+
+    /// The user changes an own message, or takes one out when there is no text: an own one there too, and
+    /// one of the other device only here. Returns the ID of the other device.
+    pub fn change(&mut self, n: u64, text: Option<&str>) -> Result<String, &'static str> {
+        let i = self.chats.iter().position(|(k, _)| *k == n).ok_or("Failed")?;
+        let m = &mut self.chats[i].1;
+        let (mine, with, mid) = (m.mine, m.with.clone(), m.mid.clone());
+        match text {
+            Some(t) if !mine || m.file.is_some() || t.trim().is_empty() || t.len() > MAX_BODY => return Err("Failed"),
+            Some(t) => (m.body, m.edited) = (t.into(), true),
+            None => {
+                self.chats.remove(i);
+            }
+        }
+        self.changes += 1;
+        if mine {
+            self.to_change.retain(|c| c.with != with || c.mid != mid);
+            self.to_change.push(Change { with: with.clone(), mid, body: text.map(Into::into) });
+            let too_many = self.to_change.len().saturating_sub(KEPT_WITH_ONE);
+            self.to_change.drain(..too_many);
+        }
+        Ok(self.by_node(&with).map(|d| d.card.id.clone()).unwrap_or_default())
+    }
+
+    /// What a device has to hear about messages that it has.
+    pub fn changes_for(&self, node: &str) -> Vec<Change> {
+        self.to_change.iter().filter(|c| c.with == node).take(AT_ONCE).map(|c| Change { with: String::new(), ..c.clone() }).collect()
+    }
+
+    pub fn changes_told(&mut self, node: &str, told: &[Change]) {
+        self.to_change.retain(|c| c.with != node || !told.iter().any(|t| t.mid == c.mid && t.body == c.body));
+    }
+
+    /// Another device changed messages that it wrote. Returns whether one of them is here.
+    pub fn were_changed(&mut self, node: &str, all: Vec<Change>) -> bool {
+        let mut news = false;
+        for c in all.into_iter().take(AT_ONCE) {
+            let Some(i) = self.chats.iter().position(|(_, m)| !m.mine && m.with == node && m.mid == c.mid) else { continue };
+            let m = &mut self.chats[i].1;
+            match c.body {
+                Some(t) if m.file.is_some() || t.trim().is_empty() || t.len() > MAX_BODY => continue,
+                Some(t) => (m.body, m.edited) = (t, true),
+                None => {
+                    self.chats.remove(i);
+                }
+            }
+            news = true;
+        }
+        self.changes += news as u64;
+        news
     }
 
     pub fn clear(&mut self, id: &str) -> bool {

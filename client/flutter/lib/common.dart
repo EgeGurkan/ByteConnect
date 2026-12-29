@@ -797,7 +797,8 @@ class OverlayDialogManager {
       bool backDismiss = false,
       String? tag,
       bool useAnimation = true,
-      bool forceGlobal = false}) {
+      bool forceGlobal = false,
+      bool belowBar = false}) {
     final overlayState =
         forceGlobal ? globalKey.currentState?.overlay : _overlayKeyState.state;
 
@@ -829,7 +830,7 @@ class OverlayDialogManager {
 
     dialog.entry = OverlayEntry(builder: (context) {
       bool innerClicked = false;
-      return Listener(
+      final mask = Listener(
           onPointerUp: (_) {
             if (!innerClicked && clickMaskDismiss) {
               close();
@@ -846,10 +847,18 @@ class OverlayDialogManager {
                   child: builder(setState, close, overlayState.context),
                 );
               })));
+      // The user can still move the window, make it another size, and close it.
+      return belowBar && isDesktop && desktopType == DesktopType.main
+          ? Padding(
+              padding: const EdgeInsets.only(top: kMainBarHeight),
+              // Nothing of it reaches over the bar, also not the blur.
+              child: ClipRect(child: mask))
+          : mask;
     });
     overlayState.insert(dialog.entry!);
     BackButtonInterceptor.add((stopDefaultButtonEvent, routeInfo) {
-      if (backDismiss) {
+      // What lies above this dialog has taken the key already.
+      if (backDismiss && !stopDefaultButtonEvent) {
         close();
       }
       return true;

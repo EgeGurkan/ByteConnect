@@ -4,7 +4,7 @@
 use crate::{
     book::Card,
     engine::{no, Engine, Res, Touch, PORT},
-    keys::{canonical, hex, now_ms, place_of_room, place_of_room_name, room_pass, unhex},
+    keys::{canonical, digest, hex, now_ms, place_of_room, place_of_room_name, room_pass, unhex},
     room::{hash_room_password, Answer, Line, Member, Place, Room},
     wire,
 };
@@ -115,6 +115,8 @@ pub struct Slot {
     wanted: BTreeMap<String, u64>,
     /// The numbers of the chat lines on this device.
     lines: Vec<(u64, String)>,
+    /// Lines that the user does not want to see any more. The others still have them.
+    hidden: HashSet<String>,
     /// How this device was called when it last said so in the room. Another member may call it something
     /// else, and that stays until the device gets a new name.
     called: String,
@@ -181,6 +183,19 @@ impl Slot {
         }
         let there: HashSet<&String> = self.room.chat.iter().map(|l| &l.id).collect();
         self.lines.retain(|(_, id)| there.contains(id));
+        self.hidden.retain(|id| there.contains(id));
+    }
+
+    fn shows(&self, l: &Line) -> bool {
+        !l.dead && !self.hidden.contains(&l.id)
+    }
+
+    /// Another one when a line that the app has already is not the same any more.
+    fn changes(&self) -> String {
+        let mut all: Vec<String> = self.room.chat.iter().filter(|l| l.edit > 0).map(|l| format!("{}:{}", l.id, l.edit)).collect();
+        all.extend(self.hidden.iter().cloned());
+        all.sort();
+        if all.is_empty() { String::new() } else { digest(&all.join(" ")) }
     }
 }
 
@@ -692,9 +707,7 @@ impl Engine {
     pub(crate) async fn member_link(self: &Arc<Self>, p: &Place) -> Res<Connection> {
         let node: EndpointId = p.node.parse().map_err(|_| "offline")?;
         let mut hints: Vec<String> = p.home.iter().map(|h| format!("{h}:{PORT}")).collect();
-        if let Some(d) = self.book.lock().unwrap().by_node(&p.node) {
-            hints.extend(d.card.addrs.iter().cloned());
-        }
+        hints.extend(self.peer_hints(&node));
         self.reach(node, &hints).await
     }
 
@@ -1228,7 +1241,8 @@ impl Engine {
             let all = b.devices().filter(|d| d.known && !d.node.is_empty());
             all.flat_map(|d| [&d.card.id, &d.card.name, &d.alias].map(|n| (canonical(n), d.node.clone()))).filter(|(n, _)| !n.is_empty()).collect()
         };
-        let rooms = m.rooms.iter().map(|Slot { room: r, off, lines, .. }| {
+        let rooms = m.rooms.iter().map(|slot| {
+            let Slot { room: r, off, lines, .. } = slot;
             let mut members: Vec<_> = r.inside().collect();
             members.sort_by_key(|(_, m)| m.host);
             let members: Vec<Value> = members
@@ -1244,7 +1258,7 @@ impl Engine {
                     "other": r.looks_like_another(k, a) || is_known_as_another(&known, k, a) })).collect();
             json!({ "rid": r.rid, "name": r.name.v, "ip": format!("{}/24", r.ip(&mine)), "members": members, "requests": requests,
                 "files": self.missing_files(r, lines), "chat": lines.iter().map(|(n, _)| *n).max().unwrap_or(0), "on": !off, "discoverable": r.discoverable.v,
-                "joined": r.members.get(&mine).map_or(0, |me| me.joined) })
+                "changes": slot.changes(), "joined": r.members.get(&mine).map_or(0, |me| me.joined) })
         });
         let invited: Vec<Value> = {
             let b = self.book.lock().unwrap();
@@ -1534,6 +1548,26 @@ impl Engine {
                 }
                 self.chat(&rid, v["after"].as_u64().unwrap_or(0))
             }
+            // The writer changes a line for everybody, or takes it back when there is no text.
+            "change" => {
+                let Some(id) = self.line_number(&rid, v["n"].as_u64().unwrap_or(0)).map(|l| l.id) else { return error("Failed") };
+                match self.say_in_room(&rid, |r, me| r.change(me, &id, v["text"].as_str())) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(e) => error(&e),
+                }
+            }
+            // One line, or without a number all of them, goes from this device only.
+            "hide" => {
+                let one = v["n"].as_u64();
+                let mut m = self.mine.lock().unwrap();
+                let Ok(i) = m.meant(&rid) else { return error(NOT_IN) };
+                let s = &mut m.rooms[i];
+                let ids: Vec<String> = s.lines.iter().filter(|(n, _)| one.map_or(true, |o| o == *n)).map(|(_, id)| id.clone()).collect();
+                s.hidden.extend(ids);
+                drop(m);
+                self.news();
+                json!({ "ok": true })
+            }
             "make-invite" => {
                 let m = self.mine.lock().unwrap();
                 let Ok(i) = m.meant(&rid) else { return error(NOT_IN) };
@@ -1604,9 +1638,9 @@ impl Engine {
         let mine = self.my_key();
         let m = self.mine.lock().unwrap();
         let mut all = vec![];
-        for r in m.rooms.iter().map(|s| &s.room) {
+        for (s, r) in m.rooms.iter().map(|s| (s, &s.room)) {
             let mut nodes: Vec<(bool, EndpointId)> = vec![];
-            for l in r.chat.iter().filter(|l| l.file.as_ref().map_or(false, |f| !f.gone)) {
+            for l in r.chat.iter().filter(|l| s.shows(l) && l.file.as_ref().map_or(false, |f| !f.gone)) {
                 nodes.clear();
                 nodes.extend(r.inside().filter(|(k, _)| **k != mine).filter_map(|(k, o)| Some((*k != l.who, o.place.node.parse().ok()?))));
                 // Who sent it has it for sure.
@@ -1706,16 +1740,17 @@ impl Engine {
         let mine = self.my_key();
         let m = self.mine.lock().unwrap();
         let Ok(i) = m.meant(rid) else { return json!({ "error": NOT_IN }) };
-        let Slot { room: r, lines, .. } = &m.rooms[i];
+        let slot = &m.rooms[i];
+        let Slot { room: r, lines, .. } = slot;
         let all: Vec<Value> = lines
             .iter()
             .filter(|(n, _)| *n > after)
             .filter_map(|(n, id)| {
-                let l = r.chat.iter().find(|l| l.id == *id)?;
-                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine, "file": l.file }))
+                let l = r.chat.iter().find(|l| l.id == *id && slot.shows(l))?;
+                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine, "file": l.file, "edited": l.edit > 0 }))
             })
             .collect();
-        json!({ "ok": true, "messages": all[all.len().saturating_sub(200)..] })
+        json!({ "ok": true, "messages": all[all.len().saturating_sub(200)..], "changes": slot.changes() })
     }
 
     // ---- the virtual network ----

@@ -1,19 +1,33 @@
 // How large a screen or a window is before it is shared, and how many pictures it shows in a second.
 
 import 'dart:ffi' as ffi;
+import 'dart:math';
 import 'dart:ui';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource, SourceType;
 import 'package:win32/win32.dart' as win;
 
 import '../../common.dart';
 
+double _fastest = 0;
+
+/// Some phones show this app with 60 pictures in a second and others with 120, on the same screen.
+Future<void> askFastestRate() async {
+  if (!isAndroid) return;
+  try {
+    _fastest = await gFFI.invokeMethodWithResult<double>('screen_rate') ?? 0;
+  } catch (e) {
+    debugPrint('the rate of the screen: $e');
+  }
+}
+
 /// Null when it cannot be told, and 0 for a rate that cannot be told.
 (Size?, double) sizeOfSource(DesktopCapturerSource? s) {
   if (!isWindows) {
     final d = PlatformDispatcher.instance.displays.firstOrNull;
-    return d == null ? (null, 0) : (d.size, d.refreshRate);
+    return d == null ? (null, 0) : (d.size, max(d.refreshRate, _fastest));
   }
   final all = _windowsScreens();
   final fastest = all.values.fold(0.0, (m, d) => d.$2 > m ? d.$2 : m);

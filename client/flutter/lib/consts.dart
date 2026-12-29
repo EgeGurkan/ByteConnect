@@ -10,6 +10,9 @@ const int kMaxVirtualDisplayCount = 4;
 const int kAllVirtualDisplay = -1;
 
 const double kDesktopRemoteTabBarHeight = 28.0;
+
+/// The bar on top of the main window, with its name and its buttons.
+const double kMainBarHeight = 40;
 const int kInvalidWindowId = -1;
 const int kMainWindowId = 0;
 

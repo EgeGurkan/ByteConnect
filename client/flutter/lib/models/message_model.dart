@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -21,8 +22,20 @@ class DeviceMessage {
   /// Written on this device.
   final bool mine;
   final MessageFile? file;
+
+  /// Its writer wrote it anew.
+  final bool edited;
   const DeviceMessage(this.id, this.at, this.text,
-      {this.mine = false, this.file});
+      {this.mine = false, this.file, this.edited = false});
+
+  DeviceMessage.from(Map<String, dynamic> m)
+      : this(
+            m['id'] as int,
+            DateTime.fromMillisecondsSinceEpoch((m['at'] as int) * 1000),
+            m['text'] as String,
+            mine: m['mine'] == true,
+            file: MessageFile.from(m['file']),
+            edited: m['edited'] == true);
 
   /// In a line of its own, such as in a notification.
   String get summary => file == null
@@ -122,6 +135,43 @@ class MessageModel {
     for (final m in reply['data'] as List) {
       await _add(m, notify: notify);
     }
+    final was = _changes;
+    _changes = reply['changes'];
+    if (was != null && was != _changes) await _again();
+  }
+
+  /// What the core said last about changed and deleted messages.
+  dynamic _changes;
+
+  /// Something that is on the screen already was changed or deleted.
+  Future<void> _again() async {
+    final reply = await linkModel.ask({'op': 'messages', 'after': 0});
+    if (reply['ok'] != true) return;
+    final all = <String, List<DeviceMessage>>{};
+    for (final m in reply['data'] as List) {
+      // The new ones come with their notification.
+      if (m['id'] as int > _last) continue;
+      (all[m['with'] as String] ??= []).add(DeviceMessage.from(m));
+    }
+    for (final l in all.values) {
+      l.sort((a, b) => a.at.compareTo(b.at));
+    }
+    chats.value = all;
+    unread.value = {
+      for (final e in unread.entries)
+        if (all[e.key]?.where((m) => !m.mine).length case final n? when n > 0)
+          e.key: min(e.value, n)
+    };
+  }
+
+  /// Writes an own message anew. Without a text it goes: an own one on both devices, one of the other
+  /// device only here. Returns an error message or null.
+  Future<String?> change(int id, String? text) async {
+    final reply = await linkModel.ask(
+        {'op': 'change', 'n': id, if (text != null) 'text': text.trim()});
+    if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
+    await pull();
+    return null;
   }
 
   static void _put(RxSet<int> set, dynamic list) {
@@ -139,12 +189,7 @@ class MessageModel {
     if (id <= _last) return;
     _last = id;
     final other = m['with'] as String;
-    final message = DeviceMessage(
-        id,
-        DateTime.fromMillisecondsSinceEpoch((m['at'] as int) * 1000),
-        m['text'] as String,
-        mine: m['mine'] == true,
-        file: MessageFile.from(m['file']));
+    final message = DeviceMessage.from(m);
     // One that waited on the other device comes later than newer ones.
     chats[other] = [
       ...?chats[other],
