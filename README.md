@@ -133,7 +133,8 @@ Computers and phones in a room see each other at `10.201.x.y` as if they were in
 - Every member is equal and holds a copy of the room. It works without the device that created it and ends when the last member leaves.
 - Removing somebody renews the secret key of the room. Change the password too if that person knows it.
 - After 10 wrong passwords a device has to wait 5 minutes.
-- **Shared folders and printers on Windows:** if the Windows account of a computer has a password, Windows asks for it. If it has none, whatever is shared with everybody opens at once. For that, Windows sharing settings are changed while a room is open, also for the home network, and put back afterwards.
+- **Shared folders and printers on Windows:** if the Windows account of a computer has a password, Windows asks for it (password-protected sharing stays on). If it has none, whatever is shared with everybody opens at once. While a room is open, `ByteConnectLAN` is set to *Private* and Network Discovery, automatic device setup, and File and Printer Sharing are enabled for private networks only (public networks stay closed), then restored afterwards.
+- **Windows Firewall:** `ByteConnect.exe` and `ByteConnectLan.exe` automatically configure inbound and outbound allow rules for both private and public networks. On Windows, the **+** button in the *LAN Bridge* tab also lets you allow any `.exe`, `.msi`, or `.dll` game or application through Windows Firewall for all inbound and outbound traffic on private networks.
 - The network adapter on Windows is called `ByteConnectLAN`.
 - Android runs one VPN at a time, so other VPN apps stop while a room is open.
 - Very old games that only speak IPX need IPXWrapper.
@@ -212,7 +213,7 @@ Byte Connect cannot receive a cast.
 
 - **Stay reachable** keeps a computer that is plugged in from going to sleep.
 - On Android the **Background Service** keeps the device online while the app is closed, and starts again with the phone. It is on from the start; turn it off under *Settings > Enhancements*. It does not share the screen: that still needs *Share Screen*.
-- **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in.
+- **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in. If you stop the service and close the app, opening Byte Connect again automatically starts the service back up.
 - **Wake on LAN** wakes a sleeping computer through your other devices in its network. Up to five of them send the signal together. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
 
 **Lock, sleep, restart and shut down** from the menu of a device work after you have connected to it once with its password (or were let in). It counts in this direction only. The switch for remote restart under *Settings › Security › Permissions* turns off sleep, restart and shutdown.

@@ -498,6 +498,15 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   bool _canSelect(PeerTabModel model) => true;
 
+  Widget _createLanFirewallAdd() => _hoverAction(
+        context: context,
+        toolTip: translate('lan-firewall-title'),
+        onTap: lanFirewallAppsDialog,
+        padding: const EdgeInsets.all(6),
+        child: Icon(Icons.add_rounded,
+            size: 20, color: Theme.of(context).textTheme.titleLarge?.color),
+      );
+
   Widget _createAddDevice(PeerTabModel model) => _hoverAction(
         context: context,
         toolTip: _addLabel(model),
@@ -898,6 +907,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     }
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
+        if (isWindows) _createLanFirewallAdd(),
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
         const LanRoomSortDropdown(),
       ];

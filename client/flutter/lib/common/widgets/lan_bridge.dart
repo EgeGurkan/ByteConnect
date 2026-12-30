@@ -1,6 +1,9 @@
 // The LAN bridge: rooms whose devices see each other as if they were on one local network. A device
 // can be in several of them at once.
 
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +14,7 @@ import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
 import '../../models/call_model.dart';
 import '../../models/message_model.dart';
+import '../../models/platform_model.dart';
 import '../../utils/ping.dart';
 import 'add_device.dart';
 import 'call_view.dart';
@@ -1877,6 +1881,338 @@ void inviteDevicesDialog(LanRoom room) {
       ],
       onSubmit: busy || devices.isEmpty ? null : submit,
       onCancel: busy ? null : close,
+    );
+  });
+}
+
+Future<Map<String, dynamic>> _lanFirewallCall(
+    Map<String, dynamic> request) async {
+  final raw = await bind.mainGetCommon(key: 'lan:${jsonEncode(request)}');
+  if (raw.isEmpty) return const {};
+  try {
+    return Map<String, dynamic>.from(jsonDecode(raw));
+  } catch (_) {
+    return const {};
+  }
+}
+
+void lanFirewallAppsDialog() {
+  if (!isWindows) return;
+  var initialized = false;
+  var disposed = false;
+  var busy = false;
+  var loading = true;
+  String? error;
+  String? selectedPath;
+  List<Map<String, dynamic>> apps = const [];
+
+  String fileNameOf(String path) {
+    final normalized = path.replaceAll('/', '\\');
+    final idx = normalized.lastIndexOf('\\');
+    return idx >= 0 ? normalized.substring(idx + 1) : normalized;
+  }
+
+  List<Map<String, dynamic>> parseApps(Map<String, dynamic> reply) {
+    final list = reply['apps'];
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map) Map<String, dynamic>.from(item),
+    ];
+  }
+
+  gFFI.dialogManager.show((setState, close, context) {
+    final g = Glass.of(context);
+
+    void safeSetState(VoidCallback fn) {
+      if (!disposed) setState(fn);
+    }
+
+    Future<void> loadApps() async {
+      final reply = await _lanFirewallCall({'op': 'fw-list'});
+      safeSetState(() {
+        loading = false;
+        apps = parseApps(reply);
+      });
+    }
+
+    if (!initialized) {
+      initialized = true;
+      loadApps();
+    }
+
+    Future<void> pickFile() async {
+      if (busy) return;
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['exe', 'msi', 'dll'],
+        dialogTitle: translate('lan-firewall-pick-title'),
+      );
+      final path = res?.files.single.path;
+      if (path != null && path.trim().isNotEmpty) {
+        safeSetState(() {
+          selectedPath = path.trim();
+          error = null;
+        });
+      }
+    }
+
+    Future<void> addSelected() async {
+      final path = selectedPath;
+      if (busy || path == null || path.isEmpty) return;
+      safeSetState(() {
+        busy = true;
+        error = null;
+      });
+      final reply = await _lanFirewallCall({'op': 'fw-add', 'path': path});
+      final err = LanModel.errorOf(reply);
+      safeSetState(() {
+        busy = false;
+        if (err != null) {
+          error = err;
+        } else {
+          apps = parseApps(reply);
+          selectedPath = null;
+        }
+      });
+      if (err == null) {
+        showToast(translate('lan-firewall-added'));
+      }
+    }
+
+    Future<void> removeRule(String rule) async {
+      if (busy || rule.isEmpty) return;
+      safeSetState(() {
+        busy = true;
+        error = null;
+      });
+      final reply = await _lanFirewallCall({'op': 'fw-remove', 'rule': rule});
+      final err = LanModel.errorOf(reply);
+      safeSetState(() {
+        busy = false;
+        if (err != null) {
+          error = err;
+        } else {
+          apps = parseApps(reply);
+        }
+      });
+      if (err == null) {
+        showToast(translate('lan-firewall-removed'));
+      }
+    }
+
+    void closeDialog() {
+      disposed = true;
+      close();
+    }
+
+    return CustomAlertDialog(
+      title: Text(translate('lan-firewall-title')),
+      contentBoxConstraints: const BoxConstraints(minWidth: 420, maxWidth: 500),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            translate('lan-firewall-tip'),
+            style: TextStyle(fontSize: 13, height: 1.4, color: g.textDim),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: g.accent.withOpacity(0.14),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: g.accent.withOpacity(0.32)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.shield_outlined, size: 14, color: g.accent),
+                const SizedBox(width: 6),
+                Text(
+                  translate('lan-firewall-badge'),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: g.accent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: g.tile,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: g.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      selectedPath == null
+                          ? Icons.insert_drive_file_outlined
+                          : Icons.verified_user_outlined,
+                      size: 18,
+                      color: selectedPath == null ? g.textDim : g.accent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: selectedPath == null
+                          ? Text(
+                              translate('lan-firewall-no-file'),
+                              style: TextStyle(fontSize: 12.5, color: g.textDim),
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  fileNameOf(selectedPath!),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Tooltip(
+                                  message: selectedPath!,
+                                  child: Text(
+                                    selectedPath!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: g.textDim,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : pickFile,
+                      icon: const Icon(Icons.folder_open_rounded, size: 16),
+                      label: Text(translate('lan-firewall-pick')),
+                    ),
+                    const Spacer(),
+                    if (selectedPath != null)
+                      ElevatedButton.icon(
+                        onPressed: busy ? null : addSelected,
+                        icon: const Icon(Icons.add_rounded, size: 16),
+                        label: Text(translate('lan-firewall-add-btn')),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            '${translate('lan-firewall-list-title')} (${apps.length})',
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          if (loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: LinearProgressIndicator(),
+            )
+          else if (apps.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                translate('lan-firewall-empty'),
+                style: TextStyle(fontSize: 12.5, color: g.textDim),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: apps.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                itemBuilder: (_, i) {
+                  final item = apps[i];
+                  final name = '${item['name'] ?? ''}';
+                  final path = '${item['path'] ?? ''}';
+                  final rule = '${item['rule'] ?? ''}';
+                  return Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: g.tile,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: g.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.shield_rounded, size: 16, color: g.accent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (path.isNotEmpty)
+                                Tooltip(
+                                  message: path,
+                                  child: Text(
+                                    path,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: g.textDim,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        GlassIconButton(
+                          icon: Icons.delete_outline_rounded,
+                          size: 28,
+                          iconSize: 16,
+                          tooltip: translate('Delete'),
+                          onPressed: busy ? null : () => removeRule(rule),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          _errorAndProgress(error, busy),
+        ],
+      ),
+      actions: [
+        dialogButton('Close',
+            onPressed: busy ? null : closeDialog, isOutline: true),
+      ],
+      onSubmit: busy || selectedPath == null ? null : addSelected,
+      onCancel: busy ? null : closeDialog,
     );
   });
 }

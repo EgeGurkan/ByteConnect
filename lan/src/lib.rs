@@ -337,6 +337,105 @@ pub fn prefer_adapter() -> bool {
     }
 }
 
+#[cfg(windows)]
+fn firewall_rules_disabled() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(".ByteConnect"), wide("FIREWALLRULES"));
+    let mut buf = [0u16; 8];
+    let mut size = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size,
+        ) == 0
+    };
+    if !ok {
+        return false;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let val = String::from_utf16_lossy(&buf[..len]);
+    matches!(val.trim(), "0" | "N" | "n")
+}
+
+#[cfg(any(windows, test))]
+fn firewall_set_args(name: &str, dir: &str, exe: &str) -> [String; 11] {
+    [
+        "advfirewall".into(),
+        "firewall".into(),
+        "set".into(),
+        "rule".into(),
+        format!("name={name}"),
+        format!("dir={dir}"),
+        "new".into(),
+        "action=allow".into(),
+        format!("program={exe}"),
+        "profile=any".into(),
+        "enable=yes".into(),
+    ]
+}
+
+#[cfg(any(windows, test))]
+fn firewall_add_args(name: &str, dir: &str, exe: &str) -> [String; 10] {
+    [
+        "advfirewall".into(),
+        "firewall".into(),
+        "add".into(),
+        "rule".into(),
+        format!("name={name}"),
+        format!("dir={dir}"),
+        "action=allow".into(),
+        format!("program={exe}"),
+        "profile=any".into(),
+        "enable=yes".into(),
+    ]
+}
+
+/// Ensures inbound and outbound Windows Firewall allow rules (Private + Public + Domain) exist
+/// for `ByteConnectLan.exe` and its sibling `ByteConnect.exe`.
+#[cfg(windows)]
+pub fn ensure_firewall() {
+    use std::os::windows::process::CommandExt;
+    if firewall_rules_disabled() {
+        return;
+    }
+    let Ok(lan_exe) = std::env::current_exe() else {
+        return;
+    };
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let netsh = format!(r"{system}\System32\netsh.exe");
+    let run = |args: &[String]| {
+        std::process::Command::new(&netsh)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    let upsert = |rule: &str, exe: &str| {
+        for dir in ["in", "out"] {
+            if !run(&firewall_set_args(rule, dir, exe)) {
+                run(&firewall_add_args(rule, dir, exe));
+            }
+        }
+    };
+    if lan_exe.is_file() {
+        upsert("ByteConnect LAN", &lan_exe.to_string_lossy());
+    }
+    let app_exe = lan_exe.with_file_name("ByteConnect.exe");
+    if app_exe.is_file() {
+        upsert("ByteConnect Service", &app_exe.to_string_lossy());
+    }
+}
+
 /// The engine opens the firewall for the room and for this program. Nothing of that stays.
 #[cfg(windows)]
 pub fn close_firewall() {
@@ -512,6 +611,20 @@ mod tests {
     fn the_server_has_no_adapter() {
         let c = build(&settings("")).unwrap();
         assert!(c.get_flags().no_tun && c.get_ipv4().is_none());
+    }
+
+    #[test]
+    fn firewall_rule_args_allow_all_profiles() {
+        let set_args = firewall_set_args("ByteConnect LAN", "in", r"C:\Program Files\ByteConnect\ByteConnectLan.exe");
+        assert!(set_args.contains(&"profile=any".to_string()));
+        assert!(set_args.contains(&"action=allow".to_string()));
+        assert!(set_args.contains(&"dir=in".to_string()));
+        assert!(set_args.contains(&"enable=yes".to_string()));
+        let add_args = firewall_add_args("ByteConnect Service", "out", r"C:\Program Files\ByteConnect\ByteConnect.exe");
+        assert!(add_args.contains(&"profile=any".to_string()));
+        assert!(add_args.contains(&"action=allow".to_string()));
+        assert!(add_args.contains(&"dir=out".to_string()));
+        assert!(add_args.contains(&"enable=yes".to_string()));
     }
 
     #[test]

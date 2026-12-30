@@ -691,6 +691,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
 
     // Tell the system that the service is running now
     status_handle.set_service_status(next_status)?;
+    ensure_firewall_rules();
 
     let mut session_id = unsafe { get_current_session(share_rdp()) };
     log::info!("session id {}", session_id);
@@ -1670,6 +1671,305 @@ fn resolve_firewall_rules(
     "1"
 }
 
+fn lan_exe_beside(exe: &str) -> String {
+    Path::new(exe)
+        .with_file_name("ByteConnectLan.exe")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn saved_firewall_rules_setting(app_name: &str) -> &'static str {
+    resolve_firewall_rules(std::iter::empty(), || {
+        RegKey::predef(HKEY_CLASSES_ROOT)
+            .open_subkey(format!(".{app_name}"))?
+            .get_value("FIREWALLRULES")
+    })
+}
+
+fn upsert_firewall_rule(netsh: &str, name: &str, dir: &str, exe: &str) {
+    upsert_firewall_rule_with_profile(netsh, name, dir, exe, "any", false);
+}
+
+fn upsert_firewall_rule_with_profile(
+    netsh: &str,
+    name: &str,
+    dir: &str,
+    exe: &str,
+    profile: &str,
+    explicit_any_protocol: bool,
+) -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new(netsh)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    let name_arg = format!("name={name}");
+    let dir_arg = format!("dir={dir}");
+    let prog_arg = format!("program={exe}");
+    let profile_arg = format!("profile={profile}");
+    let mut set_args = vec![
+        "advfirewall",
+        "firewall",
+        "set",
+        "rule",
+        &name_arg,
+        &dir_arg,
+        "new",
+        "action=allow",
+        &prog_arg,
+        &profile_arg,
+        "enable=yes",
+    ];
+    if explicit_any_protocol {
+        set_args.push("protocol=any");
+    }
+    if run(&set_args) {
+        return true;
+    }
+    let mut add_args = vec![
+        "advfirewall",
+        "firewall",
+        "add",
+        "rule",
+        &name_arg,
+        &dir_arg,
+        "action=allow",
+        &prog_arg,
+        &profile_arg,
+        "enable=yes",
+    ];
+    if explicit_any_protocol {
+        add_args.push("protocol=any");
+    }
+    run(&add_args)
+}
+
+const LAN_APP_FW_PREFIX: &str = "ByteConnect LAN App - ";
+
+fn normalize_lan_firewall_app_path(raw: &str) -> ResultType<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c == '"')
+    {
+        bail!("lan-firewall-invalid-file");
+    }
+    let path = Path::new(trimmed);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "exe" | "msi" | "dll") {
+        bail!("lan-firewall-invalid-ext");
+    }
+    if !path.is_file() {
+        bail!("lan-firewall-file-missing");
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut s = canonical.to_string_lossy().into_owned();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        if !stripped.starts_with("UNC\\") {
+            s = stripped.to_owned();
+        }
+    }
+    Ok(s)
+}
+
+fn lan_firewall_app_rule_name(path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let file_name = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("app")
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .take(60)
+        .collect::<String>();
+    let hash = Sha256::digest(path.to_ascii_lowercase().as_bytes());
+    let short = format!("{:02x}{:02x}{:02x}{:02x}", hash[0], hash[1], hash[2], hash[3]);
+    format!("{LAN_APP_FW_PREFIX}{file_name} ({short})")
+}
+
+fn parse_firewall_rule_entry(raw: &str) -> Option<(String, String)> {
+    let mut name = None;
+    let mut app = None;
+    for part in raw.split('|') {
+        if let Some(v) = part.strip_prefix("Name=") {
+            name = Some(v);
+        } else if let Some(v) = part.strip_prefix("App=") {
+            app = Some(v);
+        }
+    }
+    let name = name?;
+    if !name.starts_with(LAN_APP_FW_PREFIX) {
+        return None;
+    }
+    Some((name.to_owned(), app.unwrap_or_default().to_owned()))
+}
+
+fn list_lan_firewall_apps_vec() -> Vec<serde_json::Value> {
+    let mut by_rule: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    if let Ok(key) = hklm.open_subkey(
+        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules",
+    ) {
+        for (value_name, _) in key.enum_values().flatten() {
+            if let Ok(val) = key.get_value::<String, _>(&value_name) {
+                if let Some((rule, app)) = parse_firewall_rule_entry(&val) {
+                    by_rule.entry(rule).or_insert(app);
+                }
+            }
+        }
+    }
+    let mut out: Vec<serde_json::Value> = by_rule
+        .into_iter()
+        .map(|(rule, path)| {
+            let file_name = Path::new(&path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_owned())
+                .unwrap_or_else(|| {
+                    rule.strip_prefix(LAN_APP_FW_PREFIX)
+                        .unwrap_or(&rule)
+                        .to_owned()
+                });
+            serde_json::json!({
+                "rule": rule,
+                "name": file_name,
+                "path": path,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .cmp(&b["name"].as_str().unwrap_or_default().to_ascii_lowercase())
+    });
+    out
+}
+
+pub fn list_lan_firewall_apps() -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "apps": list_lan_firewall_apps_vec(),
+    })
+}
+
+pub fn add_lan_firewall_app(raw_path: &str) -> serde_json::Value {
+    let path = match normalize_lan_firewall_app_path(raw_path) {
+        Ok(p) => p,
+        Err(e) => return serde_json::json!({ "error": e.to_string() }),
+    };
+    let rule = lan_firewall_app_rule_name(&path);
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let netsh = format!(r"{system}\System32\netsh.exe");
+    let ok = if is_root() || is_elevated(None).unwrap_or(false) {
+        let in_ok = upsert_firewall_rule_with_profile(&netsh, &rule, "in", &path, "private", true);
+        let out_ok = upsert_firewall_rule_with_profile(&netsh, &rule, "out", &path, "private", true);
+        in_ok && out_ok
+    } else {
+        let cmds = format!(
+            "chcp 65001\r\nnetsh advfirewall firewall delete rule name=\"{rule}\" >nul 2>&1\r\nnetsh advfirewall firewall add rule name=\"{rule}\" dir=in action=allow program=\"{path}\" protocol=any profile=private enable=yes\r\nnetsh advfirewall firewall add rule name=\"{rule}\" dir=out action=allow program=\"{path}\" protocol=any profile=private enable=yes\r\n"
+        );
+        run_cmds(cmds, false, "fw-add").is_ok()
+    };
+    if !ok {
+        return serde_json::json!({ "error": "lan-firewall-failed" });
+    }
+    serde_json::json!({
+        "ok": true,
+        "rule": rule,
+        "path": path,
+        "apps": list_lan_firewall_apps_vec(),
+    })
+}
+
+pub fn remove_lan_firewall_app(rule: &str) -> serde_json::Value {
+    let rule = rule.trim();
+    if !rule.starts_with(LAN_APP_FW_PREFIX)
+        || rule.chars().any(|c| c.is_control() || c == '"')
+    {
+        return serde_json::json!({ "error": "lan-firewall-failed" });
+    }
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let netsh = format!(r"{system}\System32\netsh.exe");
+    let ok = if is_root() || is_elevated(None).unwrap_or(false) {
+        std::process::Command::new(&netsh)
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={rule}"),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        let cmds = format!(
+            "chcp 65001\r\nnetsh advfirewall firewall delete rule name=\"{rule}\"\r\n"
+        );
+        run_cmds(cmds, false, "fw-remove").is_ok()
+    };
+    if !ok {
+        return serde_json::json!({ "error": "lan-firewall-failed" });
+    }
+    serde_json::json!({
+        "ok": true,
+        "apps": list_lan_firewall_apps_vec(),
+    })
+}
+
+/// Ensures inbound and outbound Windows Firewall allow rules (Private + Public + Domain) exist
+/// for both `ByteConnect.exe` and `ByteConnectLan.exe` when running elevated.
+pub fn ensure_firewall_rules() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !is_root() && !is_elevated(None).unwrap_or(false) {
+        return;
+    }
+    let app_name = crate::get_app_name();
+    if saved_firewall_rules_setting(&app_name) != "1" {
+        return;
+    }
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    ONCE.call_once(move || {
+        std::thread::spawn(move || {
+            let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let netsh = format!(r"{system}\System32\netsh.exe");
+            let exe_str = exe_path.to_string_lossy().into_owned();
+            if exe_path.is_file() {
+                let svc_rule = format!("{app_name} Service");
+                upsert_firewall_rule(&netsh, &svc_rule, "in", &exe_str);
+                upsert_firewall_rule(&netsh, &svc_rule, "out", &exe_str);
+            }
+            let lan_path = exe_path.with_file_name("ByteConnectLan.exe");
+            if lan_path.is_file() {
+                let lan_str = lan_path.to_string_lossy().into_owned();
+                let lan_rule = format!("{app_name} LAN");
+                upsert_firewall_rule(&netsh, &lan_rule, "in", &lan_str);
+                upsert_firewall_rule(&netsh, &lan_rule, "out", &lan_str);
+            }
+        });
+    });
+}
+
 fn get_after_install(
     exe: &str,
     reg_value_start_menu_shortcuts: Option<String>,
@@ -1685,6 +1985,7 @@ fn get_after_install(
             .get_value("FIREWALLRULES")
     });
     let nested_exe = escape_nested_cmd_ampersands(exe);
+    let lan_exe = lan_exe_beside(exe);
 
     // reg delete HKEY_CURRENT_USER\Software\Classes for
     // https://github.com/rustdesk/rustdesk/commit/f4bdfb6936ae4804fc8ab1cf560db192622ad01a
@@ -1734,8 +2035,10 @@ fn get_after_install(
     reg add HKEY_CLASSES_ROOT\\.{ext} /f /v FIREWALLRULES /t REG_SZ /d \"{firewall_rules}\"
     if not \"%errorlevel%\"==\"0\" echo WARNING: Failed to save FIREWALLRULES. Continuing installation; future upgrades may use the default. 1>&2
     if \"{firewall_rules}\"==\"1\" (
-    netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=out action=allow program=\"{exe}\" enable=yes
-    netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=in action=allow program=\"{exe}\" enable=yes
+    netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=out action=allow program=\"{exe}\" profile=any enable=yes
+    netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=in action=allow program=\"{exe}\" profile=any enable=yes
+    netsh advfirewall firewall add rule name=\"{app_name} LAN\" dir=out action=allow program=\"{lan_exe}\" profile=any enable=yes
+    netsh advfirewall firewall add rule name=\"{app_name} LAN\" dir=in action=allow program=\"{lan_exe}\" profile=any enable=yes
     )
     {create_service}
     reg add HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /f /v SoftwareSASGeneration /t REG_DWORD /d 1
@@ -1981,6 +2284,7 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     reg delete HKEY_CLASSES_ROOT\\.{ext} /f
     reg delete HKEY_CLASSES_ROOT\\{ext} /f
     netsh advfirewall firewall delete rule name=\"{app_name} Service\"
+    netsh advfirewall firewall delete rule name=\"{app_name} LAN\"
     netsh advfirewall firewall delete rule name=\"Byte Connect Server\"
     ",
         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
@@ -4330,14 +4634,19 @@ sc start {app_name}
 
 fn run_after_run_cmds(silent: bool) {
     let (_, _, _, exe) = get_install_info();
+    let stop_service = Config::get_option("stop-service") == "Y";
     if !silent {
         log::debug!("Spawn new window");
+        let mut cmd_args = vec!["/c", "timeout", "/t", "2", "&", exe.as_str()];
+        if stop_service {
+            cmd_args.push("--service-stopped");
+        }
         allow_err!(std::process::Command::new("cmd")
-            .args(&["/c", "timeout", "/t", "2", "&", &format!("{exe}")])
+            .args(&cmd_args)
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .spawn());
     }
-    if Config::get_option("stop-service") != "Y" {
+    if !stop_service {
         allow_err!(std::process::Command::new(&exe).arg("--tray").spawn());
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -5382,6 +5691,66 @@ pub(super) fn get_pids_with_first_arg_by_wmic<S1: AsRef<str>, S2: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_firewall_app_helpers_validate_and_parse_cleanly() {
+        assert!(normalize_lan_firewall_app_path("").is_err());
+        assert!(normalize_lan_firewall_app_path(r"C:\Windows\win.ini").is_err());
+        assert!(normalize_lan_firewall_app_path(r"C:\not-a-real-file-12345.exe").is_err());
+        assert!(normalize_lan_firewall_app_path(r"C:\Windows\System32\cmd.exe").is_ok());
+
+        let rule = lan_firewall_app_rule_name(r"C:\Games\Sample.exe");
+        assert!(rule.starts_with(LAN_APP_FW_PREFIX));
+        assert!(rule.contains("Sample.exe"));
+        assert!(
+            rule.eq_ignore_ascii_case(&lan_firewall_app_rule_name(r"c:\games\sample.exe")),
+            "rule name hash must be case-insensitive"
+        );
+
+        let parsed = parse_firewall_rule_entry(
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|App=C:\\Games\\Sample.exe|Name=ByteConnect LAN App - Sample.exe (12345678)|",
+        );
+        assert_eq!(
+            parsed,
+            Some((
+                "ByteConnect LAN App - Sample.exe (12345678)".to_owned(),
+                r"C:\Games\Sample.exe".to_owned(),
+            ))
+        );
+        assert!(parse_firewall_rule_entry(
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|App=C:\\Program Files\\ByteConnect\\ByteConnect.exe|Name=ByteConnect Service|",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn firewall_install_and_uninstall_scripts_cover_both_exes_for_all_profiles() {
+        let exe = r"C:\Program Files\ByteConnect\ByteConnect.exe";
+        let lan_exe = lan_exe_beside(exe);
+        assert_eq!(lan_exe, r"C:\Program Files\ByteConnect\ByteConnectLan.exe");
+
+        let app_name = crate::get_app_name();
+        let after = get_after_install(exe, None, None, None);
+        for (rule, prog) in [
+            (format!("{app_name} Service"), exe),
+            (format!("{app_name} LAN"), lan_exe.as_str()),
+        ] {
+            for dir in ["in", "out"] {
+                let expected = format!(
+                    "netsh advfirewall firewall add rule name=\"{rule}\" dir={dir} action=allow program=\"{prog}\" profile=any enable=yes"
+                );
+                assert!(after.contains(&expected), "missing rule: {expected}");
+            }
+        }
+
+        let before_uninstall = get_before_uninstall(true).expect("before_uninstall");
+        assert!(before_uninstall.contains(&format!(
+            "netsh advfirewall firewall delete rule name=\"{app_name} Service\""
+        )));
+        assert!(before_uninstall.contains(&format!(
+            "netsh advfirewall firewall delete rule name=\"{app_name} LAN\""
+        )));
+    }
 
     #[test]
     fn vbs_files_use_utf16le_with_bom_and_crlf() {

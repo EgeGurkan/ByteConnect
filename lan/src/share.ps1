@@ -87,12 +87,21 @@ if ($On) {
   Set-SmbClientConfiguration -RequireSecuritySignature $false -EnableInsecureGuestLogons $true -Force
   # For private networks only, such as a room. In a public network nothing opens.
   foreach ($g in $groups) { if (-not $firewall.IsRuleGroupEnabled($private, $g)) { $firewall.EnableRuleGroup($private, $g, $true) } }
-  # So that the computers of the room show up in the network folder.
-  Get-Service LanmanServer, fdPHost, FDResPub, SSDPSRV | Where-Object { $_.Status -ne 'Running' } | Start-Service
+  # So that the computers of the room show up in the network folder and auto-setup works on Private networks.
+  Get-Service LanmanServer, fdPHost, FDResPub, SSDPSRV, NcdAutoSetup | Where-Object { $_.Status -ne 'Running' } | Start-Service
   # Windows takes a new network for a public one, and needs a moment to notice it.
   for ($i = 0; $i -lt 12; $i++) {
     $room = Get-NetConnectionProfile -InterfaceAlias ByteConnectLAN
-    if ($room) { if ($room.NetworkCategory -ne 'Private') { $room | Set-NetConnectionProfile -NetworkCategory Private }; break }
+    if ($room) {
+      if ($room.NetworkCategory -ne 'Private') { $room | Set-NetConnectionProfile -NetworkCategory Private }
+      $prof = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles' | Where-Object { (Get-ItemProperty $_.PSPath -Name ProfileName).ProfileName -eq $room.Name } | Select-Object -First 1
+      if ($prof) {
+        $ncd = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\NcdAutoSetup\NetworkSetting\$($prof.PSChildName)"
+        New-Item $ncd -Force | Out-Null
+        Set-Value $ncd AutoSetup 1
+      }
+      break
+    }
     Start-Sleep 1
   }
 } elseif ($before) {

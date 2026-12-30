@@ -67,6 +67,8 @@ async fn over_pipe(_: &str) -> anyhow::Result<()> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    std::thread::spawn(bytelan::ensure_firewall);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => runtime().block_on(serve(tokio::io::stdin(), tokio::io::stdout())),

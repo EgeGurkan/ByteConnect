@@ -25,6 +25,19 @@ pub const OPTION_LAN_BRIDGE: &str = "enable-lan-bridge";
 pub fn call(request: &str) -> String {
     let mut v: Value = serde_json::from_str(request).unwrap_or_default();
     let what = v["op"].take();
+    #[cfg(windows)]
+    match what.as_str() {
+        Some("fw-list") => return crate::platform::windows::list_lan_firewall_apps().to_string(),
+        Some("fw-add") => {
+            let path = v["path"].as_str().unwrap_or_default();
+            return crate::platform::windows::add_lan_firewall_app(path).to_string();
+        }
+        Some("fw-remove") => {
+            let rule = v["rule"].as_str().unwrap_or_default();
+            return crate::platform::windows::remove_lan_firewall_app(rule).to_string();
+        }
+        _ => {}
+    }
     v["op"] = json!("room");
     v["do"] = what.clone();
     let mut reply = crate::link::call(v);

@@ -79,6 +79,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     let mut _is_quick_support = false;
     let mut _is_flutter_invoke_new_connection = false;
     let mut no_server = false;
+    let mut _service_stopped = false;
     let mut arg_exe = Default::default();
     for arg in std::env::args() {
         if i == 0 {
@@ -107,6 +108,8 @@ pub fn core_main() -> Option<CoreMainAction> {
                 _is_quick_support = true;
             } else if arg == "--no-server" {
                 no_server = true;
+            } else if arg == "--service-stopped" {
+                _service_stopped = true;
             } else if cfg!(windows) && is_start_arg(&arg) {
                 // The window itself looks at it.
             } else {
@@ -193,10 +196,24 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(windows)]
     let is_first = args.is_empty() && crate::platform::windows::main_window().is_none();
     #[cfg(windows)]
+    let auto_start_service = should_auto_start_stopped_service(
+        is_first,
+        _service_stopped,
+        click_setup,
+        _is_elevate,
+        _is_run_as_system,
+        no_server,
+        config::is_outgoing_only(),
+        crate::platform::is_installed(),
+        crate::platform::is_cur_exe_the_installed(),
+        &config::Config::get_option("stop-service"),
+        crate::platform::is_self_service_running(),
+    );
+    #[cfg(windows)]
     if is_first {
         crate::autostart::apply();
         crate::unpacked::clean_up();
-        if !started_installed_tray {
+        if !started_installed_tray && !auto_start_service {
             std::thread::spawn(crate::tray::start_in_app);
         }
     }
@@ -224,6 +241,16 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
     }
     hbb_common::init_log(false, &log_name);
+
+    #[cfg(windows)]
+    if auto_start_service {
+        log::info!("Auto-starting previously stopped Windows service on reopen");
+        crate::platform::install_service();
+        // Reached only if UAC was cancelled or service installation failed.
+        if is_first && !started_installed_tray {
+            std::thread::spawn(crate::tray::start_in_app);
+        }
+    }
 
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
@@ -981,4 +1008,66 @@ fn parse_silent_install_args(args: &[String]) -> (Option<bool>, bool) {
 fn is_quick_support_exe(exe: &str) -> bool {
     let exe = exe.to_lowercase();
     exe.contains("-qs-") || exe.contains("-qs.exe") || exe.contains("_qs.exe")
+}
+
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn should_auto_start_stopped_service(
+    is_first: bool,
+    service_stopped_arg: bool,
+    click_setup: bool,
+    is_elevate: bool,
+    is_run_as_system: bool,
+    no_server: bool,
+    outgoing_only: bool,
+    installed: bool,
+    cur_exe_installed: bool,
+    stop_service_opt: &str,
+    service_running: bool,
+) -> bool {
+    is_first
+        && !service_stopped_arg
+        && !click_setup
+        && !is_elevate
+        && !is_run_as_system
+        && !no_server
+        && !outgoing_only
+        && installed
+        && cur_exe_installed
+        && stop_service_opt == "Y"
+        && !service_running
+}
+
+#[cfg(test)]
+mod auto_start_service_tests {
+    use super::should_auto_start_stopped_service;
+
+    #[test]
+    fn reopens_stopped_service_on_normal_relaunch() {
+        assert!(should_auto_start_stopped_service(
+            true, false, false, false, false, false, false, true, true, "Y", false
+        ));
+    }
+
+    #[test]
+    fn skips_auto_start_right_after_settings_stop_or_when_not_needed() {
+        // Immediate reopen after stopping from Settings passes --service-stopped.
+        assert!(!should_auto_start_stopped_service(
+            true, true, false, false, false, false, false, true, true, "Y", false
+        ));
+        // Already running or not stopped.
+        assert!(!should_auto_start_stopped_service(
+            true, false, false, false, false, false, false, true, true, "Y", true
+        ));
+        assert!(!should_auto_start_stopped_service(
+            true, false, false, false, false, false, false, true, true, "", false
+        ));
+        // Portable or non-first window.
+        assert!(!should_auto_start_stopped_service(
+            false, false, false, false, false, false, false, true, true, "Y", false
+        ));
+        assert!(!should_auto_start_stopped_service(
+            true, false, false, false, false, false, false, false, false, "Y", false
+        ));
+    }
 }
