@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk-portable-packer"
-version = "1.7.22"
+version = "1.7.23"
 edition = "2021"
 description = "Byte Connect"
 

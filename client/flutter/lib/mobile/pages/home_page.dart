@@ -117,26 +117,11 @@ class HomePageState extends State<HomePage> {
               const SizedBox(width: 8),
             ],
           ),
-          bottomNavigationBar: SafeArea(
-              child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: GlassPanel(
-              padding: EdgeInsets.zero,
-              child: BottomNavigationBar(
-            elevation: 0,
-            backgroundColor: Colors.transparent,
-            selectedFontSize: 12,
+          bottomNavigationBar: MobileNavIsland(
             key: navigationBarKey,
-            items: _pages
-                .map((page) =>
-                    BottomNavigationBarItem(icon: page.icon, label: page.title))
-                .toList(),
-            currentIndex: _selectedIndex,
-            type: BottomNavigationBarType.fixed,
-            selectedItemColor: Glass.of(context).accent,
-            unselectedItemColor: Glass.of(context).textDim,
-            onTap: (index) => setState(() {
-              // close chat overlay when go chat page
+            pages: _pages,
+            selectedIndex: _selectedIndex,
+            onSelect: (index) => setState(() {
               if (_selectedIndex != index) {
                 _selectedIndex = index;
                 if (isChatPageCurrentTab) {
@@ -147,9 +132,7 @@ class HomePageState extends State<HomePage> {
                 }
               }
             }),
-              ),
-            ),
-          )),
+          ),
           body: Stack(
             // Without this it is only as high as a short page, and the notice goes up with it.
             fit: StackFit.expand,
@@ -159,6 +142,91 @@ class HomePageState extends State<HomePage> {
             ],
           ),
         )));
+  }
+}
+
+class MobileNavIsland extends StatelessWidget {
+  final List<PageShape> pages;
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+
+  const MobileNavIsland({
+    super.key,
+    required this.pages,
+    required this.selectedIndex,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final g = Glass.of(context);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+        child: Align(
+          heightFactor: 1,
+          alignment: Alignment.bottomCenter,
+          child: GlassPanel(
+            radius: 999,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < pages.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    _item(g, pages[i], i == selectedIndex, () => onSelect(i)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _item(Glass g, PageShape page, bool selected, VoidCallback onTap) {
+    final color = selected ? g.accent : g.textDim;
+    return Tooltip(
+      message: page.title,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: page.title,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+              decoration: BoxDecoration(
+                color: selected
+                    ? g.accent.withOpacity(0.18)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: selected
+                      ? g.accent.withOpacity(0.32)
+                      : Colors.transparent,
+                  width: 1,
+                ),
+              ),
+              child: IconTheme(
+                data: IconThemeData(size: 22, color: color),
+                child: page.icon,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

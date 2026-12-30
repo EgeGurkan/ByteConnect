@@ -40,7 +40,9 @@ import '../../models/platform_model.dart';
 import '../../utils/ping.dart';
 
 class PeerTabPage extends StatefulWidget {
-  const PeerTabPage({Key? key}) : super(key: key);
+  @visibleForTesting
+  final bool forcePhoneBar;
+  const PeerTabPage({Key? key, this.forcePhoneBar = false}) : super(key: key);
   @override
   State<PeerTabPage> createState() => _PeerTabPageState();
 }
@@ -152,37 +154,44 @@ class _PeerTabPageState extends State<PeerTabPage>
       return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
     }
 
-    final isPhoneBar = isMobile && MediaQuery.of(context).size.width < 600;
+    final isPhoneBar =
+        (isMobile || widget.forcePhoneBar) && MediaQuery.of(context).size.width < 600;
     return Column(
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Obx(() => SizedBox(
-              height: 36,
-              child: Container(
-                padding: isPhoneBar
-                    ? const EdgeInsets.symmetric(horizontal: 2)
-                    : null,
-                child: selectionWrap(Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                        child: visibleContextMenuListener(
-                            _createSwitchBar(context))),
-                    if (isPhoneBar)
-                      ..._phoneRightActions(context)
-                    else
-                      ..._landscapeRightActions(context)
-                  ],
-                )),
-              ),
-            ).paddingOnly(right: isPhoneBar ? 0 : 12)),
+        Obx(() {
+          // Always watch selection observables so Obx never runs with zero listeners on any tab.
+          rdpMarked.value;
+          chatMarked.value;
+          return SizedBox(
+            height: 36,
+            child: Container(
+              padding: isPhoneBar
+                  ? const EdgeInsets.symmetric(horizontal: 2)
+                  : null,
+              child: selectionWrap(Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                      child: visibleContextMenuListener(
+                          _createSwitchBar(context, compact: isPhoneBar))),
+                  if (isPhoneBar) ...[
+                    const SizedBox(width: 4),
+                    ..._phoneRightActions(context),
+                  ] else
+                    ..._landscapeRightActions(context)
+                ],
+              )),
+            ),
+          ).paddingOnly(right: isPhoneBar ? 0 : 12);
+        }),
         _createPeersView(),
       ],
     );
   }
 
-  Widget _createSwitchBar(BuildContext context) {
+  Widget _createSwitchBar(BuildContext context, {bool compact = false}) {
     final model = Provider.of<PeerTabModel>(context);
     var counter = -1;
     return ReorderableListView(
@@ -192,14 +201,17 @@ class _PeerTabPageState extends State<PeerTabPage>
         proxyDecorator: (child, _, __) =>
             Material(type: MaterialType.transparency, child: child),
         scrollDirection: Axis.horizontal,
-        physics: NeverScrollableScrollPhysics(),
+        physics: compact
+            ? const BouncingScrollPhysics()
+            : const NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = model.currentTab == t;
           final g = Glass.of(context);
           final color = selected ? g.accent : g.textDim;
           // The name of the open tab is always readable; the others show it on hover.
-          final showName = selected && stateGlobal.isPortrait.isFalse;
+          final showName = !compact && selected && stateGlobal.isPortrait.isFalse;
           final hover = false.obs;
+          final dotGap = compact ? 4.0 : 7.0;
           counter += 1;
           return ReorderableDragStartListener(
               key: ValueKey(t),
@@ -214,9 +226,13 @@ class _PeerTabPageState extends State<PeerTabPage>
                       hoverColor: Colors.transparent,
                       borderRadius: BorderRadius.circular(kGlassControlRadius),
                       child: Container(
-                        margin: const EdgeInsets.only(right: 4),
+                        margin: EdgeInsets.only(right: compact ? 2 : 4),
                         padding: EdgeInsets.symmetric(
-                            horizontal: showName ? 12 : 9),
+                            horizontal: showName
+                                ? 12
+                                : compact
+                                    ? 6
+                                    : 9),
                         decoration: BoxDecoration(
                           color: selected
                               ? g.accent.withOpacity(0.14)
@@ -226,19 +242,20 @@ class _PeerTabPageState extends State<PeerTabPage>
                         ),
                         child: Row(children: [
                           if (t == PeerTabIndex.bridge.index) ...[
-                            CallDot(() => callModel.rooms, size: 8),
+                            CallDot(() => callModel.rooms, size: compact ? 7 : 8),
                             // Somebody waits at the door of the room.
                             if (lanModel.hasNews)
                               Container(
-                                  width: 8,
-                                  height: 8,
-                                  margin: const EdgeInsets.only(right: 7),
+                                  width: compact ? 7 : 8,
+                                  height: compact ? 7 : 8,
+                                  margin: EdgeInsets.only(right: dotGap),
                                   decoration: const BoxDecoration(
                                       color: Glass.error,
                                       shape: BoxShape.circle)),
                           ],
                           if (t == PeerTabIndex.chat.index) ...[
-                            CallDot(() => callModel.everywhere, size: 8),
+                            CallDot(() => callModel.everywhere,
+                                size: compact ? 7 : 8),
                             if ((isAndroid
                                         ? gFFI.chatModel.mobileUnreadSum.value
                                         : 0) +
@@ -246,14 +263,15 @@ class _PeerTabPageState extends State<PeerTabPage>
                                     lanModel.unreadSum >
                                 0)
                               Container(
-                                  width: 8,
-                                  height: 8,
-                                  margin: const EdgeInsets.only(right: 7),
+                                  width: compact ? 7 : 8,
+                                  height: compact ? 7 : 8,
+                                  margin: EdgeInsets.only(right: dotGap),
                                   decoration: const BoxDecoration(
                                       color: Glass.error,
                                       shape: BoxShape.circle)),
                           ],
-                          Icon(model.tabIcon(t), size: 19, color: color),
+                          Icon(model.tabIcon(t),
+                              size: compact ? 18 : 19, color: color),
                           if (showName)
                             Text(model.tabTooltip(t),
                                     style: TextStyle(
@@ -1157,9 +1175,17 @@ class _PeerTabPageState extends State<PeerTabPage>
     }
 
     // Nothing refreshes there, and an Obx that watches nothing is an error.
-    if (_isRdp(model)) return button(false);
+    if (!_tabHasRefresh(model.currentTab)) return button(false);
     return Obx(() => button(_isCurrentTabRefreshing(model.currentTab)));
   }
+
+  bool _tabHasRefresh(int tab) =>
+      tab == PeerTabIndex.recent.index ||
+      tab == PeerTabIndex.fav.index ||
+      tab == PeerTabIndex.group.index ||
+      tab == PeerTabIndex.lan.index ||
+      tab == PeerTabIndex.bridge.index ||
+      tab == PeerTabIndex.ab.index;
 }
 
 class PeerSearchBar extends StatefulWidget {
