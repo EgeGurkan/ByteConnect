@@ -1875,12 +1875,12 @@ pub fn add_lan_firewall_app(raw_path: &str) -> serde_json::Value {
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let netsh = format!(r"{system}\System32\netsh.exe");
     let ok = if is_root() || is_elevated(None).unwrap_or(false) {
-        let in_ok = upsert_firewall_rule_with_profile(&netsh, &rule, "in", &path, "private", true);
-        let out_ok = upsert_firewall_rule_with_profile(&netsh, &rule, "out", &path, "private", true);
+        let in_ok = upsert_firewall_rule_with_profile(&netsh, &rule, "in", &path, "any", true);
+        let out_ok = upsert_firewall_rule_with_profile(&netsh, &rule, "out", &path, "any", true);
         in_ok && out_ok
     } else {
         let cmds = format!(
-            "chcp 65001\r\nnetsh advfirewall firewall delete rule name=\"{rule}\" >nul 2>&1\r\nnetsh advfirewall firewall add rule name=\"{rule}\" dir=in action=allow program=\"{path}\" protocol=any profile=private enable=yes\r\nnetsh advfirewall firewall add rule name=\"{rule}\" dir=out action=allow program=\"{path}\" protocol=any profile=private enable=yes\r\n"
+            "chcp 65001\r\nnetsh advfirewall firewall delete rule name=\"{rule}\" >nul 2>&1\r\nnetsh advfirewall firewall add rule name=\"{rule}\" dir=in action=allow program=\"{path}\" protocol=any profile=any enable=yes\r\nnetsh advfirewall firewall add rule name=\"{rule}\" dir=out action=allow program=\"{path}\" protocol=any profile=any enable=yes\r\n"
         );
         run_cmds(cmds, false, "fw-add").is_ok()
     };

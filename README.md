@@ -134,7 +134,7 @@ Computers and phones in a room see each other at `10.201.x.y` as if they were in
 - Removing somebody renews the secret key of the room. Change the password too if that person knows it.
 - After 10 wrong passwords a device has to wait 5 minutes.
 - **Shared folders and printers on Windows:** if the Windows account of a computer has a password, Windows asks for it (password-protected sharing stays on). If it has none, whatever is shared with everybody opens at once. While a room is open, `ByteConnectLAN` is set to *Private* and Network Discovery, automatic device setup, and File and Printer Sharing are enabled for private networks only (public networks stay closed), then restored afterwards.
-- **Windows Firewall:** `ByteConnect.exe` and `ByteConnectLan.exe` automatically configure inbound and outbound allow rules for both private and public networks. On Windows, the **+** button in the *LAN Bridge* tab also lets you allow any `.exe`, `.msi`, or `.dll` game or application through Windows Firewall for all inbound and outbound traffic on private networks.
+- **Windows Firewall:** `ByteConnect.exe` and `ByteConnectLan.exe` automatically configure inbound and outbound allow rules for both private and public networks. On Windows, the **+** button in the *LAN Bridge* tab also lets you allow any `.exe`, `.msi`, or `.dll` game or application through Windows Firewall for all inbound and outbound traffic on all networks.
 - The network adapter on Windows is called `ByteConnectLAN`.
 - Android runs one VPN at a time, so other VPN apps stop while a room is open.
 - Very old games that only speak IPX need IPXWrapper.

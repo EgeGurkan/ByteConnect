@@ -1903,14 +1903,7 @@ void lanFirewallAppsDialog() {
   var busy = false;
   var loading = true;
   String? error;
-  String? selectedPath;
   List<Map<String, dynamic>> apps = const [];
-
-  String fileNameOf(String path) {
-    final normalized = path.replaceAll('/', '\\');
-    final idx = normalized.lastIndexOf('\\');
-    return idx >= 0 ? normalized.substring(idx + 1) : normalized;
-  }
 
   List<Map<String, dynamic>> parseApps(Map<String, dynamic> reply) {
     final list = reply['apps'];
@@ -1941,41 +1934,40 @@ void lanFirewallAppsDialog() {
       loadApps();
     }
 
-    Future<void> pickFile() async {
+    Future<void> pickAndAddFiles() async {
       if (busy) return;
       final res = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: const ['exe', 'msi', 'dll'],
+        allowMultiple: true,
         dialogTitle: translate('lan-firewall-pick-title'),
       );
-      final path = res?.files.single.path;
-      if (path != null && path.trim().isNotEmpty) {
-        safeSetState(() {
-          selectedPath = path.trim();
-          error = null;
-        });
-      }
-    }
-
-    Future<void> addSelected() async {
-      final path = selectedPath;
-      if (busy || path == null || path.isEmpty) return;
+      final paths = [
+        for (final f in res?.files ?? const <PlatformFile>[])
+          if (f.path != null && f.path!.trim().isNotEmpty) f.path!.trim(),
+      ];
+      if (paths.isEmpty) return;
       safeSetState(() {
         busy = true;
         error = null;
       });
-      final reply = await _lanFirewallCall({'op': 'fw-add', 'path': path});
-      final err = LanModel.errorOf(reply);
+      String? lastErr;
+      var addedAny = false;
+      for (final path in paths) {
+        final reply = await _lanFirewallCall({'op': 'fw-add', 'path': path});
+        final err = LanModel.errorOf(reply);
+        if (err != null) {
+          lastErr = err;
+        } else {
+          addedAny = true;
+          apps = parseApps(reply);
+        }
+      }
       safeSetState(() {
         busy = false;
-        if (err != null) {
-          error = err;
-        } else {
-          apps = parseApps(reply);
-          selectedPath = null;
-        }
+        error = lastErr;
       });
-      if (err == null) {
+      if (addedAny && lastErr == null) {
         showToast(translate('lan-firewall-added'));
       }
     }
@@ -2008,7 +2000,7 @@ void lanFirewallAppsDialog() {
 
     return CustomAlertDialog(
       title: Text(translate('lan-firewall-title')),
-      contentBoxConstraints: const BoxConstraints(minWidth: 420, maxWidth: 500),
+      contentBoxConstraints: const BoxConstraints(minWidth: 400, maxWidth: 480),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2017,114 +2009,13 @@ void lanFirewallAppsDialog() {
             translate('lan-firewall-tip'),
             style: TextStyle(fontSize: 13, height: 1.4, color: g.textDim),
           ),
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: g.accent.withOpacity(0.14),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: g.accent.withOpacity(0.32)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.shield_outlined, size: 14, color: g.accent),
-                const SizedBox(width: 6),
-                Text(
-                  translate('lan-firewall-badge'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: g.accent,
-                  ),
-                ),
-              ],
-            ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            onPressed: busy ? null : pickAndAddFiles,
+            icon: const Icon(Icons.folder_open_rounded, size: 16),
+            label: Text(translate('lan-firewall-pick')),
           ),
           const SizedBox(height: 14),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: g.tile,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: g.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      selectedPath == null
-                          ? Icons.insert_drive_file_outlined
-                          : Icons.verified_user_outlined,
-                      size: 18,
-                      color: selectedPath == null ? g.textDim : g.accent,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: selectedPath == null
-                          ? Text(
-                              translate('lan-firewall-no-file'),
-                              style: TextStyle(fontSize: 12.5, color: g.textDim),
-                            )
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  fileNameOf(selectedPath!),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Tooltip(
-                                  message: selectedPath!,
-                                  child: Text(
-                                    selectedPath!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: g.textDim,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: busy ? null : pickFile,
-                      icon: const Icon(Icons.folder_open_rounded, size: 16),
-                      label: Text(translate('lan-firewall-pick')),
-                    ),
-                    const Spacer(),
-                    if (selectedPath != null)
-                      ElevatedButton.icon(
-                        onPressed: busy ? null : addSelected,
-                        icon: const Icon(Icons.add_rounded, size: 16),
-                        label: Text(translate('lan-firewall-add-btn')),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            '${translate('lan-firewall-list-title')} (${apps.length})',
-            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
           if (loading)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 12),
@@ -2140,7 +2031,7 @@ void lanFirewallAppsDialog() {
             )
           else
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 200),
+              constraints: const BoxConstraints(maxHeight: 240),
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: apps.length,
@@ -2204,14 +2095,14 @@ void lanFirewallAppsDialog() {
                 },
               ),
             ),
-          _errorAndProgress(error, busy),
+          if (busy || (error != null && error!.isNotEmpty))
+            _errorAndProgress(error, busy),
         ],
       ),
       actions: [
         dialogButton('Close',
             onPressed: busy ? null : closeDialog, isOutline: true),
       ],
-      onSubmit: busy || selectedPath == null ? null : addSelected,
       onCancel: busy ? null : closeDialog,
     );
   });
