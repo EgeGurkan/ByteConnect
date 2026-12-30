@@ -47,7 +47,7 @@ class _Empty extends StatelessWidget {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.desktop_windows_rounded, size: 44, color: g.accent),
             const SizedBox(height: 14),
-            Text(translate('rdp-title'),
+            Text(translate('rdp-empty-title'),
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     fontSize: 18, fontWeight: FontWeight.w700, color: g.text)),
@@ -55,10 +55,6 @@ class _Empty extends StatelessWidget {
             Text(translate('rdp-tip'),
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 14, height: 1.45, color: g.textDim)),
-            const SizedBox(height: 18),
-            ElevatedButton(
-                onPressed: () => editRdpDevice(),
-                child: Text(translate('rdp-add'))),
           ]),
         ),
       ),
