@@ -115,16 +115,11 @@ mod pa_impl {
             Stereo,
             LowDelay,
         )?;
-        let kbps = hbb_common::config::LocalConfig::get_option("audio-bitrate")
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|v| matches!(v, 64 | 128 | 256 | 384))
-            .unwrap_or(256);
+        let kbps = super::configured_audio_kbps();
         opus.set_bitrate(magnum_opus::Bitrate::Bits((kbps * 1000) as i32)).ok();
         opus.set_inband_fec(true).ok();
         opus.set_packet_loss_perc(5).ok();
-        let mut encoder = AudioEncoder::new(opus);
+        let mut encoder = AudioEncoder::new(opus, kbps);
         #[cfg(target_os = "linux")]
         allow_err!(
             stream
@@ -634,6 +629,24 @@ fn create_format_msg(sample_rate: u32, channels: u16) -> Message {
     msg
 }
 
+pub(super) fn configured_audio_kbps() -> u32 {
+    hbb_common::config::LocalConfig::get_option("audio-bitrate")
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|v| matches!(v, 64 | 128 | 256 | 384))
+        .unwrap_or(256)
+}
+
+fn step_up_audio_kbps(current: u32, target: u32) -> u32 {
+    let next = match current {
+        0..=64 => 128,
+        65..=128 => 256,
+        _ => 384,
+    };
+    next.min(target)
+}
+
 // Use a per-encoder counter for the Noise(Zero) Gate Attack Time.
 // every audio data length is set to 480
 // MAX_AUDIO_ZERO_COUNT=800 is similar as Gate Attack Time 3~5s(Linux) || 6~8s(Windows)
@@ -642,13 +655,55 @@ const MAX_AUDIO_ZERO_COUNT: u16 = 800;
 struct AudioEncoder {
     encoder: Encoder,
     zero_count: u16,
+    current_kbps: u32,
+    last_bitrate_check: std::time::Instant,
+    last_step_up: std::time::Instant,
 }
 
 impl AudioEncoder {
-    fn new(encoder: Encoder) -> Self {
+    fn new(encoder: Encoder, initial_kbps: u32) -> Self {
+        let now = std::time::Instant::now();
         Self {
             encoder,
             zero_count: 0,
+            current_kbps: initial_kbps.clamp(64, 384),
+            last_bitrate_check: now,
+            last_step_up: now,
+        }
+    }
+
+    fn sync_bitrate(&mut self) {
+        if self.last_bitrate_check.elapsed() < std::time::Duration::from_millis(500) {
+            return;
+        }
+        self.last_bitrate_check = std::time::Instant::now();
+        let chosen = configured_audio_kbps();
+        let desired = super::video_service::VIDEO_QOS
+            .lock()
+            .map(|qos| qos.target_audio_kbps(chosen))
+            .unwrap_or(chosen);
+        let next = if desired < self.current_kbps {
+            // Drop promptly when the network slows down to protect sync and stability.
+            desired
+        } else if desired > self.current_kbps {
+            // Recover one tier every 3 seconds once the link stays healthy.
+            if self.last_step_up.elapsed() < std::time::Duration::from_secs(3) {
+                return;
+            }
+            self.last_step_up = std::time::Instant::now();
+            step_up_audio_kbps(self.current_kbps, desired)
+        } else {
+            return;
+        };
+        if next != self.current_kbps {
+            if self
+                .encoder
+                .set_bitrate(magnum_opus::Bitrate::Bits((next * 1000) as i32))
+                .is_ok()
+            {
+                log::debug!("audio: bitrate {} -> {} kbps", self.current_kbps, next);
+                self.current_kbps = next;
+            }
         }
     }
 
@@ -669,6 +724,7 @@ impl AudioEncoder {
 }
 
 fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
+    encoder.sync_bitrate();
     if !encoder.should_encode(data) {
         return;
     }

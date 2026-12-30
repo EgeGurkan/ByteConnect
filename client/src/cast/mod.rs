@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed, Ordering::SeqCst},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -34,6 +34,23 @@ pub(crate) fn configured_sound_kbps() -> u32 {
         .ok()
         .filter(|v| SOUND_KBPS_OPTIONS.contains(v))
         .unwrap_or(SOUND_KBPS)
+}
+
+fn step_down_sound_kbps(cur: u32) -> u32 {
+    match cur {
+        384.. => 256,
+        256..=383 => 128,
+        _ => 64,
+    }
+}
+
+fn step_up_sound_kbps(cur: u32, max: u32) -> u32 {
+    let next = match cur {
+        0..=64 => 128,
+        65..=128 => 256,
+        _ => 384,
+    };
+    next.min(max.clamp(64, 384))
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -458,20 +475,21 @@ fn cast(c: &mut Control, to: SocketAddr, mut wish: Wish, status: Shared, sight: 
     let mut spawn = |name: &str, f: Box<dyn FnOnce() + Send>| threads.extend(std::thread::Builder::new().name(name.into()).spawn(f).ok());
     let all: Vec<_> = chosen.iter().map(|(s, _)| s.clone()).collect();
     spawn("cast-listen", Box::new({ let (s, o) = (socket.clone(), over.clone()); move || stream::listen(s, all, o) }));
+    let sound_target = Arc::new(AtomicU32::new(sound_kbps));
     if let Some(audio) = audio.clone() {
-        let (s, o) = (socket.clone(), over.clone());
+        let (s, o, target) = (socket.clone(), over.clone(), sound_target.clone());
         spawn("cast-sound", Box::new(move || {
-            if let Err(e) = sound::run(audio, s, o, start, sound_kbps) {
+            if let Err(e) = sound::run(audio, s, o, start, target) {
                 // The picture goes on without it.
                 log::error!("cast: no sound: {e}");
             }
         }));
     }
     spawn("cast-picture", Box::new({
-        let (o, why, status, video, audio) = (over.clone(), why.clone(), status.clone(), video.clone(), audio.clone());
+        let (o, why, status, video, audio, target) = (over.clone(), why.clone(), status.clone(), video.clone(), audio.clone(), sound_target.clone());
         move || {
             let mut eye = sight();
-            if let Err(e) = pictures(&mut *eye, codec, &wish, kbps, &video, audio.as_deref(), &socket, &o, start, &status) {
+            if let Err(e) = pictures(&mut *eye, codec, &wish, kbps, &video, audio.as_deref(), sound_kbps, &target, &socket, &o, start, &status) {
                 *why.lock().unwrap() = Some(e);
             }
         }
@@ -497,7 +515,7 @@ fn cast(c: &mut Control, to: SocketAddr, mut wish: Wish, status: Shared, sight: 
     end
 }
 
-fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stream, audio: Option<&Stream>, socket: &std::net::UdpSocket, over: &AtomicBool, start: Instant, status: &Shared) -> End {
+fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stream, audio: Option<&Stream>, sound_cap_kbps: u32, sound_target: &AtomicU32, socket: &std::net::UdpSocket, over: &AtomicBool, start: Instant, status: &Shared) -> End {
     let step = Duration::from_secs_f64(1. / w.fps as f64);
     // As many pictures as the TV holds back, and a few on their way.
     let room = (w.fps * DELAY / 1000 + 4) as i64;
@@ -506,6 +524,7 @@ fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stre
     let mut coder: Option<Coder> = None;
     let (mut now_kbps, mut calm, mut jam) = (kbps, 0, 0);
     let mut audio_again = audio.map_or(0, |a| a.sent().1);
+    let (mut sound_now, mut sound_bad, mut sound_calm) = (sound_cap_kbps, 0u32, 0u32);
     let (mut fresh, mut sent_at, mut last_ms, mut fails, mut clear) = (false, Instant::now(), -1i64, 0, Instant::now());
     // A picture that did not come out of the encoder yet, and small repairs after a change.
     let mut owed = 0;
@@ -535,20 +554,45 @@ fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stre
             }
             (second, count, octets) = (Instant::now(), 0, bytes);
             // Audio always has priority: if audio queues up or retransmits, video yields bandwidth first.
-            let audio_stressed = audio.map_or(false, |a| {
+            let (audio_stressed, audio_severe) = audio.map_or((false, false), |a| {
                 let again = a.sent().1;
                 let lost = again.saturating_sub(audio_again);
                 audio_again = again;
-                a.open() > 15 || lost > 0
+                let open = a.open();
+                (open > 15 || lost > 0, open > 25 || lost >= 3)
             });
             // The network decides how much fits.
             let was = now_kbps;
-            if jam > w.fps / 10 || audio_stressed {
+            let video_jammed = jam > w.fps / 10;
+            if video_jammed || audio_stressed {
                 (now_kbps, calm) = ((now_kbps * 7 / 10).max(kbps / 6).max(300), 0);
             } else {
                 calm += 1;
                 if calm >= 5 && now_kbps < kbps {
                     (now_kbps, calm) = ((now_kbps * 6 / 5).min(kbps), 2);
+                }
+            }
+            if audio.is_some() {
+                // Only lower audio bitrate once video has already yielded or audio itself is heavily backed up.
+                if audio_severe || (audio_stressed && now_kbps <= kbps / 2) {
+                    sound_bad += 1;
+                    sound_calm = 0;
+                    if sound_bad >= 2 {
+                        let next_sound = step_down_sound_kbps(sound_now);
+                        if next_sound != sound_now {
+                            sound_now = next_sound;
+                            sound_target.store(sound_now, Relaxed);
+                        }
+                        sound_bad = 0;
+                    }
+                } else if !video_jammed && !audio_stressed {
+                    sound_bad = 0;
+                    sound_calm += 1;
+                    if sound_calm >= 6 && sound_now < sound_cap_kbps {
+                        sound_now = step_up_sound_kbps(sound_now, sound_cap_kbps);
+                        sound_target.store(sound_now, Relaxed);
+                        sound_calm = 0;
+                    }
                 }
             }
             jam = 0;
@@ -878,5 +922,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sound_bitrate_steps_between_64_and_cap() {
+        assert_eq!(step_down_sound_kbps(384), 256);
+        assert_eq!(step_down_sound_kbps(256), 128);
+        assert_eq!(step_down_sound_kbps(128), 64);
+        assert_eq!(step_down_sound_kbps(64), 64);
+
+        assert_eq!(step_up_sound_kbps(64, 384), 128);
+        assert_eq!(step_up_sound_kbps(128, 384), 256);
+        assert_eq!(step_up_sound_kbps(256, 384), 384);
+        assert_eq!(step_up_sound_kbps(256, 256), 256);
+        assert_eq!(step_up_sound_kbps(64, 64), 64);
     }
 }

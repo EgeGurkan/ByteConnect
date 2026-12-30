@@ -109,6 +109,7 @@ impl Drop for CaptureEncoderWorker {
 struct CaptureEncoderContext {
     receiver: CapturePcmReceiver,
     encoder: Encoder,
+    initial_kbps: u32,
     service: GenericService,
     stop: Arc<AtomicBool>,
 }
@@ -270,12 +271,7 @@ pub(super) fn start_capture_encoder(
 ) -> Result<(CapturePcmSender, CaptureEncoderWorker)> {
     let (sender, receiver) = new_pcm_handoff(CAPTURE_PCM_QUEUE_PACKETS, config.max_packet_samples)?;
     let mut encoder = Encoder::new(config.sample_rate, config.encode_channel, LowDelay)?;
-    let kbps = hbb_common::config::LocalConfig::get_option("audio-bitrate")
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|v| matches!(v, 64 | 128 | 256 | 384))
-        .unwrap_or(256);
+    let kbps = super::configured_audio_kbps();
     encoder.set_bitrate(Bitrate::Bits((kbps * 1000) as i32)).ok();
     encoder.set_inband_fec(true).ok();
     encoder.set_packet_loss_perc(5).ok();
@@ -283,6 +279,7 @@ pub(super) fn start_capture_encoder(
     let context = CaptureEncoderContext {
         receiver,
         encoder,
+        initial_kbps: kbps,
         service,
         stop: stop.clone(),
     };

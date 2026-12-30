@@ -164,11 +164,15 @@ class MessageModel {
     };
   }
 
-  /// Writes an own message anew. Without a text it goes: an own one on both devices, one of the other
-  /// device only here. Returns an error message or null.
-  Future<String?> change(int id, String? text) async {
-    final reply = await linkModel.ask(
-        {'op': 'change', 'n': id, if (text != null) 'text': text.trim()});
+  /// Writes an own message anew. Without a text it goes: an own one on both devices (or only here
+  /// when [here] is true), and one of the other device only here. Returns an error message or null.
+  Future<String?> change(int id, String? text, {bool here = false}) async {
+    final reply = await linkModel.ask({
+      'op': 'change',
+      'n': id,
+      if (text != null) 'text': text.trim(),
+      if (text == null && here) 'here': true,
+    });
     if (reply['ok'] != true) return translate(reply['error'] ?? 'Failed');
     await pull();
     return null;

@@ -837,11 +837,12 @@ class LanModel {
     unread[rid] = min(unread[rid] ?? 0, now.where((m) => !m.mine).length);
   }
 
-  /// Writes an own message anew, or deletes one: an own one for everybody, another one only here.
-  /// Returns an error message or null.
-  Future<String?> change(String rid, RoomMessage m, String? text) async {
-    final here = !m.mine || (status.value.room(rid)?.over ?? false);
-    final reply = await _ask(text == null && here
+  /// Writes an own message anew, or deletes one: an own one for everybody (or only here when [here]
+  /// is true), another one only here. Returns an error message or null.
+  Future<String?> change(String rid, RoomMessage m, String? text,
+      {bool here = false}) async {
+    final onlyHere = here || !m.mine || (status.value.room(rid)?.over ?? false);
+    final reply = await _ask(text == null && onlyHere
         ? {'op': 'hide', 'rid': rid, 'n': m.id}
         : {
             'op': 'change',

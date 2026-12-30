@@ -56,8 +56,11 @@ class ChatLine {
   /// Its writer wrote it anew.
   final bool edited;
 
-  /// Writes it anew, or deletes it when there is no text. Returns an error message or null.
+  /// Writes it anew, or deletes it for everybody when there is no text. Returns an error message or null.
   final Future<String?> Function(String? text)? change;
+
+  /// Deletes this message on this device only. Returns an error message or null.
+  final Future<String?> Function()? deleteHere;
 
   /// The others do not hear of a change any more.
   final bool onlyHere;
@@ -73,6 +76,7 @@ class ChatLine {
       this.came,
       this.edited = false,
       this.change,
+      this.deleteHere,
       this.onlyHere = false});
 }
 
@@ -99,6 +103,7 @@ void showDeviceMessages(String id) {
                   save: (dir) => messageModel.saveFile(m.id, dir),
                   edited: m.edited,
                   change: (text) => messageModel.change(m.id, text),
+                  deleteHere: () => messageModel.change(m.id, null, here: true),
                   onFile: () async => _tell(await openMessageFile(m)))
           ],
       send: (text) => messageModel.send(id, text),
@@ -139,6 +144,7 @@ void showRoomChat(String rid) {
                   save: (dir) => lanModel.saveFile(rid, m.id, dir),
                   edited: m.edited,
                   change: (text) => lanModel.change(rid, m, text),
+                  deleteHere: () => lanModel.change(rid, m, null, here: true),
                   onlyHere: room()?.over ?? false,
                   onFile: () async {
                     final n = came(m);
@@ -598,11 +604,31 @@ void _lineMenu(BuildContext context, Offset at, ChatLine m,
       if (m.mine && m.file == null && m.change != null && !m.onlyHere)
         (Icons.edit_rounded, 'Edit', () => edit(m)),
       if (m.change != null)
-        (
-          Icons.delete_outline_rounded,
-          m.mine && !m.onlyHere ? 'message-delete-all' : 'message-delete-here',
-          () async => _tell(await m.change!(null))
-        ),
+        m.mine && !m.onlyHere && m.deleteHere != null
+            ? (
+                Icons.delete_outline_rounded,
+                'Delete',
+                () => _menuAbove(context, at, [
+                      (
+                        Icons.delete_outline_rounded,
+                        'message-delete-here',
+                        () async => _tell(await m.deleteHere!())
+                      ),
+                      (
+                        Icons.delete_forever_rounded,
+                        'message-delete-all',
+                        () async => _tell(await m.change!(null))
+                      ),
+                      (Icons.close_rounded, 'Cancel', () {}),
+                    ])
+              )
+            : (
+                Icons.delete_outline_rounded,
+                m.mine && !m.onlyHere
+                    ? 'message-delete-all'
+                    : 'message-delete-here',
+                () async => _tell(await m.change!(null))
+              ),
     ]);
 
 /// A menu above the chat. One of the app itself would be behind it.

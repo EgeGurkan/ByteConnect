@@ -4461,25 +4461,60 @@ fn get_license() -> Option<CustomServer> {
 pub struct WallPaperRemover {
     /// The program of Wallpaper Engine, when that is what runs.
     engine: Option<PathBuf>,
-    /// The colour behind the picture.
+    /// The colour behind the picture (used when running directly as the user).
+    color: u32,
+    /// True when `--server` (running as SYSTEM) delegated the toggle to a child process in the
+    /// logged-in user's session so HKCU / SPI_SETDISABLEOVERLAPPEDCONTENT targets the user desktop.
+    #[serde(default)]
+    delegated: bool,
+}
+
+#[derive(Default, serde_derive::Serialize, serde_derive::Deserialize)]
+struct UserPlainDesktopNote {
     color: u32,
 }
 
+const PLAIN_DESKTOP_NO_PICTURE_EXIT: u32 = 2;
+
 impl WallPaperRemover {
     pub fn new() -> ResultType<Self> {
-        let me = Self {
-            engine: Self::running_engine(),
-            color: unsafe { GetSysColor(COLOR_BACKGROUND) },
-        };
-        if me.engine.is_none() && (Self::is_plain() || !Self::has_picture()) {
-            bail!("there is no picture");
+        let engine = Self::running_engine();
+        if let Some(exe) = engine {
+            let me = Self {
+                engine: Some(exe.clone()),
+                color: 0,
+                delegated: false,
+            };
+            fs::write(Self::note(), serde_json::to_vec(&me)?).ok();
+            Self::tell_engine(&exe, "pause")?;
+            return Ok(me);
         }
+        if is_root() {
+            // `--server` runs as SYSTEM in the user's session; SPI_GETDESKWALLPAPER and
+            // SPI_SETDISABLEOVERLAPPEDCONTENT target the calling token's HKCU, so run a short
+            // helper as the logged-in user to hide/restore the real user desktop wallpaper.
+            match Self::run_user_helper("on")? {
+                0 => {
+                    let me = Self {
+                        engine: None,
+                        color: 0,
+                        delegated: true,
+                    };
+                    fs::write(Self::note(), serde_json::to_vec(&me)?).ok();
+                    return Ok(me);
+                }
+                PLAIN_DESKTOP_NO_PICTURE_EXIT => bail!("there is no picture"),
+                code => bail!("plain-desktop helper failed with exit code {code}"),
+            }
+        }
+        let color = Self::apply_plain_as_current_user(true)?;
+        let me = Self {
+            engine: None,
+            color,
+            delegated: false,
+        };
         // For the next start, in case this program ends without giving the picture back.
         fs::write(Self::note(), serde_json::to_vec(&me)?).ok();
-        match &me.engine {
-            Some(exe) => Self::tell_engine(exe, "pause")?,
-            None => Self::set_plain(true, 0)?,
-        }
         Ok(me)
     }
 
@@ -4491,11 +4526,102 @@ impl WallPaperRemover {
     pub fn clean_up() {
         if let Ok(left) = fs::read(Self::note()) {
             drop(serde_json::from_slice::<Self>(&left).unwrap_or_default());
+        } else if is_root() {
+            // Also ask the user session to clean up any orphaned user note if server crashed early.
+            Self::run_user_helper("off").ok();
+        }
+    }
+
+    /// Entry point for `ByteConnect.exe --plain-desktop <on|off>` spawned in the logged-in user's
+    /// session. Returns a process exit code (0 = ok, 2 = no picture/already plain, 1 = error).
+    pub fn handle_plain_desktop_cli(action: &str) -> i32 {
+        match action {
+            "on" => match Self::apply_plain_as_current_user(true) {
+                Ok(_) => 0,
+                Err(e) if e.to_string().contains("there is no picture") => {
+                    PLAIN_DESKTOP_NO_PICTURE_EXIT as i32
+                }
+                Err(e) => {
+                    log::info!("plain-desktop on failed: {e}");
+                    1
+                }
+            },
+            "off" => {
+                if let Err(e) = Self::restore_plain_as_current_user() {
+                    log::info!("plain-desktop off failed: {e}");
+                    1
+                } else {
+                    0
+                }
+            }
+            _ => 1,
         }
     }
 
     fn note() -> PathBuf {
         Config::path("plain-desktop.json")
+    }
+
+    fn user_note() -> PathBuf {
+        Config::path("plain-desktop-user.json")
+    }
+
+    fn apply_plain_as_current_user(on: bool) -> ResultType<u32> {
+        if on {
+            if Self::is_plain() || !Self::has_picture() {
+                bail!("there is no picture");
+            }
+            let color = unsafe { GetSysColor(COLOR_BACKGROUND) };
+            let note = UserPlainDesktopNote { color };
+            fs::write(Self::user_note(), serde_json::to_vec(&note)?).ok();
+            Self::set_plain(true, 0)?;
+            Ok(color)
+        } else {
+            Self::restore_plain_as_current_user()?;
+            Ok(0)
+        }
+    }
+
+    fn restore_plain_as_current_user() -> ResultType<()> {
+        let path = Self::user_note();
+        let Ok(bytes) = fs::read(&path) else {
+            return Ok(());
+        };
+        let note: UserPlainDesktopNote = serde_json::from_slice(&bytes).unwrap_or_default();
+        let res = Self::set_plain(false, note.color);
+        fs::remove_file(&path).ok();
+        res
+    }
+
+    fn run_user_helper(action: &str) -> ResultType<u32> {
+        use std::os::windows::ffi::OsStrExt;
+        let Some(session_id) = get_current_process_session_id() else {
+            bail!("Failed to get current process session id");
+        };
+        let exe = std::env::current_exe()?.to_string_lossy().to_string();
+        let cmd = format!("\"{exe}\" --plain-desktop {action}");
+        let wstr: Vec<u16> = std::ffi::OsStr::new(&cmd)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut token_pid = 0;
+        let h = unsafe { LaunchProcessWin(wstr.as_ptr(), session_id, TRUE, FALSE, &mut token_pid) };
+        if h.is_null() {
+            bail!(
+                "Failed to launch plain-desktop helper in session {}: {}",
+                session_id,
+                io::Error::last_os_error()
+            );
+        }
+        let mut exit_code: DWORD = 1;
+        unsafe {
+            let waited = winapi::um::synchapi::WaitForSingleObject(h, 5000);
+            if waited == WAIT_OBJECT_0 {
+                GetExitCodeProcess(h, &mut exit_code);
+            }
+            CloseHandle(h);
+        }
+        Ok(exit_code)
     }
 
     fn running_engine() -> Option<PathBuf> {
@@ -4547,12 +4673,24 @@ impl WallPaperRemover {
 #[cfg(test)]
 #[test]
 fn the_note_of_a_plain_desktop_opens_again() {
-    let me = WallPaperRemover { engine: Some(r"C:\Steam\wallpaper64.exe".into()), color: 0x123456 };
+    let me = WallPaperRemover {
+        engine: Some(r"C:\Steam\wallpaper64.exe".into()),
+        color: 0x123456,
+        delegated: true,
+    };
     let text = serde_json::to_vec(&me).unwrap();
     let again: WallPaperRemover = serde_json::from_slice(&text).unwrap();
-    assert_eq!((&again.engine, again.color), (&me.engine, me.color));
+    assert_eq!(
+        (&again.engine, again.color, again.delegated),
+        (&me.engine, me.color, me.delegated)
+    );
+    // Legacy note without `delegated` field must still deserialize cleanly.
+    let legacy: WallPaperRemover =
+        serde_json::from_slice(br#"{"engine":null,"color":123}"#).unwrap();
+    assert!(!legacy.delegated);
+    assert_eq!(legacy.color, 123);
     // Nothing of this may touch the desktop of whoever runs the tests.
-    std::mem::forget((me, again));
+    std::mem::forget((me, again, legacy));
 }
 
 impl Drop for WallPaperRemover {
@@ -4561,8 +4699,12 @@ impl Drop for WallPaperRemover {
             Some(exe) => {
                 Self::tell_engine(exe, "play").ok();
             }
+            None if self.delegated => {
+                Self::run_user_helper("off").ok();
+            }
             None => {
                 Self::set_plain(false, self.color).ok();
+                fs::remove_file(Self::user_note()).ok();
             }
         }
         fs::remove_file(Self::note()).ok();

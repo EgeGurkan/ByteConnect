@@ -2643,10 +2643,13 @@ impl Engine {
                 json!({ "ok": true })
             }
             "change" => {
-                let done = self.book.lock().unwrap().change(v["n"].as_u64().unwrap_or(0), v["text"].as_str());
+                let here = v["here"].as_bool().unwrap_or(false);
+                let done = self.book.lock().unwrap().change(v["n"].as_u64().unwrap_or(0), v["text"].as_str(), here);
                 match done {
                     Ok(id) => {
-                        self.hurry_to(&id);
+                        if !id.is_empty() {
+                            self.hurry_to(&id);
+                        }
                         self.news();
                         json!({ "ok": true })
                     }

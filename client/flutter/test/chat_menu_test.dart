@@ -19,6 +19,7 @@ void main() {
       (tester) async {
     platformFFI.setBindingForTesting(_Binding());
     final done = <String?>[];
+    var deletedHere = 0;
     ChatLine? edited;
     await tester.pumpWidget(MaterialApp(
         navigatorKey: globalKey, home: const Scaffold(body: SizedBox())));
@@ -31,10 +32,19 @@ void main() {
                 child: chatLines(
                     context,
                     [
-                      ChatLine(true, DateTime(2026), 'mine', change: (t) async {
-                        done.add(t);
-                        return null;
-                      }),
+                      ChatLine(
+                        true,
+                        DateTime(2026),
+                        'mine',
+                        change: (t) async {
+                          done.add(t);
+                          return null;
+                        },
+                        deleteHere: () async {
+                          deletedHere++;
+                          return null;
+                        },
+                      ),
                       ChatLine(false, DateTime(2026), 'theirs',
                           name: 'Tablet', change: (t) async => null),
                     ],
@@ -61,7 +71,21 @@ void main() {
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     expect(edited?.text, 'mine');
+
+    // Delete on own message lets the user pick local-only or for everybody.
     await menu('mine');
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('message-delete-here'), findsOneWidget);
+    expect(find.text('message-delete-all'), findsOneWidget);
+    await tester.tap(find.text('message-delete-here'));
+    await tester.pumpAndSettle();
+    expect(deletedHere, 1);
+    expect(done, isEmpty);
+
+    await menu('mine');
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('message-delete-all'));
     await tester.pumpAndSettle();
     expect(done, [null]);

@@ -642,9 +642,9 @@ impl Book {
         (self.own_in(WAITS), self.own_in(REFUSED))
     }
 
-    /// The user changes an own message, or takes one out when there is no text: an own one there too, and
-    /// one of the other device only here. Returns the ID of the other device.
-    pub fn change(&mut self, n: u64, text: Option<&str>) -> Result<String, &'static str> {
+    /// The user changes an own message, or takes one out when there is no text: an own one there too
+    /// unless `here` is set, and one of the other device only here. Returns the ID of the other device.
+    pub fn change(&mut self, n: u64, text: Option<&str>, here: bool) -> Result<String, &'static str> {
         let i = self.chats.iter().position(|(k, _)| *k == n).ok_or("Failed")?;
         let m = &mut self.chats[i].1;
         let (mine, with, mid) = (m.mine, m.with.clone(), m.mid.clone());
@@ -656,13 +656,15 @@ impl Book {
             }
         }
         self.changes += 1;
-        if mine {
+        if mine && !(text.is_none() && here) {
             self.to_change.retain(|c| c.with != with || c.mid != mid);
             self.to_change.push(Change { with: with.clone(), mid, body: text.map(Into::into) });
             let too_many = self.to_change.len().saturating_sub(KEPT_WITH_ONE);
             self.to_change.drain(..too_many);
+            Ok(self.by_node(&with).map(|d| d.card.id.clone()).unwrap_or_default())
+        } else {
+            Ok(String::new())
         }
-        Ok(self.by_node(&with).map(|d| d.card.id.clone()).unwrap_or_default())
     }
 
     /// What a device has to hear about messages that it has.

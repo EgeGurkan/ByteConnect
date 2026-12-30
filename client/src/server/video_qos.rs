@@ -391,6 +391,42 @@ impl VideoQoS {
     pub fn in_vbr_state(&self) -> bool {
         self.abr_config && self.displays.iter().all(|e| e.1.support_changing_quality)
     }
+
+    /// Target remote-desktop audio bitrate in kbps for the current network condition.
+    ///
+    /// Video yields first; audio stays at the user's chosen cap (64/128/256/384) while the
+    /// link is healthy, steps down on sustained congestion (never below 64 kbps), and returns
+    /// once the link clears.
+    pub fn target_audio_kbps(&self, chosen_kbps: u32) -> u32 {
+        let cap = chosen_kbps.clamp(64, 384);
+        if self.users.is_empty() {
+            return cap;
+        }
+        let max_delay = self
+            .users
+            .values()
+            .map(|u| u.delay.avg_delay())
+            .max()
+            .unwrap_or(0);
+        let severe_stall = self.users.values().any(|u| u.delay.stall_ticks >= 2);
+        let confirmed_bad = self
+            .users
+            .values()
+            .any(|u| u.delay.consecutive_bad_samples >= 3);
+        let target_ratio = self.latest_quality().ratio().max(BR_MIN_HIGH_RESOLUTION);
+        let ratio_frac = (self.ratio / target_ratio).clamp(0.0, 1.0);
+        if severe_stall || max_delay >= 500 || (confirmed_bad && ratio_frac <= 0.4) {
+            return 64;
+        }
+        if (confirmed_bad && max_delay >= 250) || (self.in_vbr_state() && ratio_frac <= 0.6) {
+            return match cap {
+                384 => 256,
+                256 => 128,
+                _ => 64,
+            };
+        }
+        cap
+    }
 }
 
 // User session management
@@ -971,6 +1007,36 @@ mod tests {
         );
         qos.user_network_delay(1, 10);
         assert_eq!(qos.fps(), FPS, "ordinary recovery can still reach the cap");
+    }
+
+    #[test]
+    fn audio_bitrate_adapts_on_slow_link_and_keeps_64_floor() {
+        let mut qos = stable_qos();
+        assert_eq!(qos.target_audio_kbps(256), 256);
+        assert_eq!(qos.target_audio_kbps(384), 384);
+        assert_eq!(qos.target_audio_kbps(64), 64);
+
+        // Sustained moderate congestion steps down one tier.
+        for _ in 0..3 {
+            qos.user_network_delay(1, 320);
+        }
+        assert_eq!(qos.target_audio_kbps(384), 256);
+        assert_eq!(qos.target_audio_kbps(256), 128);
+        assert_eq!(qos.target_audio_kbps(128), 64);
+        assert_eq!(qos.target_audio_kbps(64), 64);
+
+        // Severe delay or probe stall drops to the 64 kbps floor, never lower.
+        for _ in 0..3 {
+            qos.user_network_delay(1, 650);
+        }
+        assert_eq!(qos.target_audio_kbps(384), 64);
+        assert_eq!(qos.target_audio_kbps(256), 64);
+
+        // Once healthy replies return, target recovers back toward the chosen bitrate.
+        for _ in 0..3 {
+            qos.user_network_delay(1, 10);
+        }
+        assert_eq!(qos.target_audio_kbps(256), 256);
     }
 
     mod adaptation;

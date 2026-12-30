@@ -779,11 +779,11 @@ async fn messages_change_and_go_on_both_sides() {
     let (a, b) = (dev(settings("pc")).await, dev(settings("phone")).await);
     meet(&a, &b).await;
     let texts = |d: &Dev, other: &str| texts_with(d, other);
-    for t in ["bir", "iki"] {
+    for t in ["bir", "iki", "uc"] {
         assert_eq!(a.call(json!({ "op": "send", "to": "phone", "text": t })).await["ok"], true);
     }
     b.call(json!({ "op": "send", "to": "pc", "text": "cevap" })).await;
-    until("all arrived", || texts(&b, "pc").len() == 3 && texts(&a, "phone").len() == 3).await;
+    until("all arrived", || texts(&b, "pc").len() == 4 && texts(&a, "phone").len() == 4).await;
     let n = |d: &Dev, t: &str| {
         let r = blocking(d, json!({ "op": "messages", "after": 0 }));
         r["data"].as_array().unwrap().iter().find(|m| m["text"] == t).map(|m| m["id"].as_u64().unwrap())
@@ -791,8 +791,11 @@ async fn messages_change_and_go_on_both_sides() {
     let before = blocking(&b, json!({ "op": "messages", "after": 0 }))["changes"].clone();
     assert_eq!(a.call(json!({ "op": "change", "n": n(&a, "bir"), "text": "bir!" })).await["ok"], true);
     assert_eq!(a.call(json!({ "op": "change", "n": n(&a, "iki") })).await["ok"], true);
+    // Deleting own message with `here: true` removes it only on the sender's device.
+    assert_eq!(a.call(json!({ "op": "change", "n": n(&a, "uc"), "here": true })).await["ok"], true);
     until("the other side has it", || n(&b, "bir!").is_some() && n(&b, "bir").is_none() && n(&b, "iki").is_none()).await;
     assert_ne!(blocking(&b, json!({ "op": "messages", "after": 0 }))["changes"], before);
+    assert!(n(&a, "uc").is_none() && n(&b, "uc").is_some());
     // One of the other side goes here only, and nobody writes it anew.
     assert!(a.call(json!({ "op": "change", "n": n(&a, "cevap"), "text": "x" })).await["error"].is_string());
     assert_eq!(a.call(json!({ "op": "change", "n": n(&a, "cevap") })).await["ok"], true);

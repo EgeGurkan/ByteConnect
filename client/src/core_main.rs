@@ -404,6 +404,11 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return finish_macos_update(crate::manual_update::execute_macos_update(&args));
             }
         }
+        #[cfg(windows)]
+        if args[0] == "--plain-desktop" {
+            let action = args.get(1).map(|s| s.as_str()).unwrap_or("off");
+            std::process::exit(crate::platform::windows::WallPaperRemover::handle_plain_desktop_cli(action));
+        }
         if args[0] == "--remove" {
             if args.len() == 2 {
                 // sleep a while so that process of removed exe exit

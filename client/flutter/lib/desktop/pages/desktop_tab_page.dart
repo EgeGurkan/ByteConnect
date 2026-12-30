@@ -37,6 +37,20 @@ class DesktopTabPage extends StatefulWidget {
       debugPrintStack(label: '$e');
     }
   }
+
+  static void onCloseSetting() {
+    try {
+      if (!Get.isRegistered<DesktopTabController>()) return;
+      final tabController = Get.find<DesktopTabController>();
+      final index = tabController.state.value.tabs
+          .indexWhere((tab) => tab.key == kTabLabelSettingPage);
+      if (index != -1) {
+        tabController.remove(index);
+      }
+    } catch (e) {
+      debugPrintStack(label: '$e');
+    }
+  }
 }
 
 class _DesktopTabPageState extends State<DesktopTabPage> {

@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     net::UdpSocket,
     sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed, Ordering::SeqCst},
         Arc,
     },
     time::{Duration, Instant},
@@ -67,11 +67,11 @@ impl Shelf {
     }
 }
 
-pub fn run(stream: Arc<Stream>, socket: Arc<UdpSocket>, stop: Arc<AtomicBool>, start: Instant, kbps: u32) -> ResultType<()> {
+pub fn run(stream: Arc<Stream>, socket: Arc<UdpSocket>, stop: Arc<AtomicBool>, start: Instant, target_kbps: Arc<AtomicU32>) -> ResultType<()> {
     let mut encoder = Encoder::new(RATE, Channels::Stereo, Application::Audio)?;
-    let bps = (kbps.clamp(64, 384) * 1000) as i32;
-    encoder.set_bitrate(Bitrate::Bits(bps))?;
-    // Let the receiver recover a dropped packet smoothly without lowering bitrate.
+    let mut current_kbps = target_kbps.load(Relaxed).clamp(64, 384);
+    encoder.set_bitrate(Bitrate::Bits((current_kbps * 1000) as i32))?;
+    // Let the receiver recover a dropped packet smoothly without lowering bitrate prematurely.
     encoder.set_inband_fec(true).ok();
     encoder.set_packet_loss_perc(5).ok();
     let mut ear = Ear::new();
@@ -84,6 +84,15 @@ pub fn run(stream: Arc<Stream>, socket: Arc<UdpSocket>, stop: Arc<AtomicBool>, s
         } else if due.elapsed() > Duration::from_millis(500) {
             // The computer slept.
             n = (start.elapsed().as_millis() / 10) as u32;
+        }
+        if n % 20 == 0 {
+            let want = target_kbps.load(Relaxed).clamp(64, 384);
+            if want != current_kbps {
+                if encoder.set_bitrate(Bitrate::Bits((want * 1000) as i32)).is_ok() {
+                    log::debug!("cast: sound bitrate {current_kbps} -> {want} kbit/s");
+                    current_kbps = want;
+                }
+            }
         }
         shelf.put(&ear.hear());
         let sound = shelf.take();

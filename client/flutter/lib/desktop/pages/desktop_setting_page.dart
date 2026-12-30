@@ -41,6 +41,20 @@ const double _kTabHeight = 40;
 // Every row in a card starts and ends on the same line.
 const double _kCardMaxWidth = 700;
 const double _kCardLeftMargin = 20;
+const double _kScrollbarGuardWidth = 16;
+
+/// True when a tap inside the desktop settings content area lands in the empty
+/// left or right gutter outside the centered cards (and away from the scrollbar).
+@visibleForTesting
+bool isSettingsSideMarginTap(double dx, double areaWidth) {
+  if (areaWidth <= 0) return false;
+  final cardOuter = areaWidth < _kCardMaxWidth ? areaWidth : _kCardMaxWidth;
+  final cardLeft = (areaWidth - cardOuter) / 2 + _kCardLeftMargin;
+  final cardRight = areaWidth - cardLeft;
+  if (dx >= 0 && dx < cardLeft) return true;
+  final rightLimit = areaWidth - _kScrollbarGuardWidth;
+  return dx > cardRight && dx < rightLimit;
+}
 const double _kContentHMargin = 20;
 const double _kContentHSubMargin = _kContentHMargin + 20;
 const double _kCheckBoxLeftMargin = _kContentHMargin;
@@ -311,10 +325,28 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             ),
           ),
           Expanded(
-            child: PageView(
-              controller: controller,
-              physics: NeverScrollableScrollPhysics(),
-              children: _children(),
+            child: LayoutBuilder(
+              builder: (context, constraints) => GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTapUp: (details) {
+                  if (!isSettingsSideMarginTap(
+                      details.localPosition.dx, constraints.maxWidth)) {
+                    return;
+                  }
+                  if (isWeb) {
+                    if (Navigator.canPop(context)) {
+                      Navigator.pop(context);
+                    }
+                  } else {
+                    DesktopTabPage.onCloseSetting();
+                  }
+                },
+                child: PageView(
+                  controller: controller,
+                  physics: NeverScrollableScrollPhysics(),
+                  children: _children(),
+                ),
+              ),
             ),
           )
         ],
