@@ -40,10 +40,18 @@ class _SessionButtonsState extends State<SessionButtons> {
   bool get _hasMouse => widget.onScroll != null && widget.onMouse != null;
   bool get _hasMode => widget.onToggleTouchMode != null;
 
+  String _tr(String key) {
+    try {
+      return translate(key);
+    } catch (_) {
+      return key;
+    }
+  }
+
   Widget _button(IconData icon, String tip, VoidCallback onTap,
           {bool on = false}) => Semantics(
         button: true,
-        label: translate(tip),
+        label: _tr(tip),
         child: InkResponse(
           onTap: onTap,
           radius: _size / 2,
@@ -83,9 +91,9 @@ class _SessionButtonsState extends State<SessionButtons> {
                   onScroll: widget.onScroll!,
                   onButton: widget.onMouse!,
                   labels: [
-                    translate('mouse-left'),
-                    translate('mouse-middle'),
-                    translate('mouse-right'),
+                    _tr('mouse-left'),
+                    _tr('mouse-middle'),
+                    _tr('mouse-right'),
                   ],
                 ),
               ),

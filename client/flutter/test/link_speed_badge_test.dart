@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/link_speed_badge.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart';
+import 'package:flutter_hbb/mobile/widgets/session_buttons.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/rdp_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeFFI extends Fake implements FFI {}
@@ -91,5 +93,69 @@ void main() {
     expect(find.text('340ms'), findsOneWidget);
     final badText = tester.widget<Text>(find.text('340ms'));
     expect(badText.style?.color, const Color(0xFFFF6E6E));
+  });
+
+  test('formats RDP server bandwidth in Kbps and Mbps', () {
+    expect(formatBandwidthKbps(null), '--');
+    expect(formatBandwidthKbps(0), '--');
+    expect(formatBandwidthKbps(850), '850 Kbps');
+    expect(formatBandwidthKbps(850, compact: true), '850Kb');
+    expect(formatBandwidthKbps(12500), '12.5 Mbps');
+    expect(formatBandwidthKbps(12500, compact: true), '12.5Mb');
+  });
+
+  testWidgets('RdpLinkBadge shows live bandwidth and ping with health colors',
+      (tester) async {
+    final session = RdpSession(RdpDevice(key: 'r1', host: '127.0.0.1'), '');
+    addTearDown(session.dispose);
+    session.onNews({'e': 'net', 'rtt': 34, 'kbps': 15200});
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(child: RdpLinkBadge(session)),
+      ),
+    ));
+    expect(find.text('15.2 Mbps'), findsOneWidget);
+    expect(find.text('34ms'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('34ms')).style?.color,
+        const Color(0xFF69F0AE));
+
+    session.onNews({'e': 'net', 'rtt': 145});
+    await tester.pump();
+    expect(find.text('15.2 Mbps'), findsOneWidget);
+    expect(find.text('145ms'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('145ms')).style?.color,
+        const Color(0xFFFFB74D));
+
+    session.updateDelay(310);
+    await tester.pump();
+    expect(find.text('310ms'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('310ms')).style?.color,
+        const Color(0xFFFF6E6E));
+  });
+
+  testWidgets('SessionButtons exposes 1-tap touch/mouse toggle', (tester) async {
+    var touch = true;
+    await tester.pumpWidget(MaterialApp(
+      home: StatefulBuilder(
+        builder: (context, setState) => Scaffold(
+          body: Stack(children: [
+            SessionButtons(
+              onKeyboard: () {},
+              onScroll: (_) {},
+              onMouse: (_, __) {},
+              touchMode: touch,
+              onToggleTouchMode: () => setState(() => touch = !touch),
+              onMenu: () {},
+            ),
+          ]),
+        ),
+      ),
+    ));
+    expect(find.byIcon(Icons.touch_app_rounded), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.touch_app_rounded));
+    await tester.pump();
+    expect(touch, isFalse);
+    expect(find.byIcon(Icons.near_me_rounded), findsOneWidget);
   });
 }

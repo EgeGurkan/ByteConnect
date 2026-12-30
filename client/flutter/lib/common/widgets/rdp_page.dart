@@ -21,6 +21,7 @@ import '../../models/rdp_model.dart';
 import '../../utils/android_documents.dart';
 import '../../utils/tv.dart';
 import 'glass.dart';
+import 'link_speed_badge.dart';
 import 'rdp_view.dart';
 import 'toolbar.dart' show mayUseMicrophone;
 
@@ -279,11 +280,12 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     if (!mounted) return;
     if (!_measured) await _settle();
     if (!mounted) return;
-    if (!_measured && !widget.device.plain) {
+    if (!_measured) {
       _measured = true;
       final delay = await rdpDelay(widget.device.host);
       if (!mounted) return;
-      if (delay != null && delay >= 120) {
+      _s.updateDelay(delay);
+      if (!widget.device.plain && delay != null && delay >= 120) {
         _s.plain = true;
         showToast(translate('slow-link-tip'),
             timeout: const Duration(seconds: 6));
@@ -729,9 +731,31 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       builder: (sheet) => SafeArea(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Row(children: [
+                Expanded(
+                  child: Text(
+                    widget.device.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: g.text,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                RdpLinkBadge(
+                  _s,
+                  onLightSurface: Theme.of(sheet).brightness == Brightness.light,
+                ),
+              ]),
+            ),
             if (isAndroid)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                 child: ScreenTurnButtons(
                   turnLabel: translate('screen-turn'),
                   lockLabel: translate('screen-turn-lock'),
@@ -855,6 +879,10 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
             borderRadius:
                 const BorderRadius.vertical(bottom: Radius.circular(12)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 4, right: 2),
+                child: RdpLinkBadge(_s, compact: true),
+              ),
               for (final (icon, label, onTap) in _actions)
                 Tooltip(
                   message: translate(label),
@@ -885,6 +913,20 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
           ),
           if (!open) _message(g),
           if (open && isDesktop) _bar(),
+          if (open && !isDesktop && !_keyboard)
+            Positioned(
+              top: 8,
+              right: 10,
+              child: SafeArea(
+                child: IgnorePointer(
+                  child: RdpLinkBadge(
+                    _s,
+                    compact: MediaQuery.of(context).size.width < 600,
+                    floating: true,
+                  ),
+                ),
+              ),
+            ),
           if (open && !isDesktop && !_keyboard)
             SessionButtons(
               onKeyboard: _openKeyboard,

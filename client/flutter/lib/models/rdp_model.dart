@@ -287,6 +287,16 @@ class RdpPointer {
   const RdpPointer({this.picture, this.hot = Offset.zero, this.hidden = false});
 }
 
+/// Network speed and latency reported by the RDP server or measured to the host.
+class RdpLinkStats {
+  final int? delayMs;
+  final int? bandwidthKbps;
+  final DateTime? updatedAt;
+  const RdpLinkStats({this.delayMs, this.bandwidthKbps, this.updatedAt});
+
+  bool get hasAny => delayMs != null || bandwidthKbps != null;
+}
+
 enum RdpState { connecting, connected, again, closed }
 
 /// One session, from the first try to its end.
@@ -306,6 +316,7 @@ class RdpSession with ChangeNotifier {
 
   final picture = ValueNotifier<ui.Image?>(null);
   final pointer = ValueNotifier<RdpPointer>(const RdpPointer());
+  final linkStats = ValueNotifier<RdpLinkStats>(const RdpLinkStats());
 
   /// Files that wait on the remote clipboard.
   int filesThere = 0;
@@ -356,6 +367,45 @@ class RdpSession with ChangeNotifier {
   DateTime _touched = DateTime.now();
   (int, int)? _spot;
   Timer? _guard;
+  Timer? _probe;
+  bool _probing = false;
+  DateTime? _lastNetEvent;
+
+  void updateDelay(int? ms) {
+    if (_gone || ms == null) return;
+    final cur = linkStats.value;
+    linkStats.value = RdpLinkStats(
+      delayMs: ms,
+      bandwidthKbps: cur.bandwidthKbps,
+      updatedAt: DateTime.now(),
+    );
+  }
+
+  void _startProbe() {
+    _probe?.cancel();
+    // Skip real socket probes in headless unit tests where no native session exists.
+    if (_id == null) return;
+    _probe = Timer.periodic(const Duration(seconds: 5), (_) => _runProbe());
+    unawaited(_runProbe());
+  }
+
+  Future<void> _runProbe() async {
+    if (_gone || _away || !isOpen || _probing || _id == null) return;
+    final lastNet = _lastNetEvent;
+    if (lastNet != null &&
+        DateTime.now().difference(lastNet) < const Duration(seconds: 6)) {
+      return;
+    }
+    _probing = true;
+    try {
+      final ms = await rdpDelay(device.host);
+      if (!_gone && isOpen && ms != null) {
+        updateDelay(ms);
+      }
+    } finally {
+      _probing = false;
+    }
+  }
 
   /// Windows counts only what somebody does. After a minute without anything the pointer goes one point
   /// aside and back again, which nobody sees and nothing notices.
@@ -457,6 +507,8 @@ class RdpSession with ChangeNotifier {
   void _end(String why, String detail) {
     _guard?.cancel();
     _guard = null;
+    _probe?.cancel();
+    _probe = null;
     state = RdpState.closed;
     applying = false;
     this.why = why;
@@ -492,10 +544,21 @@ class RdpSession with ChangeNotifier {
         _fit();
         _guard ??= Timer.periodic(const Duration(seconds: 20),
             (_) => stayAwake(DateTime.now()));
+        _startProbe();
         return true;
       case 'again':
         state = RdpState.again;
         return true;
+      case 'net':
+        final rtt = n['rtt'] is num ? (n['rtt'] as num).round() : null;
+        final kbps = n['kbps'] is num ? (n['kbps'] as num).round() : null;
+        _lastNetEvent = DateTime.now();
+        linkStats.value = RdpLinkStats(
+          delayMs: rtt ?? linkStats.value.delayMs,
+          bandwidthKbps: kbps ?? linkStats.value.bandwidthKbps,
+          updatedAt: _lastNetEvent,
+        );
+        return false;
       case 'closed':
         final why = n['why'] as String? ?? 'failed';
         if (!_again(why)) _end(why, n['detail'] as String? ?? '');
@@ -678,6 +741,8 @@ class RdpSession with ChangeNotifier {
     _sure?.cancel();
     _guard?.cancel();
     _guard = null;
+    _probe?.cancel();
+    _probe = null;
     final id = _id;
     if (id == null) return;
     _engine?.listen(id, null);
@@ -701,6 +766,7 @@ class RdpSession with ChangeNotifier {
     pointer.value.picture?.dispose();
     picture.dispose();
     pointer.dispose();
+    linkStats.dispose();
     super.dispose();
   }
 }

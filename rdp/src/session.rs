@@ -142,7 +142,7 @@ impl Session {
                     let mut n = news.lock().unwrap();
                     // Only the last one of these counts. So a remote computer that sends them without end
                     // neither fills the memory nor keeps the end of the session from being told.
-                    if ["files-progress", "files", "text", "pointer", "pointer-at", "note"].iter().any(|e| v["e"] == *e) {
+                    if ["files-progress", "files", "text", "pointer", "pointer-at", "note", "net"].iter().any(|e| v["e"] == *e) {
                         n.retain(|o| o["e"] != v["e"]);
                     }
                     if n.len() >= 500 {
@@ -254,6 +254,14 @@ impl Session {
                         response.send(AutoReconnectDecision::Continue).ok();
                     }
                     RdpOutputEvent::AutoReconnected => tell(json!({ "e": "connected" })),
+                    RdpOutputEvent::NetworkCharacteristics { base_rtt_ms, bandwidth_kbps, average_rtt_ms } => {
+                        tell(json!({
+                            "e": "net",
+                            "rtt": average_rtt_ms,
+                            "base": base_rtt_ms,
+                            "kbps": bandwidth_kbps,
+                        }));
+                    }
                     RdpOutputEvent::LogonError(i) => tell(json!({ "e": "note", "text": format!("{i:?}") })),
                     RdpOutputEvent::ConnectionFailure(e) => {
                         let (why, detail) = reason(&e);

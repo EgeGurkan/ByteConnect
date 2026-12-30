@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/model.dart';
+import '../../models/rdp_model.dart';
 
 enum LinkHealth { good, warn, bad }
 
@@ -190,6 +191,140 @@ class LinkSpeedBadge extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// Formats RDP server-reported bandwidth (in kbps) cleanly as Mbps or Kbps.
+String formatBandwidthKbps(int? kbps, {bool compact = false}) {
+  if (kbps == null || kbps <= 0) return '--';
+  if (kbps >= 1000) {
+    final mbps = kbps / 1000.0;
+    final text = mbps >= 100 ? mbps.round().toString() : mbps.toStringAsFixed(1);
+    return compact ? '${text}Mb' : '$text Mbps';
+  }
+  return compact ? '${kbps}Kb' : '$kbps Kbps';
+}
+
+/// Compact pill displaying RDP connection speed (when reported) and live ping (ms),
+/// sharing the same green / orange / red link health coding as [LinkSpeedBadge].
+class RdpLinkBadge extends StatelessWidget {
+  final RdpSession session;
+  final bool compact;
+  final bool floating;
+  final bool onLightSurface;
+
+  const RdpLinkBadge(
+    this.session, {
+    super.key,
+    this.compact = false,
+    this.floating = false,
+    this.onLightSurface = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<RdpLinkStats>(
+      valueListenable: session.linkStats,
+      builder: (context, stats, _) {
+        final sinceDelay = stats.updatedAt == null
+            ? null
+            : DateTime.now().difference(stats.updatedAt!);
+        final health = linkHealthFor(
+          delayMs: stats.delayMs,
+          sinceDelay: sinceDelay != null && sinceDelay >= const Duration(seconds: 12)
+              ? sinceDelay
+              : null,
+          slowTriggered: session.state == RdpState.again || session.plain,
+        );
+
+        final Color accent;
+        final Color bg;
+        final Color border;
+        switch (health) {
+          case LinkHealth.good:
+            accent = onLightSurface
+                ? const Color(0xFF1B5E20)
+                : const Color(0xFF69F0AE);
+            bg = floating
+                ? Colors.black.withOpacity(0.55)
+                : (onLightSurface
+                    ? Colors.black.withOpacity(0.06)
+                    : Colors.black.withOpacity(0.24));
+            border = onLightSurface
+                ? Colors.black.withOpacity(0.12)
+                : Colors.white.withOpacity(0.16);
+            break;
+          case LinkHealth.warn:
+            accent = onLightSurface
+                ? const Color(0xFFE65100)
+                : const Color(0xFFFFB74D);
+            bg = const Color(0xFFFF9800).withOpacity(floating ? 0.30 : 0.24);
+            border = const Color(0xFFFFB74D).withOpacity(0.65);
+            break;
+          case LinkHealth.bad:
+            accent = onLightSurface
+                ? const Color(0xFFC62828)
+                : const Color(0xFFFF6E6E);
+            bg = const Color(0xFFF44336).withOpacity(floating ? 0.36 : 0.30);
+            border = const Color(0xFFFF6E6E).withOpacity(0.75);
+            break;
+        }
+
+        final baseText = health == LinkHealth.good
+            ? (onLightSurface ? Colors.black87 : Colors.white)
+            : accent;
+        final msText = stats.delayMs != null ? '${stats.delayMs}ms' : '--ms';
+        final hasBw = stats.bandwidthKbps != null && stats.bandwidthKbps! > 0;
+        final bwText = hasBw
+            ? formatBandwidthKbps(stats.bandwidthKbps, compact: compact)
+            : null;
+
+        final textStyle = TextStyle(
+          color: baseText,
+          fontSize: compact ? 10.5 : 11.5,
+          fontWeight: FontWeight.w600,
+          height: 1.15,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          decoration: TextDecoration.none,
+        );
+        final pingStyle = textStyle.copyWith(color: accent);
+
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 7 : 9,
+            vertical: compact ? 3.5 : 4,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: 1),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (bwText != null) ...[
+                Icon(Icons.speed_rounded,
+                    size: compact ? 12 : 13, color: baseText.withOpacity(0.85)),
+                const SizedBox(width: 3),
+                Text(bwText, style: textStyle),
+                const SizedBox(width: 7),
+              ],
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: accent,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(msText, style: pingStyle),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -1003,6 +1003,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   onKeyboard: _canType ? _openPcKeyboard : null,
                   onScroll: _canType ? _mouseScroll : null,
                   onMouse: _canType ? _mouseButton : null,
+                  touchMode: gFFI.ffiModel.touchMode,
+                  onToggleTouchMode: _canType ? _toggleTouchModeQuick : null,
                   onMenu: () => setState(() => _showBar = true),
                 )
               : const Offstage()),
@@ -1010,6 +1012,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   bool get _canType =>
       !isWebDesktop && !gFFI.ffiModel.viewOnly && gFFI.ffiModel.keyboard;
+
+  void _toggleTouchModeQuick() {
+    gFFI.ffiModel.toggleTouchMode();
+    final isTouch = gFFI.ffiModel.touchMode;
+    if (isTouch) {
+      gFFI.inputModel.setRelativeMouseMode(false);
+    }
+    bind.mainSetLocalOption(
+        key: gFFI.ffiModel.isPeerAndroid
+            ? kOptionTouchModeAndroid
+            : kOptionTouchMode,
+        value: isTouch ? 'Y' : 'N');
+    unawaited(_placePointer());
+    showToast(translate(isTouch ? 'Touch mode' : 'Mouse mode'),
+        timeout: const Duration(seconds: 2));
+    setState(() {});
+  }
 
   Widget getBodyForMobile() {
     return Container(
