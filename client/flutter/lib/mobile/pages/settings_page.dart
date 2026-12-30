@@ -267,7 +267,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         _isUsingPublicServer = isUsingPublicServer;
       }
 
-      if (update) {
+      if (update && mounted) {
         setState(() {});
       }
     });
@@ -787,22 +787,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
-    final g = Glass.of(context);
-    final glassTheme = SettingsThemeData(
-      settingsListBackground: Colors.transparent,
-      settingsSectionBackground: g.panelTop,
-      dividerColor: g.hairline,
-      titleTextColor: g.textDim,
-      leadingIconsColor: g.textDim,
-      settingsTileTextColor: g.text,
-      tileDescriptionTextColor: g.textDim,
-    );
-    final settings = SettingsList(
-      // Grouped, rounded sections.
-      platform: DevicePlatform.iOS,
-      lightTheme: glassTheme,
-      darkTheme: glassTheme,
-      sections: _forRemote([
+    final glassTheme = _glassSettingsTheme(context);
+    final settings = MobileSettingsList(
+      themeData: glassTheme,
+      sections: _prepareSections([
         SettingsSection(title: Text(translate("Settings")), tiles: [
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
@@ -1178,7 +1166,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           ),
         CustomSettingsSection(
           child: const LegalFooterLink(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 20),
+            padding: EdgeInsets.fromLTRB(12, 12, 12, 20),
           ),
         ),
       ]),
@@ -1312,15 +1300,10 @@ class _SoundPage extends StatelessWidget {
         ),
         body: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 620),
-                child: GlassPanel(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
-                    child: SoundSettings.saved()),
-              ),
-            ),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+            child: GlassPanel(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
+                child: SoundSettings.saved()),
           ),
         ),
       );
@@ -1356,7 +1339,9 @@ class __DisplayPageState extends State<_DisplayPage> {
         title: Text(translate('Display Settings')),
         centerTitle: true,
       ),
-      body: SettingsList(sections: _forRemote([
+      body: MobileSettingsList(
+        themeData: _glassSettingsTheme(context),
+        sections: _prepareSections([
         SettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(
@@ -1559,21 +1544,74 @@ SettingsTile _getPopupDialogRadioEntry({
   );
 }
 
-/// The rows without a switch only know fingers, so the remote of a TV would pass over them.
-List<AbstractSettingsSection> _forRemote(
+/// Matches the horizontal rhythm (12dp left/right, full width on phones and
+/// tablets) of Connection and Share screen tabs without settings_ui's 810dp cap.
+const kMobileTabSideMargin = 12.0;
+
+SettingsThemeData _glassSettingsTheme(BuildContext context) {
+  final g = Glass.of(context);
+  return SettingsThemeData(
+    settingsListBackground: Colors.transparent,
+    settingsSectionBackground: g.panelTop,
+    dividerColor: g.hairline,
+    titleTextColor: g.textDim,
+    leadingIconsColor: g.textDim,
+    trailingTextColor: g.textDim,
+    settingsTileTextColor: g.text,
+    tileDescriptionTextColor: g.textDim,
+    tileHighlightColor: g.panelTop.withOpacity(0.85),
+    inactiveTitleColor: g.textDim.withOpacity(0.6),
+    inactiveSubtitleColor: g.textDim.withOpacity(0.5),
+  );
+}
+
+class MobileSettingsList extends StatelessWidget {
+  final SettingsThemeData themeData;
+  final List<AbstractSettingsSection> sections;
+
+  const MobileSettingsList({
+    super.key,
+    required this.themeData,
+    required this.sections,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: themeData.settingsListBackground,
+      width: double.infinity,
+      child: SettingsTheme(
+        themeData: themeData,
+        platform: DevicePlatform.iOS,
+        child: ListView.builder(
+          itemCount: sections.length,
+          padding: const EdgeInsets.fromLTRB(0, 2, 0, 20),
+          itemBuilder: (context, index) => sections[index],
+        ),
+      ),
+    );
+  }
+}
+
+/// Applies consistent 12dp horizontal margins across phones and tablets, and
+/// wraps clickable rows for TV D-pad focus when running on a TV.
+List<AbstractSettingsSection> _prepareSections(
         List<AbstractSettingsSection> sections) =>
-    !isTv
-        ? sections
-        : [
-            for (final s in sections)
-              s is SettingsSection
-                  ? SettingsSection(
-                      key: s.key,
-                      title: s.title,
-                      margin: s.margin,
-                      tiles: [for (final t in s.tiles) _RemoteRow(t)])
-                  : s
-          ];
+    [
+      for (final s in sections)
+        s is SettingsSection
+            ? SettingsSection(
+                key: s.key,
+                title: s.title,
+                margin: s.margin ??
+                    const EdgeInsetsDirectional.fromSTEB(
+                        kMobileTabSideMargin, 10, kMobileTabSideMargin, 14),
+                tiles: isTv
+                    ? [for (final t in s.tiles) _RemoteRow(t)]
+                    : s.tiles,
+              )
+            : s
+    ];
 
 class _RemoteRow extends AbstractSettingsTile {
   final AbstractSettingsTile row;

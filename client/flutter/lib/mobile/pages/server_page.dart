@@ -206,6 +206,7 @@ class _ServerPageState extends State<ServerPage> {
         child: Consumer<ServerModel>(
             builder: (context, serverModel, child) => SingleChildScrollView(
                   controller: gFFI.serverModel.controller,
+                  padding: const EdgeInsets.only(top: 2),
                   child: Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.start,
@@ -262,7 +263,6 @@ class ServiceNotRunningNotification extends StatelessWidget {
 
 class ServerInfo extends StatelessWidget {
   final model = gFFI.serverModel;
-  final emptyController = TextEditingController(text: "-");
 
   ServerInfo({Key? key}) : super(key: key);
 

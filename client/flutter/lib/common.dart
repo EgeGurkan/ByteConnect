@@ -1759,18 +1759,34 @@ Future<bool> matchPeer(
 
 /// Get the image for the current [platform].
 Widget getPlatformImage(String platform, {double size = 50}) {
-  if (platform.isEmpty) {
-    return Container(width: size, height: size);
+  final normalized = platform.trim().toLowerCase();
+  if (normalized.isEmpty) {
+    return Icon(Icons.devices_rounded, size: size, color: Colors.white);
   }
-  if (platform == kPeerPlatformMacOS) {
-    platform = 'mac';
-  } else if (platform != kPeerPlatformLinux &&
-      platform != kPeerPlatformAndroid) {
-    platform = 'win';
+  final String? asset;
+  if (normalized == kPeerPlatformMacOS.toLowerCase() ||
+      normalized == 'mac' ||
+      normalized == 'macos' ||
+      normalized == 'darwin' ||
+      normalized == 'ios') {
+    asset = 'mac';
+  } else if (normalized == kPeerPlatformLinux.toLowerCase() ||
+      normalized.contains('linux')) {
+    asset = 'linux';
+  } else if (normalized == kPeerPlatformAndroid.toLowerCase() ||
+      normalized.contains('android')) {
+    asset = 'android';
+  } else if (normalized == kPeerPlatformWindows.toLowerCase() ||
+      normalized == 'win' ||
+      normalized.contains('windows')) {
+    asset = 'win';
   } else {
-    platform = platform.toLowerCase();
+    asset = null;
   }
-  return SvgPicture.asset('assets/$platform.svg', height: size, width: size);
+  if (asset == null) {
+    return Icon(Icons.devices_rounded, size: size, color: Colors.white);
+  }
+  return SvgPicture.asset('assets/$asset.svg', height: size, width: size);
 }
 
 class LastWindowPosition {
