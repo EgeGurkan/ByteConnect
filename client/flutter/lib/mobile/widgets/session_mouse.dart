@@ -35,6 +35,7 @@ class _SessionMouseState extends State<SessionMouse> {
   final _held = <int, MouseButtons>{};
   int? _scrolling;
   double _way = 0;
+  bool _stripMoved = false;
 
   @override
   void dispose() {
@@ -62,13 +63,20 @@ class _SessionMouseState extends State<SessionMouse> {
     _way += e.delta.dy;
     final notches = (_way / SessionMouse.notch).truncate();
     if (notches == 0) return;
+    _stripMoved = true;
     _way -= notches * SessionMouse.notch;
     // Like a wheel and a scroll bar: down shows what is below.
     widget.onScroll(-notches);
   }
 
   void _endScroll(PointerEvent e) {
-    if (e.pointer == _scrolling) setState(() => _scrolling = null);
+    if (e.pointer != _scrolling) return;
+    final tap = !_stripMoved && e is PointerUpEvent;
+    final y = e.localPosition.dy;
+    setState(() => _scrolling = null);
+    if (tap) {
+      widget.onScroll(y < SessionMouse.height / 2 ? 1 : -1);
+    }
   }
 
   Widget _button(MouseButtons button, String label) => Semantics(
@@ -103,6 +111,7 @@ class _SessionMouseState extends State<SessionMouse> {
         onPointerDown: (e) {
           if (_scrolling != null) return;
           _way = 0;
+          _stripMoved = false;
           setState(() => _scrolling = e.pointer);
         },
         onPointerMove: _scroll,

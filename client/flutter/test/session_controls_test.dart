@@ -54,6 +54,17 @@ void main() {
       expect(pressed, isEmpty);
     });
 
+    testWidgets('tapping the top or bottom of the scroll strip scrolls one notch',
+        (tester) async {
+      await show(tester);
+      final strip = find.byKey(const ValueKey('session-mouse-strip'));
+      final rect = tester.getRect(strip);
+      await tester.tapAt(Offset(rect.center.dx, rect.top + 16));
+      await tester.tapAt(Offset(rect.center.dx, rect.bottom - 16));
+      expect(scrolled, [1, -1]);
+      expect(below, 0);
+    });
+
     testWidgets('the buttons go down and up', (tester) async {
       await show(tester);
       for (final l in ['L', 'M', 'R']) {

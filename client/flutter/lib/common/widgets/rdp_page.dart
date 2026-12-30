@@ -15,6 +15,7 @@ import '../../mobile/widgets/session_files.dart' show safeFileName;
 import '../../models/input_model.dart';
 import '../../models/live_sessions.dart';
 import '../../models/model.dart';
+import '../../models/platform_model.dart';
 import '../../models/rdp_keys.dart';
 import '../../models/rdp_model.dart';
 import '../../utils/android_documents.dart';
@@ -138,12 +139,14 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   final _focus = FocusNode();
   final _typing = FocusNode();
   final _typed = TextEditingController();
-  final _last = ValueNotifier<(int, int)>((0, 0));
+  final _last = ValueNotifier<(int, int)?>(null);
 
   /// The keyboard on the screen deletes only what is there.
   static final _before = '1' * 200;
   String _was = _before;
   bool _keyboard = false;
+  bool _imeSeen = false;
+  bool _touchMode = true;
 
   /// Ctrl, Alt and the like from the bar above the keyboard, until the next key.
   final _held = <int>{};
@@ -158,6 +161,10 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    try {
+      final saved = bind.mainGetLocalOption(key: 'rdp-touch-mode');
+      if (saved == 'N') _touchMode = false;
+    } catch (_) {}
     final live = widget.live;
     final fresh = live == null || !live.started;
     if (live != null) {
@@ -242,6 +249,17 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       Timer(const Duration(milliseconds: 300), _offer);
     } else {
       _s.release();
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!_keyboard || !mounted) return;
+    final bottom = View.of(context).viewInsets.bottom;
+    if (bottom > 0) {
+      _imeSeen = true;
+    } else if (_imeSeen) {
+      _closeKeyboard();
     }
   }
 
@@ -492,18 +510,24 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   }
 
   void _openKeyboard() {
+    _imeSeen = false;
     _android('enable_soft_keyboard', true);
     _resetTyped();
     setState(() => _keyboard = true);
     Timer(const Duration(milliseconds: 120), () {
-      if (mounted) _typing.requestFocus();
+      if (!mounted || !_keyboard) return;
+      _typing.requestFocus();
+      SystemChannels.textInput.invokeMethod('TextInput.show');
     });
   }
 
   void _closeKeyboard() {
+    _imeSeen = false;
     _dropHeld();
+    _typing.unfocus();
+    SystemChannels.textInput.invokeMethod('TextInput.hide');
     _android('enable_soft_keyboard', false);
-    setState(() => _keyboard = false);
+    if (_keyboard) setState(() => _keyboard = false);
     _focus.requestFocus();
   }
 
@@ -614,8 +638,31 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
 
   // ---- menu ----
 
-  /// The strip and the buttons beside the picture work at the place that was touched last.
-  List<Object> get _there => ['m', _last.value.$1, _last.value.$2];
+  void _toggleTouchMode() {
+    final next = !_touchMode;
+    setState(() => _touchMode = next);
+    try {
+      bind.mainSetLocalOption(key: 'rdp-touch-mode', value: next ? 'Y' : 'N');
+    } catch (_) {}
+    showToast(translate(next ? 'Touch mode' : 'Mouse mode'),
+        timeout: const Duration(seconds: 2));
+  }
+
+  (int, int) _spot() {
+    final p = _last.value;
+    if (p != null) return p;
+    final img = _s.picture.value;
+    if (img == null) return (0, 0);
+    final center = (img.width ~/ 2, img.height ~/ 2);
+    _last.value = center;
+    return center;
+  }
+
+  /// The strip and the buttons beside the picture work at the current cursor (or screen center before first touch).
+  List<Object> get _there {
+    final p = _spot();
+    return ['m', p.$1, p.$2];
+  }
 
   void _mouse(MouseButtons b, bool down) {
     final n = switch (b) {
@@ -629,12 +676,22 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     ]);
   }
 
-  void _scroll(int notches) => _s.input([
-        _there,
-        ['w', (notches * 120).clamp(-240, 240), true]
-      ]);
+  void _scroll(int notches) {
+    if (notches == 0) return;
+    final step = notches > 0 ? 120 : -120;
+    _s.input([
+      _there,
+      for (var i = 0; i < notches.abs(); i++) ['w', step, true],
+    ]);
+  }
 
   List<(IconData, String, VoidCallback)> get _actions => [
+        if (!isDesktop)
+          (
+            _touchMode ? Icons.near_me_rounded : Icons.touch_app_rounded,
+            _touchMode ? 'Mouse mode' : 'Touch mode',
+            _toggleTouchMode
+          ),
         if (widget.onFullscreen != null)
           (Icons.fullscreen_rounded, 'Fullscreen', widget.onFullscreen!),
         if (widget.device.files)
@@ -819,7 +876,13 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
         WidgetsBinding.instance
             .addPostFrameCallback((_) => _onSize(box.biggest));
         return Stack(fit: StackFit.expand, children: [
-          RdpView(session: _s, focus: _focus, last: _last),
+          RdpView(
+            session: _s,
+            focus: _focus,
+            last: _last,
+            touchMode: _touchMode,
+            keepKeyboardFocus: _keyboard,
+          ),
           if (!open) _message(g),
           if (open && isDesktop) _bar(),
           if (open && !isDesktop && !_keyboard)
@@ -828,6 +891,8 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
               onMenu: _menu,
               onScroll: _scroll,
               onMouse: _mouse,
+              touchMode: _touchMode,
+              onToggleTouchMode: _toggleTouchMode,
             ),
           if (_s.progress != null) _progress(g),
           if (_keyboard)
@@ -845,6 +910,7 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
                   enableSuggestions: false,
                   maxLines: null,
                   keyboardType: TextInputType.multiline,
+                  onTapOutside: (_) {},
                   onChanged: _onTyped,
                 ),
               ),

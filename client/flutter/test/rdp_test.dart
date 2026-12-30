@@ -294,6 +294,80 @@ void main() {
       expect(buttons(), isEmpty);
       final way = [for (final e in s.sent) if (e[0] == 'w') e[1] as int];
       expect(way.fold(0, (x, y) => x + y), 240);
+      expect(way.every((w) => w.abs() == 120), isTrue);
+    });
+
+    testWidgets('mouse mode moves cursor relatively and clicks at cursor',
+        (tester) async {
+      s = _Session();
+      focus = FocusNode();
+      final last = ValueNotifier<(int, int)?>((100, 100));
+      await tester.pumpWidget(MaterialApp(
+        home: RdpView(
+          session: s,
+          focus: focus,
+          last: last,
+          touchMode: false,
+        ),
+      ));
+      focus.requestFocus();
+      await tester.pump();
+      s.sent.clear();
+
+      // 1-finger drag moves cursor without pressing left button.
+      final drag = await tester.startGesture(const Offset(50, 50));
+      await drag.moveBy(const Offset(40, 20));
+      await drag.up();
+      expect(buttons(), isEmpty);
+      expect(last.value!.$1, greaterThan(100));
+      expect(last.value!.$2, greaterThan(100));
+      final cursorAfterMove = last.value!;
+
+      // Quick tap left-clicks at the current cursor (does not jump).
+      s.sent.clear();
+      await tester.tapAt(const Offset(10, 10));
+      expect(buttons(), ['0 true', '0 false']);
+      expect(last.value, cursorAfterMove);
+
+      // Two-finger tap right-clicks at the current cursor.
+      s.sent.clear();
+      final f1 = await tester.startGesture(const Offset(20, 20), pointer: 21);
+      final f2 = await tester.startGesture(const Offset(60, 20), pointer: 22);
+      await f1.up();
+      await f2.up();
+      expect(buttons(), ['2 true', '2 false']);
+      expect(last.value, cursorAfterMove);
+    });
+
+    testWidgets('keepKeyboardFocus prevents stealing focus from soft keyboard',
+        (tester) async {
+      s = _Session();
+      focus = FocusNode();
+      final typing = FocusNode();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Stack(children: [
+            RdpView(session: s, focus: focus, keepKeyboardFocus: true),
+            SizedBox(
+              width: 1,
+              height: 1,
+              child: TextField(
+                focusNode: typing,
+                onTapOutside: (_) {},
+              ),
+            ),
+          ]),
+        ),
+      ));
+      typing.requestFocus();
+      await tester.pump();
+      expect(typing.hasFocus, isTrue);
+
+      await tester.tapAt(const Offset(150, 150));
+      await tester.pump();
+      expect(typing.hasFocus, isTrue);
+      expect(focus.hasFocus, isFalse);
+      expect(buttons(), ['0 true', '0 false']);
     });
 
     testWidgets('Alt+Tab goes there, and nothing stays pressed', (tester) async {

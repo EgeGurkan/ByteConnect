@@ -13,11 +13,17 @@ class SessionButtons extends StatefulWidget {
   final void Function(int)? onScroll;
   final void Function(MouseButtons button, bool down)? onMouse;
 
+  /// Optional quick switch between direct touch mode and trackpad/mouse cursor mode (used by RDP).
+  final bool? touchMode;
+  final VoidCallback? onToggleTouchMode;
+
   const SessionButtons(
       {super.key,
       this.onKeyboard,
       this.onScroll,
       this.onMouse,
+      this.touchMode,
+      this.onToggleTouchMode,
       required this.onMenu});
 
   @override
@@ -32,6 +38,7 @@ class _SessionButtonsState extends State<SessionButtons> {
   static bool _mouse = false;
 
   bool get _hasMouse => widget.onScroll != null && widget.onMouse != null;
+  bool get _hasMode => widget.onToggleTouchMode != null;
 
   Widget _button(IconData icon, String tip, VoidCallback onTap,
           {bool on = false}) => Semantics(
@@ -53,10 +60,14 @@ class _SessionButtonsState extends State<SessionButtons> {
   Widget build(BuildContext context) => Positioned.fill(
         child: LayoutBuilder(builder: (context, box) {
           final height = _size *
-              (1 + (widget.onKeyboard == null ? 0 : 1) + (_hasMouse ? 1 : 0));
+              (1 +
+                  (widget.onKeyboard == null ? 0 : 1) +
+                  (_hasMode ? 1 : 0) +
+                  (_hasMouse ? 1 : 0));
           final free = Offset(box.maxWidth - _size - 8, box.maxHeight - height);
           final left = 4 + free.dx * _place.dx;
           final top = free.dy * _place.dy;
+          final isTouch = widget.touchMode ?? true;
           return Stack(children: [
             if (_hasMouse && _mouse)
               Positioned(
@@ -92,6 +103,15 @@ class _SessionButtonsState extends State<SessionButtons> {
                     if (widget.onKeyboard != null)
                       _button(Icons.keyboard_alt_outlined, 'pc-keyboard',
                           widget.onKeyboard!),
+                    if (_hasMode)
+                      _button(
+                        isTouch
+                            ? Icons.touch_app_rounded
+                            : Icons.near_me_rounded,
+                        isTouch ? 'Touch mode' : 'Mouse mode',
+                        widget.onToggleTouchMode!,
+                        on: !isTouch,
+                      ),
                     if (_hasMouse)
                       _button(Icons.mouse_outlined, 'mouse-buttons',
                           () => setState(() => _mouse = !_mouse),
