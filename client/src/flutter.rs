@@ -722,6 +722,11 @@ impl InvokeUiSession for FlutterHandler {
             &[
                 ("speed", &status.speed.map_or(NULL, |it| it)),
                 (
+                    "down_bps",
+                    &status.down_bps.map_or(NULL, |it| it.to_string()),
+                ),
+                ("up_bps", &status.up_bps.map_or(NULL, |it| it.to_string())),
+                (
                     "fps",
                     &serde_json::ser::to_string(&status.fps).unwrap_or(NULL.to_owned()),
                 ),

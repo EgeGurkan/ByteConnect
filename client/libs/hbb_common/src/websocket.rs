@@ -85,6 +85,7 @@ pub struct WsFramedStream {
     addr: SocketAddr,
     encrypt: Option<Encrypt>,
     send_timeout: u64,
+    tx_bytes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl WsFramedStream {
@@ -313,6 +314,7 @@ impl WsFramedStream {
             addr,
             encrypt: None,
             send_timeout: ms_timeout,
+            tx_bytes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
 
         Ok(ws)
@@ -385,6 +387,7 @@ impl WsFramedStream {
     }
 
     pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
+        let len = bytes.len();
         let msg = WsMessage::Binary(bytes);
         if self.send_timeout > 0 {
             timeout(
@@ -395,7 +398,14 @@ impl WsFramedStream {
         } else {
             self.stream.send(msg).await?
         };
+        self.tx_bytes
+            .fetch_add(len, std::sync::atomic::Ordering::Relaxed);
         Ok(())
+    }
+
+    #[inline]
+    pub fn take_tx_bytes(&self) -> usize {
+        self.tx_bytes.swap(0, std::sync::atomic::Ordering::Relaxed)
     }
 
     #[inline]
@@ -593,6 +603,7 @@ mod tests {
             addr,
             encrypt: None,
             send_timeout: 0,
+            tx_bytes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 

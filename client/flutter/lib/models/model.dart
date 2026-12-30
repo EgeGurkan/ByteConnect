@@ -3982,8 +3982,12 @@ class CursorModel with ChangeNotifier {
 
 class QualityMonitorData {
   String? speed;
+  int? downBps;
+  int? upBps;
   String? fps;
   String? delay;
+  int? delayMs;
+  DateTime? lastDelayAt;
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
@@ -4034,6 +4038,18 @@ class QualityMonitorModel with ChangeNotifier {
     _slow.reset();
     _askedFps = null;
     plainNow = false;
+    _data
+      ..speed = null
+      ..downBps = null
+      ..upBps = null
+      ..fps = null
+      ..delay = null
+      ..delayMs = null
+      ..lastDelayAt = null
+      ..targetBitrate = null
+      ..codecFormat = null
+      ..chroma = null;
+    notifyListeners();
     unawaited(applyFps());
   }
 
@@ -4081,9 +4097,25 @@ class QualityMonitorModel with ChangeNotifier {
   updateQualityStatus(Map<String, dynamic> evt) {
     try {
       if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
-        _data.speed = evt['speed'];
+        final s = evt['speed'] as String;
+        _data.speed = s;
+        if (!evt.containsKey('down_bps') ||
+            (evt['down_bps'] as String).isEmpty) {
+          final m = RegExp(r'^([0-9]+(?:\.[0-9]+)?)\s*kB/s$').firstMatch(s);
+          if (m != null) {
+            final kb = double.tryParse(m.group(1)!);
+            if (kb != null) _data.downBps = (kb * 1024).round();
+          }
+        }
         // This one comes every second, whatever the connection does.
         _onLink(_slow.tick);
+      }
+      if (evt.containsKey('down_bps') &&
+          (evt['down_bps'] as String).isNotEmpty) {
+        _data.downBps = int.tryParse(evt['down_bps'] as String);
+      }
+      if (evt.containsKey('up_bps') && (evt['up_bps'] as String).isNotEmpty) {
+        _data.upBps = int.tryParse(evt['up_bps'] as String);
       }
       if (evt.containsKey('fps') && (evt['fps'] as String).isNotEmpty) {
         final fps = jsonDecode(evt['fps']) as Map<String, dynamic>;
@@ -4108,8 +4140,12 @@ class QualityMonitorModel with ChangeNotifier {
       }
       if (evt.containsKey('delay') && (evt['delay'] as String).isNotEmpty) {
         _data.delay = evt['delay'];
-        final delay = int.tryParse(evt['delay']) ?? 0;
-        _onLink(() => _slow.add(delay));
+        final delay = int.tryParse(evt['delay'] as String);
+        if (delay != null && delay >= 0) {
+          _data.delayMs = delay;
+          _data.lastDelayAt = DateTime.now();
+          _onLink(() => _slow.add(delay));
+        }
       }
       if (evt.containsKey('target_bitrate') &&
           (evt['target_bitrate'] as String).isNotEmpty) {

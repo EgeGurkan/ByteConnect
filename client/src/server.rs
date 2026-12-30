@@ -739,7 +739,7 @@ pub fn start_server(_is_server: bool) {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_server(is_server: bool, no_server: bool) {
     let rt_res = if is_server {
-        let workers = num_cpus::get().clamp(2, 4);
+        let workers = num_cpus::get().clamp(4, 8);
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
             .enable_all()

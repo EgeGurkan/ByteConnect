@@ -17,6 +17,7 @@ import 'package:provider/provider.dart';
 import '../../utils/tv.dart';
 import '../../common.dart';
 import '../../common/widgets/overlay.dart';
+import '../../common/widgets/link_speed_badge.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../models/live_sessions.dart';
@@ -873,6 +874,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             }, tooltip: translate('More')),
                           ],
         end: [
+          LinkSpeedBadge(
+            gFFI.qualityMonitorModel,
+            compact: MediaQuery.of(context).size.width < 600,
+          ),
           if (isMobile)
             _barButton(const Icon(Icons.cast_connected_rounded), liveSessions.toMenu,
                 tooltip: translate('back-to-menu')),
@@ -966,6 +971,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onHeight: gFFI.canvasModel.setMobilePanelHeight,
             ),
           ),
+        if (!_showBar && !_showPcKeyboard && !_showEdit && !_showGestureHelp)
+          Obx(() => gFFI.ffiModel.pi.isSet.isTrue &&
+                  gFFI.ffiModel.waitForFirstImage.isFalse
+              ? Positioned(
+                  top: 8,
+                  right: 10,
+                  child: SafeArea(
+                    child: IgnorePointer(
+                      child: ChangeNotifierProvider.value(
+                        value: gFFI.qualityMonitorModel,
+                        child: Consumer<QualityMonitorModel>(
+                          builder: (_, qm, __) => qm.show
+                              ? const SizedBox.shrink()
+                              : LinkSpeedBadge(
+                                  qm,
+                                  compact:
+                                      MediaQuery.of(context).size.width < 600,
+                                  floating: true,
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : const Offstage()),
         if (!_showBar && !_showPcKeyboard && !_showEdit && !_showGestureHelp)
           Obx(() => gFFI.ffiModel.pi.isSet.isTrue &&
                   gFFI.ffiModel.waitForFirstImage.isFalse

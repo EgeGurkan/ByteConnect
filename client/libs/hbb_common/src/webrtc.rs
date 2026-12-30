@@ -103,6 +103,7 @@ pub struct WebRTCStream {
     // Shared by every clone, the `SESSIONS` entry included, because the receive path runs off a
     // clone and the bound is about the pc, not about one handle.
     max_recv_message: Arc<AtomicUsize>,
+    tx_bytes: Arc<AtomicUsize>,
 }
 
 /// Whether a pc `new_inner` built is still wanted, shared by every `NewStreamHandoff` handed out
@@ -254,6 +255,7 @@ impl Clone for WebRTCStream {
             rx_probe: self.rx_probe.clone(),
             disconnected: self.disconnected.clone(),
             max_recv_message: self.max_recv_message.clone(),
+            tx_bytes: self.tx_bytes.clone(),
         }
     }
 }
@@ -906,6 +908,7 @@ impl WebRTCStream {
             rx_probe: RxProbe::new(),
             disconnected,
             max_recv_message: Arc::new(AtomicUsize::new(MAX_RECV_MESSAGE)),
+            tx_bytes: Arc::new(AtomicUsize::new(0)),
         };
         // Insert into the session cache, but never `await pc.close()` while holding this lock:
         // `close()` fires the peer-connection-state handler inline, which itself locks SESSIONS,
@@ -1251,6 +1254,11 @@ impl WebRTCStream {
     }
 
     #[inline]
+    pub fn take_tx_bytes(&self) -> usize {
+        self.tx_bytes.swap(0, Ordering::Relaxed)
+    }
+
+    #[inline]
     pub fn is_secured(&self) -> bool {
         self.peer_verified.load(Ordering::Acquire)
     }
@@ -1304,8 +1312,10 @@ impl WebRTCStream {
     /// message on this stream. A caller that abandons a send must treat the stream as dead and
     /// close it; the built-in `send_timeout` path below already does (it closes the pc).
     pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
+        let len = bytes.len();
         let send_timeout = self.send_timeout;
         let send_gate = self.send_gate.clone();
+        self.tx_bytes.fetch_add(len, Ordering::Relaxed);
         // Bound the WHOLE send (wait-for-open, queueing behind another clone, every write) by
         // send_timeout: otherwise a write parks indefinitely on SCTP backpressure and
         // connection.rs's timer never runs. That parking is also what bounds sender memory —

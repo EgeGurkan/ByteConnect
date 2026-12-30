@@ -13,6 +13,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ops::{Deref, DerefMut},
     pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     task::{Context, Poll},
 };
 use tokio::{
@@ -68,6 +72,7 @@ pub struct FramedStream(
     pub SocketAddr,
     pub Option<Encrypt>,
     pub u64,
+    pub Arc<AtomicUsize>,
 );
 
 impl Deref for FramedStream {
@@ -143,6 +148,7 @@ impl FramedStream {
                         addr,
                         None,
                         0,
+                        Arc::new(AtomicUsize::new(0)),
                     ));
                 }
                 Err(err) => last_error = Some(err),
@@ -182,7 +188,13 @@ impl FramedStream {
             addr,
             None,
             0,
+            Arc::new(AtomicUsize::new(0)),
         )
+    }
+
+    #[inline]
+    pub fn take_tx_bytes(&self) -> usize {
+        self.4.swap(0, Ordering::Relaxed)
     }
 
     pub fn set_raw(&mut self) {
@@ -211,11 +223,13 @@ impl FramedStream {
 
     #[inline]
     pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
+        let len = bytes.len();
         if self.3 > 0 {
             super::timeout(self.3, self.0.send(bytes)).await??;
         } else {
             self.0.send(bytes).await?;
         }
+        self.4.fetch_add(len, Ordering::Relaxed);
         Ok(())
     }
 
@@ -233,6 +247,7 @@ impl FramedStream {
         if let Some(key) = self.2.as_mut() {
             raw = key.enc(&raw);
         }
+        let raw_len = raw.len();
         let limit = self.3;
         let mut item = Some(Bytes::from(raw));
         let mut held: usize = inbox.iter().flatten().map(|b| b.len()).sum();
@@ -245,6 +260,7 @@ impl FramedStream {
                             if let Err(e) = self.0.start_send_unpin(bytes) {
                                 return Poll::Ready(Err(e));
                             }
+                            self.4.fetch_add(raw_len, Ordering::Relaxed);
                         }
                     }
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),

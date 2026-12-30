@@ -51,6 +51,16 @@ impl Stream {
     }
 
     #[inline]
+    pub fn take_tx_bytes(&self) -> usize {
+        match self {
+            #[cfg(feature = "webrtc")]
+            Stream::WebRTC(s) => s.take_tx_bytes(),
+            Stream::WebSocket(s) => s.take_tx_bytes(),
+            Stream::Tcp(s) => s.take_tx_bytes(),
+        }
+    }
+
+    #[inline]
     pub async fn send_bytes(&mut self, bytes: bytes::Bytes) -> ResultType<()> {
         match self {
             #[cfg(feature = "webrtc")]

@@ -409,9 +409,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 continue;
                             }
                             fps_instant = Instant::now();
-                            let mut speed = self.data_count.swap(0, Ordering::Relaxed);
-                            speed = speed * 1000 / elapsed as usize;
-                            let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
+                            let down_bps =
+                                (self.data_count.swap(0, Ordering::Relaxed) as u64) * 1000
+                                    / elapsed as u64;
+                            let up_bps = (peer.take_tx_bytes() as u64) * 1000 / elapsed as u64;
+                            let speed = format!("{:.2}kB/s", down_bps as f32 / 1024 as f32);
 
                             let fps = self.video_threads.iter().map(|(k, v)| {
                                 // Correcting the inaccuracy of status_timer
@@ -435,6 +437,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             };
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
+                                down_bps: Some(down_bps),
+                                up_bps: Some(up_bps),
                                 fps,
                                 chroma,
                                 codec_format,
