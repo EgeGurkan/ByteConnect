@@ -116,6 +116,8 @@ pub fn core_main() -> Option<CoreMainAction> {
         i += 1;
     }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let mut started_installed_tray = false;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]
         let should_check_start_tray = crate::check_process("--server", false);
@@ -125,6 +127,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         #[cfg(target_os = "windows")]
         let should_check_start_tray = crate::platform::is_self_service_running()
             && crate::platform::is_cur_exe_the_installed();
+        started_installed_tray = should_check_start_tray;
         if should_check_start_tray && !crate::check_process("--tray", true) {
             #[cfg(target_os = "linux")]
             hbb_common::allow_err!(crate::platform::check_autostart_config());
@@ -193,7 +196,9 @@ pub fn core_main() -> Option<CoreMainAction> {
     if is_first {
         crate::autostart::apply();
         crate::unpacked::clean_up();
-        std::thread::spawn(crate::tray::start_in_app);
+        if !started_installed_tray {
+            std::thread::spawn(crate::tray::start_in_app);
+        }
     }
     #[cfg(windows)]
     {

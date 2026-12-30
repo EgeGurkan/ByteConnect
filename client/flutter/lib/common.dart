@@ -2940,6 +2940,14 @@ Future<void> onActiveWindowChanged() async {
   print(
       "[MultiWindowHandler] active window changed: ${rustDeskWinManager.getActiveWindows()}");
   if (rustDeskWinManager.getActiveWindows().isEmpty) {
+    // On Windows with close-to-tray enabled, closing remote/sub-windows while the main window
+    // is minimized or in the tray must keep the main app running instead of exiting completely.
+    if (isWindows &&
+        desktopType == DesktopType.main &&
+        mainGetLocalBoolOptionSync(kOptionCloseToTray)) {
+      await rustDeskWinManager.registerActiveWindow(kWindowMainId);
+      return;
+    }
     // close all sub windows
     try {
       if (isLinux) {

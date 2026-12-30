@@ -51,19 +51,22 @@ void main() {
 
   test('the sound of the calls is remembered, and nonsense is not', () async {
     final c = SoundChoice.saved();
-    expect([c.noise, c.limit, c.voice, c.others, c.mic],
-        [NoiseMode.webrtc, SoundChoice.noLimit, 100, 100, '']);
+    expect([c.noise, c.limit, c.bitrate, c.voice, c.others, c.mic],
+        [NoiseMode.webrtc, SoundChoice.noLimit, 256, 100, 100, '']);
     await (c
           ..noise = NoiseMode.gtcrn
           ..limit = -42
+          ..bitrate = 384
           ..voice = 150
           ..others = 80
           ..mic = 'a "mic"')
         .save();
     expect('${SoundChoice.saved()}', '$c');
-    final bad = SoundChoice.from('{"noise":99,"voice":9000,"limit":"x","mic":7}');
-    expect([bad.noise, bad.voice, bad.limit, bad.mic],
-        [NoiseMode.webrtc, 200, SoundChoice.noLimit, '']);
+    expect(_options['audio-bitrate'], '384');
+    final bad = SoundChoice.from(
+        '{"noise":99,"bitrate":999,"voice":9000,"limit":"x","mic":7}');
+    expect([bad.noise, bad.bitrate, bad.voice, bad.limit, bad.mic],
+        [NoiseMode.webrtc, 256, 200, SoundChoice.noLimit, '']);
     // Two of them at once would make the voice hollow.
     expect(c.micWish['noiseSuppression'], isFalse);
     expect(SoundChoice().micWish['noiseSuppression'], isTrue);
@@ -183,6 +186,12 @@ void main() {
       await tester.tap(find.text('RNNoise'));
       await tester.pump();
       expect(now!.noise, NoiseMode.rnnoise);
+      for (final kbps in SoundChoice.bitrates) {
+        expect(find.text('$kbps kbps'), findsOneWidget);
+      }
+      await tester.tap(find.text('384 kbps'));
+      await tester.pump();
+      expect(now!.bitrate, 384);
       await tester.pumpWidget(const SizedBox());
     });
   }

@@ -49,8 +49,12 @@ void main() {
   test('the sound of a screen has two channels, a voice has one', () {
     final parts = withMusic(sdp).split('m=audio');
     expect(parts[1], isNot(contains('stereo')));
-    expect(parts[2], contains('stereo=1;sprop-stereo=1;maxaveragebitrate=256000'));
+    expect(parts[2], contains('stereo=1;sprop-stereo=1;maxaveragebitrate=256000;usedtx=0'));
     expect(parts[1], contains('maxaveragebitrate=96000'));
+    final hi = withMusic(sdp, screenBits: 384000).split('m=audio');
+    expect(hi[2], contains('maxaveragebitrate=384000'));
+    final lo = withMusic(sdp, screenBits: 32000).split('m=audio');
+    expect(lo[2], contains('maxaveragebitrate=64000'));
     const one = 'v=0\r\nm=audio 9\r\na=fmtp:111 minptime=10\r\n';
     expect(withMusic(one), one);
   });

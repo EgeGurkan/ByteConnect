@@ -110,11 +110,21 @@ mod pa_impl {
         }
         #[cfg(target_os = "linux")]
         let mut stream = crate::ipc::connect(1000, "_pa").await?;
-        let mut encoder = AudioEncoder::new(Encoder::new(
+        let mut opus = Encoder::new(
             crate::platform::PA_SAMPLE_RATE,
             Stereo,
             LowDelay,
-        )?);
+        )?;
+        let kbps = hbb_common::config::LocalConfig::get_option("audio-bitrate")
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| matches!(v, 64 | 128 | 256 | 384))
+            .unwrap_or(256);
+        opus.set_bitrate(magnum_opus::Bitrate::Bits((kbps * 1000) as i32)).ok();
+        opus.set_inband_fec(true).ok();
+        opus.set_packet_loss_perc(5).ok();
+        let mut encoder = AudioEncoder::new(opus);
         #[cfg(target_os = "linux")]
         allow_err!(
             stream

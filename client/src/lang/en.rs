@@ -933,6 +933,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sound-gone", "Not connected now"),
         ("sound-limit", "Microphone threshold"),
         ("sound-limit-tip", "What is quieter than the threshold is not sent. The bar shows how loud you are now."),
+        ("sound-quality", "Audio Quality"),
+        ("sound-quality-tip", "Used for shared screens, remote audio and TV casting. Default is 256 kbps; audio keeps priority over video with a 64 kbps minimum on slow networks."),
         ("sound-mic", "Microphone"),
         ("sound-others", "Volume of the others"),
         ("sound-out", "Speaker"),

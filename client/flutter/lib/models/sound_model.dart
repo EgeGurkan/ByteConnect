@@ -36,9 +36,16 @@ class SoundChoice {
   /// Below this many dB the others hear nothing. With this one they hear everything.
   static const noLimit = -100;
   static const _key = 'call-sound';
+  static const _bitrateKey = 'audio-bitrate';
+  static const bitrates = [64, 128, 256, 384];
+  static const defaultBitrate = 256;
+  static const minBitrate = 64;
 
   NoiseMode noise;
   int limit;
+
+  /// Target audio bitrate in kbps (64 / 128 / 256 / 384, default 256).
+  int bitrate;
 
   /// The strength of the own voice and of all others, in percent.
   int voice, others;
@@ -49,11 +56,15 @@ class SoundChoice {
   SoundChoice(
       {this.noise = NoiseMode.webrtc,
       this.limit = noLimit,
+      this.bitrate = defaultBitrate,
       this.voice = 100,
       this.others = 100,
       this.mic = '',
       this.speaker = '',
       this.camera = ''});
+
+  static int validBitrate(dynamic v) =>
+      v is int && bitrates.contains(v) ? v : defaultBitrate;
 
   static SoundChoice from(String text) {
     try {
@@ -64,6 +75,7 @@ class SoundChoice {
       return SoundChoice(
           noise: NoiseMode.of(v['noise']),
           limit: number('limit', noLimit, noLimit, 0),
+          bitrate: validBitrate(v['bitrate']),
           voice: number('voice', 100, 0, 200),
           others: number('others', 100, 0, 200),
           mic: word('mic'),
@@ -78,6 +90,7 @@ class SoundChoice {
   String toString() => jsonEncode({
         'noise': noise.number,
         'limit': limit,
+        'bitrate': bitrate,
         'voice': voice,
         'others': others,
         'mic': mic,
@@ -86,7 +99,10 @@ class SoundChoice {
       });
 
   static SoundChoice saved() => from(bind.mainGetLocalOption(key: _key));
-  Future<void> save() => bind.mainSetLocalOption(key: _key, value: '$this');
+  Future<void> save() async {
+    await bind.mainSetLocalOption(key: _key, value: '$this');
+    await bind.mainSetLocalOption(key: _bitrateKey, value: '$bitrate');
+  }
   SoundChoice copy() => from('$this');
 
   /// What WebRTC is asked for when the microphone opens.

@@ -392,7 +392,7 @@ class _DesktopTabState extends State<DesktopTab>
 
   @override
   void onWindowMinimize() {
-    if (isMainWindow &&
+    if (tabType == DesktopTabType.main &&
         isWindows &&
         mainGetLocalBoolOptionSync(kOptionMinimizeToTray)) {
       windowManager.hide();
@@ -498,7 +498,7 @@ class _DesktopTabState extends State<DesktopTab>
     await _saveFrame(flush: true);
 
     // The program goes on in the notification area.
-    if (isMainWindow &&
+    if (tabType == DesktopTabType.main &&
         isWindows &&
         mainGetLocalBoolOptionSync(kOptionCloseToTray)) {
       await windowManager.hide();

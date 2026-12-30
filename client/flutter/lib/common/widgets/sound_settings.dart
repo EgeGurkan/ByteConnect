@@ -234,6 +234,27 @@ class _SoundSettingsState extends State<SoundSettings> {
               high: 200,
               text: '%${_how.others}',
               onChanged: (v) => _change(() => _how.others = v)),
+          _title(g, translate('sound-quality')),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final kbps in SoundChoice.bitrates)
+              ChoiceChip(
+                label: Text('$kbps kbps',
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: kbps == _how.bitrate ? Colors.white : g.text)),
+                selected: kbps == _how.bitrate,
+                selectedColor: MyTheme.button,
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) {
+                  if (_how.bitrate == kbps) return;
+                  _change(() => _how.bitrate = kbps);
+                },
+              ),
+          ]),
+          const SizedBox(height: 6),
+          Text(translate('sound-quality-tip'),
+              style: TextStyle(fontSize: 12.5, height: 1.4, color: g.textDim)),
           _title(g, translate('noise-title')),
           Wrap(spacing: 6, runSpacing: 6, children: [
             for (final m in NoiseMode.values)

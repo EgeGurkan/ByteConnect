@@ -24,7 +24,17 @@ use talk::{Talk, CONNECTION, HEARTBEAT, ME, PLATFORM, RECEIVER, WEBRTC};
 const APP: &str = "0F5096E8";
 /// How far the TV is behind. It uses the time to ask for lost packets again.
 const DELAY: u32 = 400;
-const SOUND_KBPS: u32 = 160;
+const SOUND_KBPS: u32 = 256;
+const SOUND_KBPS_OPTIONS: [u32; 4] = [64, 128, 256, 384];
+
+pub(crate) fn configured_sound_kbps() -> u32 {
+    hbb_common::config::LocalConfig::get_option("audio-bitrate")
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|v| SOUND_KBPS_OPTIONS.contains(v))
+        .unwrap_or(SOUND_KBPS)
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Wish {
@@ -194,7 +204,7 @@ fn speed_for(w: usize, h: usize, fps: u32) -> u32 {
     (6500. * pixels.powf(0.75) * more) as u32
 }
 
-fn offer(streams: &[(Arc<Stream>, Option<Codec>)], w: &Wish) -> Value {
+fn offer(streams: &[(Arc<Stream>, Option<Codec>)], w: &Wish, sound_kbps: u32) -> Value {
     let list: Vec<Value> = streams
         .iter()
         .enumerate()
@@ -208,7 +218,7 @@ fn offer(streams: &[(Arc<Stream>, Option<Codec>)], w: &Wish) -> Value {
                 None => {
                     v["type"] = "audio_source".into();
                     v["codecName"] = "opus".into();
-                    v["bitRate"] = (SOUND_KBPS * 1000).into();
+                    v["bitRate"] = (sound_kbps * 1000).into();
                     v["channels"] = 2.into();
                 }
                 Some(c) => {
@@ -252,7 +262,7 @@ fn rate_of(v: &Value) -> Option<f64> {
 }
 
 /// What the receiver can show: some only know 1080p, or 30 pictures per second.
-fn limit(w: &mut Wish, answer: &Value) -> u32 {
+fn limit(w: &mut Wish, answer: &Value, sound_kbps: u32) -> u32 {
     let video = &answer["constraints"]["video"];
     let most = &video["maxDimensions"];
     if let (Some(mw), Some(mh)) = (most["width"].as_u64(), most["height"].as_u64()) {
@@ -269,7 +279,10 @@ fn limit(w: &mut Wish, answer: &Value) -> u32 {
         w.fps = w.fps.min((pixels / (w.w * w.h) as f64) as u32).max(5);
     }
     let most = video["maxBitRate"].as_u64().map_or(u32::MAX, |b| (b / 1000) as u32).max(500);
-    speed_for(w.w, w.h, w.fps).min(most)
+    // Keep headroom for the dedicated audio stream so higher video quality never squeezes sound.
+    let audio_reserve = if w.sound { sound_kbps + 40 } else { 0 };
+    let cap = if most == u32::MAX { most } else { most.saturating_sub(audio_reserve).max(500) };
+    speed_for(w.w, w.h, w.fps).min(cap)
 }
 
 type End = Result<(), &'static str>;
@@ -408,13 +421,14 @@ fn cast(c: &mut Control, to: SocketAddr, mut wish: Wish, status: Shared, sight: 
     let mut streams: Vec<(Arc<Stream>, Option<Codec>)> = vec![];
     // Android TV wants these payload types, whatever is in them. The others do not care.
     if wish.sound {
-        streams.push((Arc::new(Stream::new(number(1), 127, sound::RATE)), None));
+        streams.push((Arc::new(Stream::new(number(1), 127, sound::RATE).with_nudge(Duration::from_millis(40))), None));
     }
     let first = number(50_001);
     for (i, codec) in picture::codecs(wish.w, wish.h, wish.fps).into_iter().enumerate() {
         streams.push((Arc::new(Stream::new(first + i as u32, 96, 90_000)), Some(codec)));
     }
-    let answer = c.agree(offer(&streams, &wish))?;
+    let sound_kbps = configured_sound_kbps();
+    let answer = c.agree(offer(&streams, &wish, sound_kbps))?;
     let list = |k: &str| answer[k].as_array().map_or(vec![], |a| a.iter().filter_map(|v| v.as_u64()).collect::<Vec<_>>());
     let mut chosen = vec![];
     for (index, theirs) in list("sendIndexes").into_iter().zip(list("ssrcs")) {
@@ -428,9 +442,9 @@ fn cast(c: &mut Control, to: SocketAddr, mut wish: Wish, status: Shared, sight: 
         return Err("cast-refused");
     };
     let audio = chosen.iter().find(|(_, c)| c.is_none()).map(|(s, _)| s.clone());
-    let kbps = limit(&mut wish, &answer);
+    let kbps = limit(&mut wish, &answer, sound_kbps);
     wish.sound = audio.is_some();
-    log::info!("cast: {}x{} {} fps, {}, {kbps} kbit/s, sound: {}", wish.w, wish.h, wish.fps, codec.name(), wish.sound);
+    log::info!("cast: {}x{} {} fps, {}, {kbps} kbit/s, sound: {} ({sound_kbps} kbit/s)", wish.w, wish.h, wish.fps, codec.name(), wish.sound);
     let socket = Arc::new(stream::socket(SocketAddr::new(to.ip(), port)).map_err(|_| "cast-unreachable")?);
     {
         let mut s = status.lock().unwrap();
@@ -444,20 +458,20 @@ fn cast(c: &mut Control, to: SocketAddr, mut wish: Wish, status: Shared, sight: 
     let mut spawn = |name: &str, f: Box<dyn FnOnce() + Send>| threads.extend(std::thread::Builder::new().name(name.into()).spawn(f).ok());
     let all: Vec<_> = chosen.iter().map(|(s, _)| s.clone()).collect();
     spawn("cast-listen", Box::new({ let (s, o) = (socket.clone(), over.clone()); move || stream::listen(s, all, o) }));
-    if let Some(audio) = audio {
+    if let Some(audio) = audio.clone() {
         let (s, o) = (socket.clone(), over.clone());
         spawn("cast-sound", Box::new(move || {
-            if let Err(e) = sound::run(audio, s, o, start) {
+            if let Err(e) = sound::run(audio, s, o, start, sound_kbps) {
                 // The picture goes on without it.
                 log::error!("cast: no sound: {e}");
             }
         }));
     }
     spawn("cast-picture", Box::new({
-        let (o, why, status, video) = (over.clone(), why.clone(), status.clone(), video.clone());
+        let (o, why, status, video, audio) = (over.clone(), why.clone(), status.clone(), video.clone(), audio.clone());
         move || {
             let mut eye = sight();
-            if let Err(e) = pictures(&mut *eye, codec, &wish, kbps, &video, &socket, &o, start, &status) {
+            if let Err(e) = pictures(&mut *eye, codec, &wish, kbps, &video, audio.as_deref(), &socket, &o, start, &status) {
                 *why.lock().unwrap() = Some(e);
             }
         }
@@ -483,7 +497,7 @@ fn cast(c: &mut Control, to: SocketAddr, mut wish: Wish, status: Shared, sight: 
     end
 }
 
-fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stream, socket: &std::net::UdpSocket, over: &AtomicBool, start: Instant, status: &Shared) -> End {
+fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stream, audio: Option<&Stream>, socket: &std::net::UdpSocket, over: &AtomicBool, start: Instant, status: &Shared) -> End {
     let step = Duration::from_secs_f64(1. / w.fps as f64);
     // As many pictures as the TV holds back, and a few on their way.
     let room = (w.fps * DELAY / 1000 + 4) as i64;
@@ -491,6 +505,7 @@ fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stre
     let (mut yuv, mut spare) = (vec![], vec![]);
     let mut coder: Option<Coder> = None;
     let (mut now_kbps, mut calm, mut jam) = (kbps, 0, 0);
+    let mut audio_again = audio.map_or(0, |a| a.sent().1);
     let (mut fresh, mut sent_at, mut last_ms, mut fails, mut clear) = (false, Instant::now(), -1i64, 0, Instant::now());
     // A picture that did not come out of the encoder yet, and small repairs after a change.
     let mut owed = 0;
@@ -519,9 +534,16 @@ fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stre
                 (s.pictures, s.kbps) = (count, (bytes.wrapping_sub(octets) as f64 / 125. / second.elapsed().as_secs_f64()) as u32);
             }
             (second, count, octets) = (Instant::now(), 0, bytes);
+            // Audio always has priority: if audio queues up or retransmits, video yields bandwidth first.
+            let audio_stressed = audio.map_or(false, |a| {
+                let again = a.sent().1;
+                let lost = again.saturating_sub(audio_again);
+                audio_again = again;
+                a.open() > 15 || lost > 0
+            });
             // The network decides how much fits.
             let was = now_kbps;
-            if jam > w.fps / 10 {
+            if jam > w.fps / 10 || audio_stressed {
                 (now_kbps, calm) = ((now_kbps * 7 / 10).max(kbps / 6).max(300), 0);
             } else {
                 calm += 1;
@@ -585,8 +607,8 @@ fn pictures(eye: &mut dyn Sight, codec: Codec, w: &Wish, kbps: u32, video: &Stre
             fails = 0;
             count += 1;
             let seen = start + Duration::from_millis(at.max(0) as u64);
-            // Four times as fast as it has to be, so that a big picture does not flood the Wi-Fi.
-            let rate = (now_kbps as usize * 125 * 4).max(3_000_000);
+            // Pace video smoothly so large keyframes never flood Wi-Fi queues or delay audio packets.
+            let rate = (now_kbps as usize * 125 * 5 / 2).max(2_500_000);
             video.send(socket, whole, (at as u64 * 90) as u32, seen, data, rate).map_err(|_| "cast-lost")?;
             let mut s = status.lock().unwrap();
             if s.phase != "live" {
@@ -606,14 +628,14 @@ mod tests {
     #[test]
     fn the_wish_stays_in_what_the_tv_can_do() {
         let mut w = wish(&json!({ "w": 3840, "h": 2160, "fps": 60 }));
-        let kbps = limit(&mut w, &json!({ "constraints": { "video": { "maxDimensions": { "width": 1920, "height": 1080, "frameRate": "60000/1001" }, "maxBitRate": 5_000_000 } } }));
-        assert_eq!((w.w, w.h, w.fps, kbps), (1920, 1080, 60, 5000));
+        let kbps = limit(&mut w, &json!({ "constraints": { "video": { "maxDimensions": { "width": 1920, "height": 1080, "frameRate": "60000/1001" }, "maxBitRate": 5_000_000 } } }), SOUND_KBPS);
+        assert_eq!((w.w, w.h, w.fps, kbps), (1920, 1080, 60, 5000 - SOUND_KBPS - 40));
         let mut w = wish(&json!({ "w": 1920, "h": 1080, "fps": 60 }));
-        limit(&mut w, &json!({ "constraints": { "video": { "maxPixelsPerSecond": 1920 * 1080 * 30, "maxDimensions": { "width": 0, "height": 0 } } } }));
+        limit(&mut w, &json!({ "constraints": { "video": { "maxPixelsPerSecond": 1920 * 1080 * 30, "maxDimensions": { "width": 0, "height": 0 } } } }), SOUND_KBPS);
         assert_eq!((w.w, w.h, w.fps), (1920, 1080, 30));
         // Many say nothing about it.
         let mut w = wish(&json!({ "w": 1280, "h": 720, "fps": 30 }));
-        assert_eq!(limit(&mut w, &json!({})), speed_for(1280, 720, 30));
+        assert_eq!(limit(&mut w, &json!({}), SOUND_KBPS), speed_for(1280, 720, 30));
         assert_eq!((w.w, w.h, w.fps), (1280, 720, 30));
     }
 

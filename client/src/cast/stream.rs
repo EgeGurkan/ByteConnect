@@ -32,6 +32,7 @@ pub struct Stream {
     pub clock: u32,
     pub key: [u8; 16],
     pub mask: [u8; 16],
+    nudge_after: Duration,
     state: Mutex<State>,
     wants_key: AtomicBool,
 }
@@ -60,6 +61,7 @@ impl Stream {
             clock,
             key: random(16).try_into().unwrap_or_default(),
             mask: random(16).try_into().unwrap_or_default(),
+            nudge_after: Duration::from_millis(100),
             state: Mutex::new(State {
                 theirs: 0,
                 next: 0,
@@ -74,6 +76,11 @@ impl Stream {
             }),
             wants_key: AtomicBool::new(false),
         }
+    }
+
+    pub fn with_nudge(mut self, after: Duration) -> Self {
+        self.nudge_after = after;
+        self
     }
 
     pub fn starts(&self, their_ssrc: u32) {
@@ -156,7 +163,7 @@ impl Stream {
         for (i, p) in packets.iter().enumerate() {
             put(to, p);
             out += p.len();
-            if i % 12 == 11 {
+            if i % 4 == 3 {
                 let due = Duration::from_secs_f64(out as f64 / rate as f64);
                 if let Some(rest) = due.checked_sub(start.elapsed()).filter(|r| r.as_micros() > 300) {
                     std::thread::sleep(rest);
@@ -185,7 +192,7 @@ impl Stream {
     /// When the end of the newest frame got lost, the receiver knows nothing about it.
     fn nudge(&self, to: &UdpSocket) {
         let mut s = self.state.lock().unwrap();
-        if s.moved.elapsed() < Duration::from_millis(100) {
+        if s.moved.elapsed() < self.nudge_after {
             return;
         }
         let State { open, sequence, moved, .. } = &mut *s;
@@ -292,7 +299,7 @@ fn put(to: &UdpSocket, p: &[u8]) {
 pub fn socket(to: SocketAddr) -> ResultType<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::for_address(to), Type::DGRAM, Some(Protocol::UDP))?;
-    s.set_send_buffer_size(1 << 20).ok();
+    s.set_send_buffer_size(2 << 20).ok();
     let any: SocketAddr = if to.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
     s.bind(&any.into())?;
     s.connect(&to.into())?;

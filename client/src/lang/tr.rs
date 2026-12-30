@@ -1277,6 +1277,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sound-gone", "Şu an bağlı değil"),
         ("sound-limit", "Mikrofon eşiği"),
         ("sound-limit-tip", "Eşikten sessiz olan gönderilmez. Çubuk şu anki sesinizi gösterir."),
+        ("sound-quality", "Ses Kalitesi"),
+        ("sound-quality-tip", "Ekran paylaşımı, uzak oturum sesi ve TV yansıtma için kullanılır. Varsayılan 256 kbps; yavaş ağlarda en az 64 kbps ile ses her zaman görüntüden öncelikli kalır."),
         ("sound-mic", "Mikrofon"),
         ("sound-others", "Karşı tarafın ses gücü"),
         ("sound-out", "Hoparlör"),

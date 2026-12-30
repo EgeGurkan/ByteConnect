@@ -69,20 +69,28 @@ String withoutAddresses(String sdp) => sdp
     .join('\r\n');
 
 /// What a voice and what the sound of a screen may take, in bits. Pictures get less when there are more
-/// who look. Sound never does.
-const voiceBits = 96000, musicBits = 256000;
+/// who look. Sound never drops below [minAudioBits] even on slow networks.
+const minAudioBits = 64000, voiceBits = 96000, musicBits = 256000;
 
 /// Full quality for both sounds. The one of a screen is music and not a voice: the last part of the
-/// description gets two channels.
-String withMusic(String sdp) {
+/// description gets two channels, continuous timestamps (`usedtx=0`), and in-band FEC so games and videos
+/// stay crisp and in sync.
+String withMusic(String sdp, {int screenBits = musicBits}) {
+  final target = screenBits.clamp(minAudioBits, 384000);
   String say(String part, String more) => part.replaceAllMapped(
-      RegExp(r'a=fmtp:(\d+) (minptime=[^\r\n]*)'),
-      (m) => 'a=fmtp:${m[1]} ${m[2]};$more');
+      RegExp(r'a=fmtp:(\d+) (minptime=[^\r\n]*)'), (m) {
+        final cur = m[2]!;
+        final add = [
+          for (final item in more.split(';'))
+            if (!cur.contains(item.split('=').first)) item
+        ].join(';');
+        return add.isEmpty ? 'a=fmtp:${m[1]} $cur' : 'a=fmtp:${m[1]} $cur;$add';
+      });
   final first = sdp.indexOf('m=audio'), at = sdp.lastIndexOf('m=audio');
   if (at <= first) return sdp;
-  return say(sdp.substring(0, at), 'maxaveragebitrate=$voiceBits') +
+  return say(sdp.substring(0, at), 'maxaveragebitrate=$voiceBits;useinbandfec=1') +
       say(sdp.substring(at),
-          'stereo=1;sprop-stereo=1;maxaveragebitrate=$musicBits');
+          'stereo=1;sprop-stereo=1;maxaveragebitrate=$target;useinbandfec=1;usedtx=0');
 }
 
 /// How a screen is shared.
@@ -1012,6 +1020,9 @@ class CallModel with WidgetsBindingObserver {
       await toggleCam();
       await toggleCam();
     }
+    if (was.bitrate != now.bitrate) {
+      await _each((l) => l.send());
+    }
     applyVolumes();
     changed();
   }
@@ -1394,13 +1405,15 @@ class _Link {
         if (pc == null || sdp is! String) return;
         if (type == 'answer') {
           if (!_offers || _answered) return;
-          await pc.setRemoteDescription(RTCSessionDescription(withMusic(sdp), 'answer'));
+          await pc.setRemoteDescription(RTCSessionDescription(
+              withMusic(sdp, screenBits: m.sound.bitrate * 1000), 'answer'));
           _answered = true;
           await _lead();
           return;
         }
         if (_offers || type != 'offer') return;
-        await pc.setRemoteDescription(RTCSessionDescription(withMusic(sdp), 'offer'));
+        await pc.setRemoteDescription(RTCSessionDescription(
+            withMusic(sdp, screenBits: m.sound.bitrate * 1000), 'offer'));
         if (_parts.isEmpty) {
           final parts = await pc.getTransceivers();
           parts.sort((a, b) => int.parse(a.mid).compareTo(int.parse(b.mid)));
@@ -1480,13 +1493,14 @@ class _Link {
       if (_parts[i].sender.track?.id == tracks[i]?.id) continue;
       await _parts[i].sender.replaceTrack(tracks[i]);
     }
+    final screenAudioBits = m.sound.bitrate * 1000;
+    final audioReserve = voiceBits + (tracks[_music] != null ? screenAudioBits : 0);
     if (tracks[_screen] != null) {
       final how = m.quality;
+      final totalVideo = how.bitsFor(m.screenSize()?.shortestSide.round() ?? 0) ~/
+          max(1, m._links.keys.where(m.isWatched).length);
       await _limit(_parts[_screen].sender,
-          bits: max(
-              500000,
-              how.bitsFor(m.screenSize()?.shortestSide.round() ?? 0) ~/
-                  max(1, m._links.keys.where(m.isWatched).length)),
+          bits: max(500000, totalVideo - audioReserve),
           fps: how.fps,
           height: how.height);
     }
@@ -1494,7 +1508,7 @@ class _Link {
       await _limit(_parts[_cam].sender,
           bits: max(250000, 2500000 ~/ max(1, m._links.length)), fps: 30);
     }
-    for (final (i, bits) in [(_voice, voiceBits), (_music, musicBits)]) {
+    for (final (i, bits) in [(_voice, voiceBits), (_music, screenAudioBits)]) {
       if (tracks[i] != null) await _soundFirst(_parts[i].sender, bits);
     }
     assert(_voice == 0 && _music == 3);
@@ -1506,6 +1520,7 @@ class _Link {
       final all = p.encodings;
       if (all == null || all.isEmpty) return;
       all.first
+        ..minBitrate = min(minAudioBits, bits)
         ..maxBitrate = bits
         ..priority = RTCPriorityType.high
         ..networkPriority = RTCPriorityType.high;
@@ -1524,6 +1539,8 @@ class _Link {
       all.first
         ..maxBitrate = bits
         ..maxFramerate = fps
+        ..priority = RTCPriorityType.low
+        ..networkPriority = RTCPriorityType.low
         ..scaleResolutionDownBy =
             ScreenQuality.downBy(m.screenSize() ?? Size.zero, height);
       await s.setParameters(p);

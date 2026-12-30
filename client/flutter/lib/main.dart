@@ -193,6 +193,9 @@ void runMainApp(bool startService) async {
       rustDeskWinManager.registerActiveWindow(kWindowMainId);
     } else if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {
       windowManager.hide();
+      if (isWindows && mainGetLocalBoolOptionSync(kOptionCloseToTray)) {
+        rustDeskWinManager.registerActiveWindow(kWindowMainId);
+      }
     } else {
       windowManager.show();
       windowManager.focus();
