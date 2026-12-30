@@ -5,11 +5,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../models/cast_model.dart';
 import '../../models/live_sessions.dart';
 import '../../models/message_model.dart';
 import '../../utils/multi_window_manager.dart';
+import 'cast_view.dart';
 import 'glass.dart';
 
 /// One line of the list.
@@ -20,6 +23,10 @@ class ActiveSession {
   /// What kind of connection it is.
   final String kind;
   final bool connected;
+
+  /// Extra text shown beside [kind]. When omitted and not [connected], "reconnecting" is shown.
+  final String? detail;
+  final String? closeTooltip;
   final VoidCallback open;
   final VoidCallback? close;
   const ActiveSession(
@@ -27,8 +34,27 @@ class ActiveSession {
       required this.title,
       required this.kind,
       this.connected = true,
+      this.detail,
+      this.closeTooltip,
       required this.open,
       this.close});
+}
+
+ActiveSession? castActiveSession(CastModel model) {
+  final s = model.state.value;
+  if (!s.running) return null;
+  return ActiveSession(
+    icon: s.live ? Icons.cast_connected_rounded : Icons.cast_rounded,
+    title: s.name,
+    kind: 'cast-title',
+    connected: s.live,
+    detail: s.live
+        ? (s.text.isNotEmpty ? s.text : null)
+        : translate('Connecting...'),
+    closeTooltip: 'cast-stop',
+    open: () => showCastDialog(model: model),
+    close: () => unawaited(model.stop()),
+  );
 }
 
 const _kinds = {
@@ -90,7 +116,8 @@ Future<List<ActiveSession>> _inWindows() async => [
     ];
 
 class ActiveSessionsView extends StatefulWidget {
-  const ActiveSessionsView({super.key});
+  final CastModel? cast;
+  const ActiveSessionsView({super.key, this.cast});
 
   @override
   State<ActiveSessionsView> createState() => _ActiveSessionsViewState();
@@ -100,10 +127,12 @@ class _ActiveSessionsViewState extends State<ActiveSessionsView> {
   List<ActiveSession>? _windows;
   Timer? _looking;
   bool _busy = false;
+  CastModel get _cast => widget.cast ?? castModel;
 
   @override
   void initState() {
     super.initState();
+    unawaited(_cast.look());
     if (!isDesktop) return;
     _look();
     _looking = Timer.periodic(const Duration(seconds: 2), (_) => _look());
@@ -129,11 +158,23 @@ class _ActiveSessionsViewState extends State<ActiveSessionsView> {
   }
 
   @override
-  Widget build(BuildContext context) => isDesktop
-      ? ActiveSessionsList(_windows ?? const [], known: _windows != null)
-      : ListenableBuilder(
-          listenable: liveSessions,
-          builder: (_, __) => ActiveSessionsList(_onPhone()));
+  Widget build(BuildContext context) => Obx(() {
+        final castEntry = castActiveSession(_cast);
+        if (isDesktop) {
+          final all = [
+            if (_windows != null) ..._windows!,
+            if (castEntry != null) castEntry,
+          ];
+          return ActiveSessionsList(all,
+              known: _windows != null || castEntry != null);
+        }
+        return ListenableBuilder(
+            listenable: liveSessions,
+            builder: (_, __) => ActiveSessionsList([
+                  ..._onPhone(),
+                  if (castEntry != null) castEntry,
+                ]));
+      });
 }
 
 class ActiveSessionsList extends StatelessWidget {
@@ -190,52 +231,59 @@ class ActiveSessionsList extends StatelessWidget {
           onTap: s.open,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
-            child: Row(children: [
-              Icon(s.icon, size: 24, color: g.accent),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(s.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: g.text)),
-                      const SizedBox(height: 3),
-                      Row(children: [
-                        Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                                color:
-                                    s.connected ? Glass.online : Glass.busy,
-                                shape: BoxShape.circle)),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                              [
-                                translate(s.kind),
-                                if (!s.connected) translate('active-lost'),
-                              ].join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style:
-                                  TextStyle(fontSize: 12.5, color: g.textDim)),
-                        ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 40),
+              child: Row(children: [
+                Icon(s.icon, size: 24, color: g.accent),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(s.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: g.text)),
+                        const SizedBox(height: 3),
+                        Row(children: [
+                          Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                  color:
+                                      s.connected ? Glass.online : Glass.busy,
+                                  shape: BoxShape.circle)),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                                [
+                                  translate(s.kind),
+                                  if (s.detail != null)
+                                    s.detail!
+                                  else if (!s.connected)
+                                    translate('active-lost'),
+                                ].join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 12.5, color: g.textDim)),
+                          ),
+                        ]),
                       ]),
-                    ]),
-              ),
-              if (s.close != null)
-                GlassIconButton(
-                    icon: Icons.close_rounded,
-                    size: 40,
-                    iconSize: 20,
-                    tooltip: translate('Disconnect'),
-                    onPressed: s.close),
-            ]),
+                ),
+                if (s.close != null)
+                  GlassIconButton(
+                      icon: Icons.close_rounded,
+                      size: 40,
+                      iconSize: 20,
+                      tooltip: translate(s.closeTooltip ?? 'Disconnect'),
+                      onPressed: s.close),
+              ]),
+            ),
           ),
         ),
       );

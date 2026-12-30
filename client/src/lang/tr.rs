@@ -1365,6 +1365,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("cast-title", "Televizyona Yansıt"),
         ("cast-short", "Yansıt"),
         ("cast-show", "Ayrıntılar"),
+        ("cast-hide", "Gizle"),
         ("cast-stop", "Yansıtmayı Durdur"),
         ("cast-live", "Gösterilen yer:"),
         ("cast-tip", "Bu ekranı Chromecast veya Miracast olan bir televizyonda gösterir."),

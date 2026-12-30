@@ -1021,6 +1021,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("cast-title", "Cast to TV"),
         ("cast-short", "Cast"),
         ("cast-show", "Details"),
+        ("cast-hide", "Hide"),
         ("cast-stop", "Stop Casting"),
         ("cast-live", "Shown on:"),
         ("cast-tip", "Shows this screen on a TV with Chromecast or Miracast."),

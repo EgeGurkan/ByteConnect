@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/icon.png" alt="Byte Connect icon" width="112" height="112"><br>
   <strong>Byte Connect</strong><br>
-  Remote control, Remote Desktop (RDP), voice and video calls, screen sharing, casting to a TV, file transfer, messages and virtual LAN rooms. No account, no server of your own.
+  Remote control, Remote Desktop (RDP), voice and video calls with noise suppression, screen sharing, casting to a TV, file transfer, messages and virtual LAN rooms. No account, no server of your own.
 </p>
 
 <p align="center">
@@ -24,6 +24,7 @@ Byte Connect is built on the source code of [RustDesk](https://github.com/rustde
 - [Automatic updates](#automatic-updates)
 - [Installing on Android](#installing-on-android)
 - [How devices find each other](#how-devices-find-each-other)
+- [What a device is made of](#what-a-device-is-made-of)
 - [ID and password](#id-and-password)
 - [LAN Bridge: virtual LAN rooms](#lan-bridge-virtual-lan-rooms)
 - [Remote Desktop (RDP)](#remote-desktop-rdp)
@@ -199,11 +200,11 @@ Android asks for the microphone and the camera with the first call. A phone ring
 
 ## Casting to a TV
 
-Shows the screen of this device on a TV in the same network. On Windows the *Cast* button is on the first page, on an Android phone or tablet it is under *Share screen*.
+Shows the screen of this device on a TV in the same network. On Windows the cast icon sits on the right side of the bottom status bar in the left sidebar; on an Android phone or tablet it is under *Share screen*.
 
 - **Chromecast:** choose the resolution (720p to 4K), 30 or 60 pictures a second and whether the sound goes along, then the TV. The app speaks to it directly, so no browser runs for it, and a graphics card or phone chip that can encode H.264 does the work. A TV that knows less gets less, and the window shows what it really gets. The TV shows the picture a little later, because it keeps about half a second in reserve against a weak Wi-Fi.
 - **Miracast:** opens the wireless display page of Windows or Android, such as Smart View. The system does the rest and chooses resolution and speed.
-- Casting goes on in the background until you stop it here or on the TV. Android asks before the screen may be seen, and may end it when the phone locks. The sound of an Android device needs Android 11.
+- Once casting starts you can hide the cast window while the stream keeps running in the background. The active cast appears in *Active Connections*, where you can reopen its details or stop it with the close button. Android asks before the screen may be seen, and may end it when the phone locks. The sound of an Android device needs Android 11.
 
 Byte Connect cannot receive a cast.
 
@@ -228,7 +229,7 @@ Byte Connect cannot receive a cast.
 - **View Only** shows the other screen without sending your mouse and keyboard. **Lock Panning and Zoom** keeps the picture in its place on a touch screen.
 - The session menu can restart, shut down or put the other computer to sleep.
 - On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
-- **Several connections at once:** on a phone or tablet the button beside *Hide Toolbar* in the bar of the session goes back to the menu and leaves the session open; in an RDP session it is *Active Connections* in the menu. The first tab, *Active Connections*, brings you back without connecting again. No picture is sent for a session that waits there. On a computer every session has its own window, and the same tab brings it to the front.
+- **Several connections at once:** on a phone or tablet the button beside *Hide Toolbar* in the bar of the session goes back to the menu and leaves the session open; in an RDP session it is *Active Connections* in the menu. The first tab, *Active Connections*, brings you back without connecting again. No picture is sent for a session that waits there. On a computer every session has its own window, and the same tab brings it to the front. An active TV cast also appears there so you can reopen its details or stop it.
 - The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged. The back swipe of Android from the edge does nothing during a session, so it cannot end one by accident.
 - **Esc, Alt+Tab, Alt+F4 and the Windows key** of a keyboard on a tablet reach the other device when Byte Connect is turned on under *Accessibility*. Only Esc and what is pressed together with Alt or the Windows key is taken over, and only during a session.
 - **Alt+F4 with media keys:** some keyboards send "darker" where F4 is printed. Byte Connect knows the Samsung Book Cover Keyboard; for others open *Settings > Teach the F Keys* once and press them.

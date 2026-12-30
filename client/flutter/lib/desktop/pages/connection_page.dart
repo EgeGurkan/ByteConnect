@@ -15,9 +15,11 @@ import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
+import '../../common/widgets/cast_view.dart';
 import '../../common/widgets/glass.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
+import '../../models/cast_model.dart';
 import '../../models/link_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
@@ -40,6 +42,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   @override
   void initState() {
     super.initState();
+    if (isWindows) unawaited(castModel.look());
     _updateTimer = periodic_immediate(Duration(seconds: 1), () async {
       updateStatus();
     });
@@ -71,7 +74,8 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
         hoverColor: Colors.transparent,
         onTap: stopped ? () => start_service(true) : null,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+          padding: EdgeInsets.fromLTRB(
+              18, isWindows ? 7 : 13, isWindows ? 12 : 18, isWindows ? 7 : 13),
           child: Row(children: [
             Container(
               width: 8,
@@ -92,6 +96,10 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: g.accent)),
+            if (isWindows) ...[
+              if (stopped) const SizedBox(width: 6),
+              const CastButton(),
+            ],
           ]),
         ),
       );

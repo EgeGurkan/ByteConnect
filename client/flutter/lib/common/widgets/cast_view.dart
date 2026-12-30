@@ -7,25 +7,35 @@ import '../../common.dart';
 import '../../models/cast_model.dart';
 import 'glass.dart';
 
-void showCastDialog({CastModel? model}) {
+void showCastDialog({CastModel? model, OverlayDialogManager? dialogs}) {
   final m = model ?? castModel;
+  if (m.watched) return;
   m.error.value = '';
   m.watched = true;
   m.look();
   m.search();
-  gFFI.dialogManager
-      .show((setState, close, context) => CustomAlertDialog(
-            title: Text(translate('cast-title')),
-            contentBoxConstraints:
-                const BoxConstraints(minWidth: 380, maxWidth: 460),
-            content: CastView(m),
-            actions: [dialogButton('Close', onPressed: close, isOutline: true)],
-            onCancel: close,
-          ))
+  (dialogs ?? gFFI.dialogManager)
+      .show(
+        (setState, close, context) => CustomAlertDialog(
+          title: Text(translate('cast-title')),
+          contentBoxConstraints:
+              const BoxConstraints(minWidth: 380, maxWidth: 460),
+          content: CastView(m),
+          actions: [
+            Obx(() => dialogButton(
+                m.state.value.running ? 'cast-hide' : 'Close',
+                onPressed: close,
+                isOutline: true)),
+          ],
+          onCancel: close,
+        ),
+        clickMaskDismiss: true,
+        backDismiss: true,
+      )
       .whenComplete(() => m.watched = false);
 }
 
-/// Beside the title of a card. While a cast goes on it has another color.
+/// Icon-only button in the bottom status row of the desktop sidebar. While a cast goes on it uses the accent color.
 class CastButton extends StatelessWidget {
   final CastModel? model;
   const CastButton({super.key, this.model});
@@ -34,28 +44,15 @@ class CastButton extends StatelessWidget {
   Widget build(BuildContext context) => Obx(() {
         final state = (model ?? castModel).state.value;
         final g = Glass.of(context);
-        final color = state.running ? g.accent : g.textDim;
-        return Tooltip(
-          message: translate('cast-title'),
-          child: TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: color,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              minimumSize: const Size(0, 30),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => showCastDialog(model: model),
-            icon: Icon(
-                state.live ? Icons.cast_connected_rounded : Icons.cast_rounded,
-                size: 18),
-            label: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 160),
-              child: Text(state.running ? state.name : translate('cast-short'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13)),
-            ),
-          ),
+        return GlassIconButton(
+          icon: state.live ? Icons.cast_connected_rounded : Icons.cast_rounded,
+          color: state.running ? g.accent : g.textDim,
+          size: 30,
+          iconSize: 18,
+          tooltip: state.running
+              ? '${translate('cast-title')} · ${state.name}'
+              : translate('cast-title'),
+          onPressed: () => showCastDialog(model: model),
         );
       });
 }
