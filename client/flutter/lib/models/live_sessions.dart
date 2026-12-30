@@ -200,6 +200,7 @@ class LiveSessions with ChangeNotifier {
     } else {
       s.rdp!.removeListener(notifyListeners);
       if (isAndroid) FFI.keepSessionAlive(s.rdp!, false);
+      WakelockManager.disable(s.rdp!.awakeHere);
       s.rdp!.dispose();
     }
     _ended.remove(s);

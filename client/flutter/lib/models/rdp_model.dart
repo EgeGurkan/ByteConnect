@@ -324,6 +324,9 @@ class RdpSession with ChangeNotifier {
     if (!v) _draw();
   }
 
+  /// Keeps the screen of this device on, from the first page of the session to its end.
+  final awakeHere = UniqueKey();
+
   /// Copies of files that came or go. They stay as long as the session.
   Directory? copies;
 

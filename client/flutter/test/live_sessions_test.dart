@@ -14,6 +14,8 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/rdp_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
   @override
@@ -23,6 +25,17 @@ class _Binding extends Fake implements RustdeskImpl {
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';
+}
+
+class _Wakelock extends WakelockPlusPlatformInterface {
+  final List<bool> asked;
+  _Wakelock(this.asked);
+  @override
+  bool get isMock => true;
+  @override
+  Future<void> toggle({required bool enable}) async => asked.add(enable);
+  @override
+  Future<bool> get enabled async => asked.lastOrNull ?? false;
 }
 
 void main() {
@@ -63,6 +76,22 @@ void main() {
       expect(readWindowSessions(WindowType.Rdp, nothing), isEmpty);
     }
     expect(readWindowSessions(WindowType.Rdp, 'no json'), isEmpty);
+  });
+
+  test('the screen stays on until the last session is over', () async {
+    final asked = <bool>[];
+    final wakelock = WakelockPlusPlatformInterface.instance;
+    addTearDown(() => WakelockPlusPlatformInterface.instance = wakelock);
+    WakelockPlusPlatformInterface.instance = _Wakelock(asked);
+    final a = UniqueKey(), b = UniqueKey();
+    WakelockManager.enable(a, isServer: true);
+    WakelockManager.enable(b, isServer: true);
+    WakelockManager.disable(a);
+    await Future.delayed(Duration.zero);
+    expect(asked, [true]);
+    WakelockManager.disable(b);
+    await Future.delayed(Duration.zero);
+    expect(asked, [true, false]);
   });
 
   testWidgets('one tap goes back, the cross ends it', (tester) async {

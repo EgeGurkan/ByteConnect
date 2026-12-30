@@ -792,16 +792,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return BottomAppBar(
       elevation: 10,
       color: MyTheme.accent,
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          // More buttons than a narrow phone has room for.
-          Flexible(
-              child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                      children: <Widget>[
+      child: SessionBarRow(
+        buttons: <Widget>[
                             _barButton(const Icon(Icons.clear),
                                 () => clientClose(sessionId, gFFI),
                                 tooltip: translate('Disconnect')),
@@ -879,7 +871,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               setState(() => _showEdit = false);
                               showActions(widget.id);
                             }, tooltip: translate('More')),
-                          ]))),
+                          ],
+        end: [
           if (isMobile)
             _barButton(const Icon(Icons.cast_connected_rounded), liveSessions.toMenu,
                 tooltip: translate('back-to-menu')),
@@ -1927,6 +1920,28 @@ class FABLocation extends FloatingActionButtonLocation {
     final offset = location.getOffset(scaffoldGeometry);
     return Offset(offset.dx + offsetX, offset.dy + offsetY);
   }
+}
+
+/// The bar of a session: [buttons] at the left edge, [end] together at the right one, however wide the
+/// screen is.
+class SessionBarRow extends StatelessWidget {
+  final List<Widget> buttons;
+  final List<Widget> end;
+  const SessionBarRow({super.key, required this.buttons, required this.end});
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        // More buttons than a narrow phone has room for.
+        Expanded(
+            child: Align(
+                alignment: Alignment.centerLeft,
+                // Only as high as the buttons: the page would give it the whole screen.
+                heightFactor: 1,
+                child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(children: buttons)))),
+        ...end,
+      ]);
 }
 
 /// A tablet turns only through its own setting, and Android lets the user allow that once.

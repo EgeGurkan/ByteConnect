@@ -2877,9 +2877,8 @@ class WakelockManager {
         return; // Don't enable wakelock if user disabled keep awake
       }
     }
-    if (isDesktop) {
-      _enabledKeys.add(key);
-    }
+    // A phone has several sessions too: the one that closes must not end it for the one on the screen.
+    _enabledKeys.add(key);
     if (!_enabled) {
       _enabled = true;
       WakelockPlus.enable();
@@ -2887,11 +2886,9 @@ class WakelockManager {
   }
 
   static void disable(UniqueKey key) {
-    if (isDesktop) {
-      _enabledKeys.remove(key);
-      if (_enabledKeys.isNotEmpty) {
-        return;
-      }
+    _enabledKeys.remove(key);
+    if (_enabledKeys.isNotEmpty) {
+      return;
     }
     if (_enabled) {
       WakelockPlus.disable();

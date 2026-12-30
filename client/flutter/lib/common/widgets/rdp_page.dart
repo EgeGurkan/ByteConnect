@@ -139,7 +139,6 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   final _typing = FocusNode();
   final _typed = TextEditingController();
   final _last = ValueNotifier<(int, int)>((0, 0));
-  final _awake = UniqueKey();
 
   /// The keyboard on the screen deletes only what is there.
   static final _before = '1' * 200;
@@ -170,7 +169,7 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       ..onText = _onText
       ..onFiles = _onFiles
       ..onFilesFailed = ((_) => showToast(translate('rdp-files-not-possible')));
-    WakelockManager.enable(_awake);
+    WakelockManager.enable(_s.awakeHere);
     if (isAndroid) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       _android('session_keys', true);
@@ -227,7 +226,8 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       // It ends the session, unless the user only went back to the menu.
       unawaited(liveSessions.pageGone(live));
     }
-    WakelockManager.disable(_awake);
+    // Behind the menu the session still keeps both sides awake.
+    if (live == null || live.closing) WakelockManager.disable(_s.awakeHere);
     _focus.dispose();
     _typing.dispose();
     _typed.dispose();

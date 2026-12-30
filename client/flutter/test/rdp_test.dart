@@ -194,6 +194,16 @@ void main() {
     }
   });
 
+  test('a session behind the menu still keeps the remote computer awake', () {
+    final s = _Session()..live = true;
+    s.onNews({'e': 'connected'});
+    s.away = true;
+    s.sent.clear();
+    s.stayAwake(DateTime.now().add(const Duration(seconds: 90)));
+    expect(s.sent.where((e) => e[0] == 'm').length, 2);
+    s.dispose();
+  });
+
   test('a quiet session keeps the remote computer awake', () {
     final s = _Session()..live = true;
     DateTime after(int seconds) => DateTime.now().add(Duration(seconds: seconds));
