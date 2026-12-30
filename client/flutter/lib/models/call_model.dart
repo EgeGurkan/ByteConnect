@@ -397,10 +397,10 @@ class CallModel with WidgetsBindingObserver {
       }
     }();
     Timer.periodic(const Duration(seconds: 2), (_) => _tidy());
-    unawaited(lookForCam());
-    ever(openChat, (p) => p == null ? null : lookForCam());
+    // Do not enumerate cameras at startup or while browsing text chats: calling
+    // navigator.mediaDevices wakes up the entire WebRTC stack before any call.
     Timer.periodic(const Duration(seconds: 10),
-        (_) => active == null && openChat.value == null ? null : lookForCam());
+        (_) => active == null ? null : lookForCam());
     if (isAndroid) WidgetsBinding.instance.addObserver(this);
     unawaited(askFastestRate());
     watchPip();
@@ -934,7 +934,10 @@ class CallModel with WidgetsBindingObserver {
       _endRing();
     }
     _declined.remove(number);
-    if (kind == CallKind.video && !hasCam) kind = CallKind.audio;
+    if (kind == CallKind.video) {
+      await lookForCam();
+      if (!hasCam) kind = CallKind.audio;
+    }
     this.sound = SoundChoice.saved();
     deaf = false;
     // Listening and watching work without one.
@@ -1079,6 +1082,7 @@ class CallModel with WidgetsBindingObserver {
     if (_myCamReady) myCam.srcObject = null;
     if (_myScreenReady) _myScreen.srcObject = null;
     screenSound = false;
+    SoundChoice.release().ignore();
     if (isAndroid) {
       gFFI.invokeMethod('call_service', '');
       WebRTC.invokeMethod('screenAudioMicMuted', {'muted': false}).ignore();
@@ -1463,7 +1467,11 @@ class _Link {
       await r.initialize();
       if (_closed) return r.dispose();
       await r.setSrcObject(stream: e.streams.first, trackId: e.track.id);
+      final prev = part == _cam ? cam : screen;
       part == _cam ? cam = r : screen = r;
+      if (prev != null && prev != r) {
+        prev.dispose().ignore();
+      }
       r.onResize = m.changed;
       r.onFirstFrameRendered = m.changed;
       m.changed();

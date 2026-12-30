@@ -264,8 +264,8 @@ void FlutterWebRTCBase::ParseConstraints(
     } else if (TypeIs<int>(v)) {
       value = std::to_string(GetValue<int>(v));
     } else if (TypeIs<bool>(v)) {
-      value = GetValue<bool>(v) ? RTCMediaConstraints::kValueTrue
-                                : RTCMediaConstraints::kValueFalse;
+      // Avoid importing data symbols from libwebrtc.dll so /DELAYLOAD works.
+      value = GetValue<bool>(v) ? "true" : "false";
     } else {
       continue;
     }

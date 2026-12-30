@@ -4,9 +4,30 @@
 #include "flutter_webrtc.h"
 #include "task_runner_windows.h"
 
+#include <windows.h>
+#include <delayimp.h>
+
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter_messenger.h>
 #include <flutter_plugin_registrar.h>
+
+namespace {
+
+FARPROC WINAPI WebRtcDelayLoadHook(unsigned notify, PDelayLoadInfo info) {
+  if (notify == dliNotePreLoadLibrary && info && info->szDll) {
+    HMODULE mod = ::LoadLibraryExA(
+        info->szDll, nullptr,
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (mod) {
+      return reinterpret_cast<FARPROC>(mod);
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+extern "C" const PfnDliHook __pfnDliNotifyHook2 = WebRtcDelayLoadHook;
 
 const char* kChannelName = "FlutterWebRTC.Method";
 static flutter_webrtc_plugin::FlutterWebRTC* g_shared_instance = nullptr;
@@ -38,6 +59,9 @@ class FlutterWebRTCPluginImpl : public FlutterWebRTCPlugin {
     // Members are destroyed in reverse order, which would free task_runner_
     // before webrtc_. FlutterWebRTC posts events through the task runner
     // while it is torn down, so destroy it first.
+    if (g_shared_instance == webrtc_.get()) {
+      g_shared_instance = nullptr;
+    }
     webrtc_.reset();
   }
 
@@ -54,14 +78,18 @@ class FlutterWebRTCPluginImpl : public FlutterWebRTCPlugin {
       : channel_(std::move(channel)),
         messenger_(registrar->messenger()),
         textures_(registrar->texture_registrar()),
-        task_runner_(std::make_unique<TaskRunnerWindows>()) {
-    webrtc_ = std::make_unique<FlutterWebRTC>(this);
-    g_shared_instance = webrtc_.get();
-  }
+        task_runner_(std::make_unique<TaskRunnerWindows>()) {}
 
   // Called when a method is called on |channel_|;
   void HandleMethodCall(const MethodCall& method_call,
                         std::unique_ptr<MethodResult> result) {
+    // Lazily construct FlutterWebRTC so delay-loaded libwebrtc.dll is not
+    // mapped in windows that never start a call or open sound settings (e.g. --cm
+    // or an idle main window).
+    if (!webrtc_) {
+      webrtc_ = std::make_unique<FlutterWebRTC>(this);
+      g_shared_instance = webrtc_.get();
+    }
     // handle method call and forward to webrtc native sdk.
     auto method_call_proxy = MethodCallProxy::Create(method_call);
     webrtc_->HandleMethodCall(*method_call_proxy.get(),

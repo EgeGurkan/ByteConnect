@@ -162,6 +162,12 @@ pub fn set(mode: i32) {
     if MODE.swap(mode, Ordering::SeqCst) == mode {
         return;
     }
+    if mode < GATE {
+        *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *VOICE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        WORKS.store(0, Ordering::SeqCst);
+        return;
+    }
     std::thread::spawn(move || {
         let made = catch_unwind(|| make(mode)).ok().and_then(|m| m.ok()).flatten();
         if MODE.load(Ordering::SeqCst) != mode {
@@ -194,6 +200,11 @@ static DOOR: Mutex<Option<gate::Gate>> = Mutex::new(None);
 pub fn tune(limit: i32, gain: i32) {
     LIMIT.store(limit, Ordering::SeqCst);
     GAIN.store(gain.clamp(0, 400), Ordering::SeqCst);
+    if limit <= OFF {
+        if let Ok(mut door) = DOOR.lock() {
+            *door = None;
+        }
+    }
 }
 
 pub fn level() -> i32 {

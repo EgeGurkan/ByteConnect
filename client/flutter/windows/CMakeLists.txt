@@ -70,6 +70,14 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Delay-load Flutter and plugin DLLs so non-UI modes (--service, --server,
+# --tray, --plain-desktop) never map flutter_windows.dll, libwebrtc.dll, or D3D/OpenGL.
+target_link_libraries(${BINARY_NAME} PRIVATE delayimp.lib)
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:flutter_windows.dll")
+foreach(plugin ${FLUTTER_PLUGIN_LIST})
+  target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:${plugin}_plugin>")
+endforeach(plugin)
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

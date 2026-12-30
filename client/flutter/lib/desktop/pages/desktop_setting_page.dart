@@ -461,12 +461,18 @@ class _GeneralState extends State<_General> {
       isWeb ? RxBool(false) : Get.find<RxBool>(tag: 'stop-service');
   RxBool serviceBtnEnabled = true.obs;
   final GlobalKey _minToolbarOptionKey = GlobalKey();
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(
-      controller: scrollController,
+      controller: _scrollController,
       padding: const EdgeInsets.only(bottom: 20),
       children: [
         if (!isWeb) thisDevice(),
@@ -1761,6 +1767,12 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   final scrollController = ScrollController();
 
   @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     super.build(context);
     return ListView(controller: scrollController,
@@ -1996,10 +2008,17 @@ class _Display extends StatefulWidget {
 }
 
 class _DisplayState extends State<_Display> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
-    return ListView(controller: scrollController,
+    return ListView(controller: _scrollController,
       padding: const EdgeInsets.only(bottom: 20), children: [
       viewStyle(context),
       scrollStyle(context),
@@ -2280,11 +2299,18 @@ class _Account extends StatefulWidget {
 }
 
 class _AccountState extends State<_Account> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(
-      controller: scrollController,
+      controller: _scrollController,
       padding: const EdgeInsets.only(bottom: 20),
       children: [
         _Card(title: 'Account', children: [useInfo(), accountAction()]),
@@ -2417,10 +2443,17 @@ class _Printer extends StatefulWidget {
 }
 
 class __PrinterState extends State<_Printer> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
-    return ListView(controller: scrollController,
+    return ListView(controller: _scrollController,
       padding: const EdgeInsets.only(bottom: 20), children: [
       outgoing(context),
       incoming(context),

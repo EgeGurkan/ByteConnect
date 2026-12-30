@@ -56,6 +56,7 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   flutter
   flutter_wrapper_plugin
   "${LIBWEBRTC_DIR}/lib/libwebrtc.dll.lib"
+  delayimp.lib
   avrt.lib
   ksuser.lib
   mmdevapi.lib
@@ -64,6 +65,9 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   uuid.lib
   winmm.lib
 )
+# Delay-load libwebrtc.dll so UI windows that never start a call or open sound
+# settings (such as the main window at startup or --cm) do not map it.
+target_link_options(${PLUGIN_NAME} PRIVATE "/DELAYLOAD:libwebrtc.dll")
 
 # List of absolute paths to libraries that should be bundled with the plugin
 set(flutter_webrtc_bundled_libraries

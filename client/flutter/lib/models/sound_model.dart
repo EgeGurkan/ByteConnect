@@ -116,9 +116,26 @@ class SoundChoice {
           ],
       };
 
+  static bool _cleanerUsed = false;
+
   /// The part that works on the voice itself. It can change at any moment.
-  Future<void> apply() => WebRTC.invokeMethod('voiceCleaner',
-      {'mode': noise.number, 'limit': limit, 'gain': voice});
+  Future<void> apply() {
+    final need = noise.number >= NoiseMode.gate.number ||
+        limit > noLimit ||
+        voice != 100;
+    if (!need && !_cleanerUsed) return Future.value();
+    if (need) _cleanerUsed = true;
+    return WebRTC.invokeMethod('voiceCleaner',
+        {'mode': noise.number, 'limit': limit, 'gain': voice});
+  }
+
+  /// Drops any loaded noise-suppression model once a call or sound test ends.
+  static Future<void> release() {
+    if (!_cleanerUsed) return Future.value();
+    _cleanerUsed = false;
+    return WebRTC.invokeMethod(
+        'voiceCleaner', {'mode': 0, 'limit': noLimit, 'gain': 100});
+  }
 
   Future<void> useSpeaker() async {
     try {
@@ -179,6 +196,7 @@ class SoundDevices {
 /// slow for the chosen one gets an easier one.
 Future<({int level, NoiseMode? works})> voiceLevel() async {
   try {
+    SoundChoice._cleanerUsed = true;
     final r = await WebRTC.invokeMethod('voiceLevel') as List;
     return (level: r[0] as int, works: r[1] == 0 ? null : NoiseMode.of(r[1]));
   } catch (_) {
@@ -280,6 +298,7 @@ class SoundTest {
   }
 
   Future<void> stop() async {
+    final wasRunning = _mic != null || _from != null || _to != null;
     final all = [_from, _to], mic = _mic;
     _from = _to = null;
     _mic = null;
@@ -299,6 +318,9 @@ class SoundTest {
       await mic?.dispose();
     } catch (e) {
       debugPrint('sound test: $e');
+    }
+    if (wasRunning) {
+      SoundChoice.release().ignore();
     }
   }
 }

@@ -639,12 +639,14 @@ _registerEventHandler() {
   }
 }
 
+final FocusNode _keyListenerFocusNode = FocusNode(skipTraversal: isWeb);
+
 Widget keyListenerBuilder(BuildContext context, Widget? child) {
   return RawKeyboardListener(
     // Keep this keyboard-only wrapper from taking focus away from web inputs.
     includeSemantics: !isWeb,
     // `skipTraversal: isWeb` is to fix "Bad state: RenderBox was not laid out: minified:aeL#c19e4"
-    focusNode: FocusNode(skipTraversal: isWeb),
+    focusNode: _keyListenerFocusNode,
     child: child ?? Container(),
     onKey: (RawKeyEvent event) {
       if (event.logicalKey == LogicalKeyboardKey.shiftLeft) {

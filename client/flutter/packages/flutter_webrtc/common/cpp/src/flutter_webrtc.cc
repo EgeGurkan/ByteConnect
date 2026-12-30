@@ -44,6 +44,22 @@ void FlutterWebRTC::HandleMethodCall(
     return;
   }
 
+  if (method_call.method_name().compare("voiceCleaner") == 0) {
+    // Changed for Byte Connect: handle before EnsureWebRTCInitialized so
+    // releasing or resetting noise suppression never wakes up WebRTC.
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    VoiceCleaner::Use(findInt(params, "mode"), findInt(params, "limit"),
+                      findInt(params, "gain"));
+    result->Success();
+    return;
+  }
+  if (method_call.method_name().compare("voiceLevel") == 0) {
+    result->Success(EncodableValue(EncodableList{
+        EncodableValue(VoiceCleaner::Level()), EncodableValue(VoiceCleaner::Now())}));
+    return;
+  }
+
   // Everything below needs the factory. If the Dart side never called
   // initialize() with options, fall back to the default field trials.
   EnsureWebRTCInitialized();
@@ -67,16 +83,6 @@ void FlutterWebRTC::HandleMethodCall(
         GetValue<EncodableMap>(*method_call.arguments());
     const EncodableMap constraints = findMap(params, "constraints");
     GetUserMedia(constraints, std::move(result));
-  } else if (method_call.method_name().compare("voiceCleaner") == 0) {
-    // Changed for Byte Connect: the noise suppression of the app (noise/).
-    const EncodableMap params =
-        GetValue<EncodableMap>(*method_call.arguments());
-    VoiceCleaner::Use(findInt(params, "mode"), findInt(params, "limit"),
-                      findInt(params, "gain"));
-    result->Success();
-  } else if (method_call.method_name().compare("voiceLevel") == 0) {
-    result->Success(EncodableValue(EncodableList{
-        EncodableValue(VoiceCleaner::Level()), EncodableValue(VoiceCleaner::Now())}));
   } else if (method_call.method_name().compare("getDisplayMedia") == 0) {
     if (!method_call.arguments()) {
       result->Error("Bad Arguments", "Null constraints arguments received");

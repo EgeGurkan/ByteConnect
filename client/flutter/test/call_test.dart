@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/call_view.dart';
 import 'package:flutter_hbb/common/widgets/emoji_panel.dart';
 import 'package:flutter_hbb/common/widgets/voice_message.dart';
 import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/models/message_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/sound_model.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -205,5 +207,42 @@ void main() {
     insertText(c, '👍');
     expect(c.text, '👍😀');
     expect(c.selection.baseOffset, '👍'.length);
+  });
+
+  test('default sound mode does not wake native voice cleaner until needed, and release resets it', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const ch = MethodChannel('FlutterWebRTC.Method');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(ch, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => TestDefaultBinaryMessengerBinding
+        .instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(ch, null));
+
+    await SoundChoice.release();
+    calls.clear();
+
+    // Default WebRTC noise suppression with no gate/gain must not invoke any WebRTC method.
+    await SoundChoice().apply();
+    expect(calls, isEmpty);
+
+    // Enabling DeepFilterNet activates voiceCleaner on demand.
+    await SoundChoice(noise: NoiseMode.deep).apply();
+    final cleanerCalls = () => calls.where((c) => c.method == 'voiceCleaner').toList();
+    expect(cleanerCalls().length, 1);
+    expect(cleanerCalls().first.arguments,
+        {'mode': NoiseMode.deep.number, 'limit': SoundChoice.noLimit, 'gain': 100});
+
+    // Releasing drops the loaded model once, then stays silent.
+    await SoundChoice.release();
+    expect(cleanerCalls().length, 2);
+    expect(cleanerCalls().last.arguments,
+        {'mode': 0, 'limit': SoundChoice.noLimit, 'gain': 100});
+
+    await SoundChoice.release();
+    expect(cleanerCalls().length, 2);
   });
 }

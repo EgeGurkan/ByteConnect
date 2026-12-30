@@ -3,6 +3,7 @@
 #include <tchar.h>
 #include <uni_links_desktop/uni_links_desktop_plugin.h>
 #include <windows.h>
+#include <delayimp.h>
 
 #include <algorithm>
 #include <iostream>
@@ -12,6 +13,27 @@
 #include "flutter_window.h"
 #include "utils.h"
 #include "service_control.h"
+
+namespace {
+
+// librustdesk.dll restricts the default DLL search order via SetDefaultDllDirectories
+// without LOAD_LIBRARY_SEARCH_APPLICATION_DIR. Resolve delay-loaded Flutter/plugin DLLs
+// explicitly from the application directory and System32 only.
+FARPROC WINAPI AppDirDelayLoadHook(unsigned notify, PDelayLoadInfo info) {
+  if (notify == dliNotePreLoadLibrary && info && info->szDll) {
+    HMODULE mod = ::LoadLibraryExA(
+        info->szDll, nullptr,
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (mod) {
+      return reinterpret_cast<FARPROC>(mod);
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+extern "C" const PfnDliHook __pfnDliNotifyHook2 = AppDirDelayLoadHook;
 
 typedef char** (*FUNC_RUSTDESK_CORE_MAIN)(int*);
 typedef void (*FUNC_RUSTDESK_FREE_ARGS)( char**, int);

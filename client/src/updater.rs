@@ -446,7 +446,10 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
 /// an unknown session state.
 #[cfg(target_os = "macos")]
 pub fn has_no_active_conns_ipc() -> bool {
-    let result = match hbb_common::tokio::runtime::Runtime::new() {
+    let result = match hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt.block_on(query_no_active_conns_ipc()),
         Err(err) => Err(hbb_common::anyhow::anyhow!(
             "failed to create IPC runtime: {err}"

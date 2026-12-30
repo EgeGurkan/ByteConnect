@@ -444,6 +444,37 @@ async fn create_relay_connection_(
     Ok(())
 }
 
+#[cfg(windows)]
+static ACTIVE_SERVER_CONNS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+static IDLE_TRIM_SCHEDULED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn schedule_idle_working_set_trim() {
+    use std::sync::atomic::Ordering;
+    if IDLE_TRIM_SCHEDULED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        IDLE_TRIM_SCHEDULED.store(false, Ordering::Release);
+        if ACTIVE_SERVER_CONNS.load(Ordering::Acquire) == 0 {
+            unsafe {
+                let _ = windows::Win32::System::Threading::SetProcessWorkingSetSize(
+                    windows::Win32::System::Threading::GetCurrentProcess(),
+                    usize::MAX,
+                    usize::MAX,
+                );
+            }
+        }
+    });
+}
+
 impl Server {
     fn is_video_service_name(name: &str) -> bool {
         name.starts_with(VideoSource::Monitor.service_name_prefix())
@@ -484,6 +515,8 @@ impl Server {
             }
         }
         self.connections.insert(conn.id(), conn);
+        #[cfg(windows)]
+        ACTIVE_SERVER_CONNS.store(self.connections.len(), std::sync::atomic::Ordering::Release);
     }
 
     pub fn add_monitor_connection(
@@ -506,6 +539,8 @@ impl Server {
         #[cfg(target_os = "macos")]
         self.update_enable_retina();
         self.connections.insert(conn.id(), conn);
+        #[cfg(windows)]
+        ACTIVE_SERVER_CONNS.store(self.connections.len(), std::sync::atomic::Ordering::Release);
     }
 
     pub fn remove_connection(&mut self, conn: &ConnInner) {
@@ -513,6 +548,14 @@ impl Server {
             s.on_unsubscribe(conn.id());
         }
         self.connections.remove(&conn.id());
+        #[cfg(windows)]
+        {
+            let remaining = self.connections.len();
+            ACTIVE_SERVER_CONNS.store(remaining, std::sync::atomic::Ordering::Release);
+            if remaining == 0 {
+                schedule_idle_working_set_trim();
+            }
+        }
         #[cfg(target_os = "macos")]
         self.update_enable_retina();
     }
@@ -666,10 +709,23 @@ pub fn check_zombie() {
 /// If true, the server will be started.
 /// Otherwise, client will check if there's already a server and start one if not.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-#[tokio::main]
-pub async fn start_server(_is_server: bool) {
-    allow_err!(crate::trusted_devices::initialize());
-    crate::RendezvousMediator::start_all().await;
+pub fn start_server(_is_server: bool) {
+    let workers = num_cpus::get().clamp(2, 4);
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            log::error!("Failed to build server runtime: {err}");
+            return;
+        }
+    };
+    rt.block_on(async move {
+        allow_err!(crate::trusted_devices::initialize());
+        crate::RendezvousMediator::start_all().await;
+    });
 }
 
 /// Start the host server that allows the remote peer to control the current machine.
@@ -681,8 +737,30 @@ pub async fn start_server(_is_server: bool) {
 /// Otherwise, client will check if there's already a server and start one if not.
 /// * `no_server` - If `is_server` is false, whether to start a server if not found.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[tokio::main]
-pub async fn start_server(is_server: bool, no_server: bool) {
+pub fn start_server(is_server: bool, no_server: bool) {
+    let rt_res = if is_server {
+        let workers = num_cpus::get().clamp(2, 4);
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .enable_all()
+            .build()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    };
+    let rt = match rt_res {
+        Ok(rt) => rt,
+        Err(err) => {
+            log::error!("Failed to build server runtime: {err}");
+            return;
+        }
+    };
+    rt.block_on(start_server_inner(is_server, no_server));
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn start_server_inner(is_server: bool, no_server: bool) {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
