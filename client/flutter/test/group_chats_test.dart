@@ -4,6 +4,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/chats.dart';
+import 'package:flutter_hbb/common/widgets/device_card.dart';
+import 'package:flutter_hbb/common/widgets/peers_view.dart' show peerSearchText;
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/models/lan_model.dart';
@@ -156,6 +158,15 @@ void main() {
   }
 
   testWidgets('the search finds names and what was written', (tester) async {
+    peerSearchText.value = '';
+    chatSort.value = 'Default';
+    chatMarked.value = null;
+    peerCardUiType.value = PeerUiType.list;
+    addTearDown(() {
+      peerSearchText.value = '';
+      chatSort.value = 'Default';
+      chatMarked.value = null;
+    });
     lanModel.chats['g1'] = [
       RoomMessage({'id': 1, 'name': 'Can', 'text': 'pazar kahvaltısı', 'at': 5}),
       RoomMessage({'id': 2, 'name': 'Can', 'text': 'tamam', 'at': 6})
@@ -164,16 +175,36 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Can: tamam'), findsOneWidget);
     expect(find.text('group-over-short'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'kahvaltı');
+    peerSearchText.value = 'kahvaltı';
     await tester.pump();
     expect(find.text('Can: pazar kahvaltısı'), findsOneWidget);
     expect(find.text('Aile'), findsNothing);
-    await tester.enterText(find.byType(TextField), 'aile');
+    peerSearchText.value = 'aile';
     await tester.pump();
     expect(find.text('Aile'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'xyz');
+    peerSearchText.value = 'xyz';
     await tester.pump();
     expect(find.text('chat-not-found'), findsOneWidget);
+  });
+
+  test('chat sorting supports Default, Name and Status', () {
+    final items = [
+      (name: 'Zeynep', at: DateTime(2026, 1, 2), unread: 0, call: false),
+      (name: 'Ahmet', at: DateTime(2026, 1, 1), unread: 3, call: false),
+      (name: 'Mert', at: DateTime(2026, 1, 3), unread: 0, call: true),
+    ];
+    List<String> order(String mode) => sortChatItems(
+          items,
+          mode,
+          titleOf: (e) => e.name,
+          atOf: (e) => e.at,
+          unreadOf: (e) => e.unread,
+          activeCallOf: (e) => e.call,
+        ).map((e) => e.name).toList();
+
+    expect(order('Default'), ['Mert', 'Zeynep', 'Ahmet']);
+    expect(order('Name'), ['Ahmet', 'Mert', 'Zeynep']);
+    expect(order('Status'), ['Mert', 'Ahmet', 'Zeynep']);
   });
 
   testWidgets('a right click deletes a chat, after a question', (tester) async {
@@ -203,7 +234,7 @@ void main() {
 
   testWidgets('one person opens a chat, several make a group', (tester) async {
     await show(tester);
-    await tester.tap(find.text('new-chat'));
+    newChatDialog();
     await tester.pumpAndSettle();
     expect(find.byType(CheckboxListTile), findsNWidgets(2));
     await tester.tap(find.text('Ablam'));

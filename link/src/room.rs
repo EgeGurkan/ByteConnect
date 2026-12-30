@@ -138,6 +138,9 @@ pub struct Line {
     /// Its writer took it back. This much stays, so that no older copy brings it back.
     #[serde(skip_serializing_if = "is_false")]
     pub dead: bool,
+    /// System event kind (e.g. "left") rendered centered in the chat instead of a normal bubble.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub event: String,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -413,13 +416,42 @@ impl Room {
     }
 
     pub fn leave(&mut self, key: &str, kicked: bool) {
+        let joined = self.members.get(key).map_or(0, |m| m.joined);
+        self.leave_at(key, now_ms().max(joined + 1), kicked);
+    }
+
+    pub fn leave_at(&mut self, key: &str, gone: u64, kicked: bool) {
+        let mut left_name = None;
         if let Some(m) = self.members.get_mut(key) {
-            m.gone = now_ms().max(m.joined + 1);
+            let was_in = m.is_in();
+            m.gone = gone.max(m.joined + 1);
             m.kicked = kicked;
+            if was_in && self.group && !kicked {
+                left_name = Some(m.name.v.clone());
+            }
         }
         if kicked {
             // Only those who are still in get to know the new network.
             self.net.set(Net::random());
+        }
+        if let Some(name) = left_name {
+            let gone_at = self.members[key].gone;
+            let id = digest(&format!("left:{}:{}:{}", self.rid, key, gone_at))[..24].to_string();
+            if !self.chat.iter().any(|l| l.id == id) {
+                let mut at = gone_at.max(self.chat.last().map_or(0, |l| l.at + 1));
+                at = self.inside().map(|(_, m)| m.joined).fold(at, u64::max);
+                let text = format!("{name} bu konuşmadan ayrıldı.");
+                self.chat.push(Line {
+                    id,
+                    who: key.into(),
+                    name,
+                    at,
+                    text,
+                    event: "left".into(),
+                    ..Default::default()
+                });
+                self.trim_chat();
+            }
         }
     }
 

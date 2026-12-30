@@ -4,7 +4,7 @@ import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
 import '../../common.dart';
-import '../../common/widgets/chat_page.dart';
+import '../../common/widgets/chats.dart';
 import '../../common/widgets/device_name.dart';
 import '../../common/widgets/floating_notice.dart';
 import '../../common/widgets/glass.dart';
@@ -33,10 +33,10 @@ class HomePageState extends State<HomePage> {
   var _selectedIndex = 0;
   int get selectedIndex => _selectedIndex;
   final List<PageShape> _pages = [];
-  int _chatPageTabIndex = -1;
-  bool get isChatPageCurrentTab => isAndroid
-      ? _selectedIndex == _chatPageTabIndex
-      : false; // change this when ios have chat page
+  bool get isChatPageCurrentTab =>
+      isAndroid &&
+      _selectedIndex == 0 &&
+      gFFI.peerTabModel.currentTab == PeerTabIndex.chat.index;
 
   /// Where the user finds the sessions that wait.
   void showActiveSessions() {
@@ -44,6 +44,17 @@ class HomePageState extends State<HomePage> {
     final tabs = gFFI.peerTabModel;
     tabs.setTabVisible(PeerTabIndex.active.index, true);
     tabs.setCurrentTab(PeerTabIndex.active.index);
+  }
+
+  /// Opens the Chats tab in the top bar (same place as on desktop).
+  void showChats() {
+    setState(() => _selectedIndex = 0);
+    final tabs = gFFI.peerTabModel;
+    tabs.setTabVisible(PeerTabIndex.chat.index, true);
+    tabs.setCurrentTab(PeerTabIndex.chat.index);
+    gFFI.chatModel.hideChatIconOverlay();
+    gFFI.chatModel.hideChatWindowOverlay();
+    gFFI.chatModel.mobileClearClientUnread(gFFI.chatModel.currentKey.connId);
   }
 
   void refreshPages() {
@@ -67,8 +78,7 @@ class HomePageState extends State<HomePage> {
       ));
     }
     if (isAndroid && !bind.isOutgoingOnly()) {
-      _chatPageTabIndex = _pages.length;
-      _pages.addAll([ChatPage(type: ChatPageType.mobileMain), ServerPage()]);
+      _pages.add(ServerPage());
     }
     _pages.add(SettingsPage());
   }
@@ -81,6 +91,10 @@ class HomePageState extends State<HomePage> {
             setState(() {
               _selectedIndex = 0;
             });
+          } else if (isChatPageCurrentTab && gFFI.chatModel.page != null) {
+            gFFI.chatModel.leavePage();
+          } else if (chatMarked.value != null) {
+            chatMarked.value = null;
           } else if (gFFI.peerTabModel.multiSelectionMode) {
             gFFI.peerTabModel.setMultiSelectionMode(false);
           } else {

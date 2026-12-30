@@ -57,8 +57,7 @@ class PeerTabModel with ChangeNotifier {
     !bind.isDisableGroupPanel(),
     !isWeb && !isIOS,
     isWindows || isAndroid,
-    // Android has a page of its own for them.
-    isDesktop,
+    isDesktop || isAndroid,
     isDesktop || isAndroid,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);

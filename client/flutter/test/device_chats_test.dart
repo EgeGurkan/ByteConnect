@@ -44,6 +44,8 @@ void main() {
 
   testWidgets('the chats show the newest device first and what is unread',
       (tester) async {
+    peerCardUiType.value = PeerUiType.list;
+    addTearDown(() => peerCardUiType.value = PeerUiType.grid);
     await tester
         .pumpWidget(const MaterialApp(home: Scaffold(body: DeviceChats())));
     expect(find.text('session-chat-tip'), findsOneWidget);
@@ -61,6 +63,18 @@ void main() {
     expect(messageModel.unreadSum, 3);
     expect(tester.getTopLeft(find.text('new')).dy,
         lessThan(tester.getTopLeft(find.text('old')).dy));
+
+    // Grid view places the newest chat first (to the left) with no layout overflow.
+    peerCardUiType.value = PeerUiType.grid;
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(tester.getTopLeft(find.text('new')).dx,
+        lessThan(tester.getTopLeft(find.text('old')).dx));
+
+    // Small tile view also renders cleanly.
+    peerCardUiType.value = PeerUiType.tile;
+    await tester.pump();
+    expect(tester.takeException(), isNull);
 
     // Reading them takes the number away at once.
     messageModel.unread.remove('222');

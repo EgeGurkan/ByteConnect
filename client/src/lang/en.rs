@@ -873,6 +873,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("chat-remove-person", "Remove from Chat"),
         ("chat-remove-person-tip", "What was written so far stays on that device. New messages do not reach it."),
         ("chat-delete", "Delete Chat"),
+        ("chat-member-left", "{name} left this conversation."),
         ("chat-delete-tip", "The messages are deleted from this device only."),
         ("chat-delete-group-tip", "The messages are deleted from this device and you leave the group. The others keep the chat."),
         ("chat-delete-room-tip", "The messages are deleted from this device only. You stay in the LAN room, and the chat shows again with the next message."),

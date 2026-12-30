@@ -586,13 +586,9 @@ class ConnectionManager extends StatelessWidget {
                               ? const SizedBox.shrink()
                               : IconButton(
                                   onPressed: () {
-                                    gFFI.chatModel.changeCurrentKey(
+                                    gFFI.chatModel.openOnPage(
                                         MessageKey(client.peerId, client.id));
-                                    final bar = navigationBarKey.currentWidget;
-                                    if (bar != null) {
-                                      bar as BottomNavigationBar;
-                                      bar.onTap!(1);
-                                    }
+                                    HomePage.homeKey.currentState?.showChats();
                                   },
                                   icon: unreadTopRightBuilder(
                                       client.unreadChatMessageCount)))

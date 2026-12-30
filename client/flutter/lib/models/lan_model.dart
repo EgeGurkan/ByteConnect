@@ -274,16 +274,25 @@ class RoomMessage {
   final DateTime at;
   final MessageFile? file;
   final bool edited;
+  final String event;
   RoomMessage(Map<String, dynamic> j)
       : id = j['id'] ?? 0,
         edited = j['edited'] == true,
+        event = '${j['event'] ?? ''}',
         name = j['name'] ?? '',
         text = j['text'] ?? '',
         mine = j['me'] == true,
         file = MessageFile.from(j['file']),
         at = DateTime.fromMillisecondsSinceEpoch((j['at'] ?? 0) * 1000);
 
-  String get summary => DeviceMessage(id, at, text, file: file).summary;
+  bool get isSystem => event.isNotEmpty;
+
+  String get displayText => event == 'left'
+      ? translate('chat-member-left').replaceFirst('{name}', name)
+      : text;
+
+  String get summary =>
+      isSystem ? displayText : DeviceMessage(id, at, text, file: file).summary;
 }
 
 enum LanRoomSort {
@@ -901,7 +910,12 @@ class LanModel {
     final others = news.where((m) => !m.mine && m.id > read).toList();
     unread[r.rid] = (unread[r.rid] ?? 0) + others.length;
     if (tell && others.isNotEmpty) {
-      notifyUser(r.name, '${others.last.name}: ${others.last.summary}',
+      final lastMsg = others.last;
+      notifyUser(
+          r.name,
+          lastMsg.isSystem
+              ? lastMsg.summary
+              : '${lastMsg.name}: ${lastMsg.summary}',
           () => showRoomChat(r.rid));
     }
   }

@@ -1016,12 +1016,16 @@ impl Engine {
                     }
                 }
                 let mut m = self.mine.lock().unwrap();
-                let member = m.slot(rid).and_then(|s| s.room.members.get_mut(key));
                 let mut news = false;
-                if let Some(member) = member {
-                    if member.is_in() && (went(member) || e == "unknown" && now_ms() > member.joined + FORGOTTEN_MS) {
-                        member.kicked = reply["kicked"] == true;
-                        member.gone = if member.kicked { at } else { now_ms().max(member.joined + 1) };
+                if let Some(slot) = m.slot(rid) {
+                    let should_leave = slot.room.members.get(key).map_or(false, |member| {
+                        member.is_in() && (went(member) || e == "unknown" && now_ms() > member.joined + FORGOTTEN_MS)
+                    });
+                    if should_leave {
+                        let kicked = reply["kicked"] == true;
+                        let joined = slot.room.members.get(key).map_or(0, |mb| mb.joined);
+                        let gone = if e == "left" && at > joined { at } else { now_ms().max(joined + 1) };
+                        slot.room.leave_at(key, gone, kicked);
                         news = true;
                     }
                 }
@@ -1188,8 +1192,9 @@ impl Engine {
             Some("stranger") => return Err("not in".into()),
             Some("not here") => return Ok("old"),
             Some("left") => {
-                if let Some(m) = s.room.members.get_mut(key).filter(|m| m.is_in()) {
-                    m.gone = r["at"].as_u64().unwrap_or(0).max(m.joined + 1);
+                if let Some(joined) = s.room.members.get(key).filter(|m| m.is_in()).map(|m| m.joined) {
+                    let gone = r["at"].as_u64().unwrap_or(0).max(joined + 1);
+                    s.room.leave_at(key, gone, false);
                 }
                 "left"
             }
@@ -1966,9 +1971,10 @@ impl Engine {
         let mine = self.my_key();
         // The clock of whoever let this device in may be ahead.
         let joined = room.members.get(&mine).map_or(0, |me| me.joined);
-        self.mine.lock().unwrap().walk_out(&room.rid, now_ms().max(joined + 1));
+        let gone = now_ms().max(joined + 1);
+        self.mine.lock().unwrap().walk_out(&room.rid, gone);
         self.news();
-        room.leave(&mine, false);
+        room.leave_at(&mine, gone, false);
         let mut told = tokio::task::JoinSet::new();
         for (key, m) in room.inside() {
             let Some(c) = m.place.node.parse().ok().and_then(|n| self.live(n)) else { continue };
@@ -1999,7 +2005,7 @@ impl Engine {
             .filter(|(n, _)| *n > after)
             .filter_map(|(n, id)| {
                 let l = r.chat.iter().find(|l| l.id == *id && slot.shows(l))?;
-                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine, "file": l.file, "edited": l.edit > 0 }))
+                Some(json!({ "id": n, "name": l.name, "at": l.at / 1000, "text": l.text, "me": l.who == mine, "file": l.file, "edited": l.edit > 0, "event": l.event }))
             })
             .collect();
         json!({ "ok": true, "messages": all[all.len().saturating_sub(200)..], "changes": slot.changes() })

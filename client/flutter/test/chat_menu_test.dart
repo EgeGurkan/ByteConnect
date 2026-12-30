@@ -90,4 +90,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(done, [null]);
   });
+
+  testWidgets('system leave notice renders centered with no menu',
+      (tester) async {
+    platformFFI.setBindingForTesting(_Binding());
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: globalKey,
+        home: Scaffold(
+            body: SizedBox(
+                width: 400,
+                height: 300,
+                child: Builder(
+                    builder: (context) => chatLines(
+                        context,
+                        [
+                          ChatLine(
+                            false,
+                            DateTime(2026),
+                            'Tablet bu konuşmadan ayrıldı.',
+                            system: true,
+                          ),
+                        ],
+                        'empty',
+                        (_) {}))))));
+    await tester.pumpAndSettle();
+    final center = tester.getCenter(find.text('Tablet bu konuşmadan ayrıldı.'));
+    expect(center.dx, closeTo(200, 2));
+    await tester.tap(find.text('Tablet bu konuşmadan ayrıldı.'),
+        buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(find.text('message-copy'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
+  });
 }

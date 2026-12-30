@@ -64,6 +64,9 @@ class ChatLine {
 
   /// The others do not hear of a change any more.
   final bool onlyHere;
+
+  /// Centered system notice (e.g. a member leaving the conversation).
+  final bool system;
   const ChatLine(this.mine, this.at, this.text,
       {this.name,
       this.state,
@@ -77,7 +80,8 @@ class ChatLine {
       this.edited = false,
       this.change,
       this.deleteHere,
-      this.onlyHere = false});
+      this.onlyHere = false,
+      this.system = false});
 }
 
 void showDeviceMessages(String id) {
@@ -136,16 +140,21 @@ void showRoomChat(String rid) {
       empty: group ? 'no-group-messages-tip' : 'no-room-messages-tip',
       lines: () => [
             for (final m in lanModel.chats[rid] ?? const <RoomMessage>[])
-              ChatLine(m.mine, m.at, m.text,
+              ChatLine(m.mine, m.at, m.displayText,
                   name: m.name,
                   file: m.file,
                   came: m.file == null ? null : came(m),
                   id: '$rid ${m.id} ${m.at.millisecondsSinceEpoch}',
                   save: (dir) => lanModel.saveFile(rid, m.id, dir),
                   edited: m.edited,
-                  change: (text) => lanModel.change(rid, m, text),
-                  deleteHere: () => lanModel.change(rid, m, null, here: true),
+                  change: m.isSystem
+                      ? null
+                      : (text) => lanModel.change(rid, m, text),
+                  deleteHere: m.isSystem
+                      ? null
+                      : () => lanModel.change(rid, m, null, here: true),
                   onlyHere: room()?.over ?? false,
+                  system: m.isSystem,
                   onFile: () async {
                     final n = came(m);
                     _tell(n != null
@@ -731,11 +740,33 @@ Widget chatLines(BuildContext context, List<ChatLine> all, String empty,
     itemBuilder: (context, i) {
       final n = all.length - 1 - i;
       final m = all[n];
+      if (m.system) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: g.control.withOpacity(0.75),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                m.text,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: g.textDim),
+              ),
+            ),
+          ),
+        );
+      }
       final color = m.mine ? Colors.white : g.text;
       // The name once above what the same person wrote in a row.
       final showName = !m.mine &&
           m.name != null &&
-          (n == 0 || all[n - 1].mine || all[n - 1].name != m.name);
+          (n == 0 ||
+              all[n - 1].system ||
+              all[n - 1].mine ||
+              all[n - 1].name != m.name);
       return Align(
         alignment: m.mine ? Alignment.centerRight : Alignment.centerLeft,
         child: Listener(

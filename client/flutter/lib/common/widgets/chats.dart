@@ -6,16 +6,22 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../consts.dart';
 import '../../models/call_model.dart';
 import '../../models/chat_model.dart';
 import '../../models/lan_model.dart';
 import '../../models/link_model.dart';
 import '../../models/message_model.dart';
+import '../../models/platform_model.dart';
+import '../../models/state_model.dart';
 import 'call_view.dart';
+import 'device_card.dart';
 import 'device_messages.dart';
 import 'dialog.dart';
 import 'emoji_panel.dart';
 import 'glass.dart';
+import 'peer_card.dart' show build_more;
+import 'peers_view.dart' show peerSearchText;
 
 /// What can be done with a chat: a sign, its text, and what it does.
 typedef ChatAction = (IconData, String, VoidCallback);
@@ -391,7 +397,19 @@ List<ChatAction> deviceChatActions(String id) => [
 
 // ---- the list ----
 
+const chatSorts = ['Default', 'Name', 'Status'];
+
+RxString? _chatSort;
+RxString get chatSort => _chatSort ??= () {
+      final saved = bind.getLocalFlutterOption(k: kOptionChatSorting);
+      return (chatSorts.contains(saved) ? saved : chatSorts.first).obs;
+    }();
+
+/// Keys of marked chats while multi-selection is active. Null otherwise.
+final chatMarked = Rxn<Set<String>>();
+
 class _Chat {
+  final String key;
   final IconData icon;
   final String title;
   final List<(DateTime, String)> said;
@@ -399,27 +417,217 @@ class _Chat {
   final CallPlace? place;
   final String? state;
   final bool dot;
+  final bool activeCall;
 
   /// Where it stands among the others.
   final DateTime? at;
   final VoidCallback open;
   final VoidCallback? delete;
+  final Future<void> Function()? deleteNow;
   final List<ChatAction> actions;
-  const _Chat(this.icon, this.title, this.said, this.open,
+  const _Chat(this.key, this.icon, this.title, this.said, this.open,
       {this.unread = 0,
       this.place,
       this.state,
       this.dot = false,
+      this.activeCall = false,
       this.at,
       this.delete,
+      this.deleteNow,
       this.actions = const []});
 }
+
+@visibleForTesting
+List<T> sortChatItems<T>(
+  List<T> items,
+  String sort, {
+  required String Function(T) titleOf,
+  required DateTime? Function(T) atOf,
+  required int Function(T) unreadOf,
+  required bool Function(T) activeCallOf,
+}) {
+  final list = List<T>.from(items);
+  final order = {for (var i = 0; i < list.length; i++) list[i]: i};
+  int byDefault(T a, T b) {
+    final atA = atOf(a), atB = atOf(b);
+    if (atA != null && atB != null) return atB.compareTo(atA);
+    if (atA != null || atB != null) return atA != null ? -1 : 1;
+    return order[a]!.compareTo(order[b]!);
+  }
+
+  switch (sort) {
+    case 'Name':
+      list.sort((a, b) {
+        final cmp = compareRoomNames(titleOf(a), titleOf(b));
+        return cmp != 0 ? cmp : byDefault(a, b);
+      });
+      break;
+    case 'Status':
+      list.sort((a, b) {
+        final callA = activeCallOf(a), callB = activeCallOf(b);
+        if (callA != callB) return callA ? -1 : 1;
+        final unreadA = unreadOf(a), unreadB = unreadOf(b);
+        if (unreadA != unreadB) return unreadB.compareTo(unreadA);
+        return byDefault(a, b);
+      });
+      break;
+    default:
+      list.sort(byDefault);
+      break;
+  }
+  return list;
+}
+
+List<_Chat> _collectChats({ChatModel? sessions}) {
+  callModel.changes.value;
+  final hidden = hiddenChats.toSet();
+  bool busy(CallPlace? p) => callModel.signOf(p) != CallSign.none;
+  final all = <_Chat>[];
+  for (final r in lanModel.status.value.all) {
+    final said = lanModel.chats[r.rid] ?? const <RoomMessage>[];
+    final place = CallPlace.room(r.rid);
+    if (!r.isGroup && said.isEmpty && hidden.contains(r.rid) && !busy(place)) {
+      continue;
+    }
+    all.add(_Chat(
+        'room:${r.rid}',
+        r.isGroup ? Icons.group_rounded : Icons.forum_outlined,
+        r.name,
+        [
+          for (final m in said)
+            (
+              m.at,
+              m.isSystem || m.mine ? m.summary : '${m.name}: ${m.summary}'
+            )
+        ],
+        () => showRoomChat(r.rid),
+        unread: lanModel.unread[r.rid] ?? 0,
+        place: r.over ? null : place,
+        state: r.over ? 'group-over-short' : null,
+        activeCall: !r.over && busy(place),
+        at: said.lastOrNull?.at ??
+            (r.isGroup && r.joined > 0
+                ? DateTime.fromMillisecondsSinceEpoch(r.joined)
+                : null),
+        delete: () => deleteRoomChat(r),
+        deleteNow: () async {
+          if (callModel.openChat.value == CallPlace.room(r.rid)) closeChat();
+          final e = await lanModel.deleteChat(r);
+          if (e != null) showToast(e);
+        },
+        actions: roomChatActions(r)));
+  }
+  final ids = {
+    for (final c in messageModel.chats.entries)
+      if (c.value.isNotEmpty) c.key,
+    for (final p in gFFI.groupModel.peers) p.id
+  };
+  for (final id in ids) {
+    final said = messageModel.chats[id] ?? const <DeviceMessage>[];
+    final node = linkModel.status.device(id)?.node ?? '';
+    final place = node.isEmpty ? null : CallPlace.device(node);
+    if (said.isEmpty && hidden.contains(id) && !busy(place)) continue;
+    all.add(_Chat(
+        'device:$id',
+        Icons.chat_bubble_outline_rounded,
+        messageModel.nameOf(id),
+        [for (final m in said) (m.at, m.summary)],
+        () => showDeviceMessages(id),
+        unread: messageModel.unread[id] ?? 0,
+        place: place,
+        activeCall: busy(place),
+        at: said.lastOrNull?.at,
+        delete: () => deleteDeviceChat(id),
+        deleteNow: () async {
+          if (messageModel.openChat == id) closeChat();
+          hideEmptyChat(id);
+          await messageModel.clear(id);
+        },
+        actions: deviceChatActions(id)));
+  }
+  final sorted = sortChatItems(
+    all,
+    chatSort.value,
+    titleOf: (c) => c.title,
+    atOf: (c) => c.at,
+    unreadOf: (c) => c.unread,
+    activeCallOf: (c) => c.activeCall,
+  );
+  if (sessions == null) return sorted;
+  final sessionChats = <_Chat>[];
+  for (final e in sessions.messages.entries.toList()) {
+    final key = e.key, user = e.value.chatUser;
+    final client = gFFI.serverModel.clients
+        .firstWhereOrNull((c) => c.id == key.connId && c.authorized);
+    if (key.peerId.isEmpty ||
+        client == null && e.value.chatMessages.isEmpty) {
+      continue;
+    }
+    sessionChats.add(_Chat(
+        'session:${key.peerId}:${key.connId}',
+        key.isOut ? Icons.call_made_rounded : Icons.call_received_rounded,
+        messageModel.sessionNameOf(user.id, user.firstName),
+        [for (final m in e.value.chatMessages.reversed) (m.createdAt, m.text)],
+        () => sessions.openOnPage(key),
+        unread: client?.unreadChatMessageCount.value ?? 0,
+        state: 'chat-of-session',
+        dot: client != null,
+        delete: client != null ? null : () => sessions.removeChat(key),
+        deleteNow:
+            client != null ? null : () async => sessions.removeChat(key)));
+  }
+  return [...sessionChats, ...sorted];
+}
+
+List<(_Chat, (DateTime, String)?)> _filterChats(
+    List<_Chat> all, String rawQuery) {
+  final wanted = rawQuery.trim().toLowerCase();
+  return [
+    for (final c in all)
+      if (wanted.isEmpty)
+        (c, c.said.lastOrNull)
+      else if (c.said.reversed.toList().firstWhereOrNull(
+              (m) => m.$2.toLowerCase().contains(wanted))
+          case final hit?)
+        (c, hit)
+      else if (c.title.toLowerCase().contains(wanted))
+        (c, c.said.lastOrNull)
+  ];
+}
+
+/// Deletable chats currently matching the active search filter.
+List<String> visibleSelectableChatKeys({ChatModel? sessions, String? query}) {
+  final q = query ?? peerSearchText.value;
+  return [
+    for (final (c, _) in _filterChats(_collectChats(sessions: sessions), q))
+      if (c.deleteNow != null) c.key
+  ];
+}
+
+bool hasSelectableChats({ChatModel? sessions}) =>
+    _collectChats(sessions: sessions).any((c) => c.deleteNow != null);
+
+void deleteMarkedChats({ChatModel? sessions}) => deleteConfirmDialog(() async {
+      final keys = Set<String>.from(chatMarked.value ?? const <String>{});
+      chatMarked.value = null;
+      if (keys.isEmpty) return;
+      final byKey = {
+        for (final c in _collectChats(sessions: sessions)) c.key: c
+      };
+      for (final k in keys) {
+        final del = byKey[k]?.deleteNow;
+        if (del != null) await del();
+      }
+    }, translate('chat-delete'));
 
 /// The rooms, the groups and the devices with their last message, the newest on top.
 class DeviceChats extends StatefulWidget {
   /// On a phone also what is said in a session with this device.
   final ChatModel? sessions;
-  const DeviceChats({super.key, this.sessions});
+
+  /// True when shown standalone outside [PeerTabPage] (e.g. mobile bottom-nav tab).
+  final bool inlineToolbar;
+  const DeviceChats({super.key, this.sessions, this.inlineToolbar = false});
 
   @override
   State<DeviceChats> createState() => _DeviceChatsState();
@@ -427,94 +635,12 @@ class DeviceChats extends StatefulWidget {
 
 class _DeviceChatsState extends State<DeviceChats> {
   final _search = TextEditingController();
+  bool _searchOpen = false;
 
   @override
   void dispose() {
     _search.dispose();
     super.dispose();
-  }
-
-  List<_Chat> _all() {
-    callModel.changes.value;
-    final hidden = hiddenChats.toSet();
-    bool busy(CallPlace? p) => callModel.signOf(p) != CallSign.none;
-    final all = <_Chat>[];
-    for (final r in lanModel.status.value.all) {
-      final said = lanModel.chats[r.rid] ?? const <RoomMessage>[];
-      final place = CallPlace.room(r.rid);
-      if (!r.isGroup && said.isEmpty && hidden.contains(r.rid) && !busy(place)) {
-        continue;
-      }
-      all.add(_Chat(
-          r.isGroup ? Icons.group_rounded : Icons.forum_outlined,
-          r.name,
-          [
-            for (final m in said)
-              (m.at, m.mine ? m.summary : '${m.name}: ${m.summary}')
-          ],
-          () => showRoomChat(r.rid),
-          unread: lanModel.unread[r.rid] ?? 0,
-          place: r.over ? null : place,
-          state: r.over ? 'group-over-short' : null,
-          at: said.lastOrNull?.at ??
-              (r.isGroup && r.joined > 0
-                  ? DateTime.fromMillisecondsSinceEpoch(r.joined)
-                  : null),
-          delete: () => deleteRoomChat(r),
-          actions: roomChatActions(r)));
-    }
-    final ids = {
-      for (final c in messageModel.chats.entries)
-        if (c.value.isNotEmpty) c.key,
-      for (final p in gFFI.groupModel.peers) p.id
-    };
-    for (final id in ids) {
-      final said = messageModel.chats[id] ?? const <DeviceMessage>[];
-      final node = linkModel.status.device(id)?.node ?? '';
-      final place = node.isEmpty ? null : CallPlace.device(node);
-      if (said.isEmpty && hidden.contains(id) && !busy(place)) continue;
-      all.add(_Chat(
-          Icons.chat_bubble_outline_rounded,
-          messageModel.nameOf(id),
-          [for (final m in said) (m.at, m.summary)],
-          () => showDeviceMessages(id),
-          unread: messageModel.unread[id] ?? 0,
-          place: place,
-          at: said.lastOrNull?.at,
-          delete: () => deleteDeviceChat(id),
-          actions: deviceChatActions(id)));
-    }
-    // The ones without a message stay in their order, below the others.
-    final order = {for (var i = 0; i < all.length; i++) all[i]: i};
-    all.sort((a, b) {
-      if (a.at != null && b.at != null) return b.at!.compareTo(a.at!);
-      if (a.at != null || b.at != null) return a.at != null ? -1 : 1;
-      return order[a]!.compareTo(order[b]!);
-    });
-    return [..._sessions(), ...all];
-  }
-
-  Iterable<_Chat> _sessions() sync* {
-    final model = widget.sessions;
-    if (model == null) return;
-    for (final e in model.messages.entries.toList()) {
-      final key = e.key, user = e.value.chatUser;
-      final client = gFFI.serverModel.clients
-          .firstWhereOrNull((c) => c.id == key.connId && c.authorized);
-      if (key.peerId.isEmpty ||
-          client == null && e.value.chatMessages.isEmpty) {
-        continue;
-      }
-      yield _Chat(
-          key.isOut ? Icons.call_made_rounded : Icons.call_received_rounded,
-          messageModel.sessionNameOf(user.id, user.firstName),
-          [for (final m in e.value.chatMessages.reversed) (m.createdAt, m.text)],
-          () => model.openOnPage(key),
-          unread: client?.unreadChatMessageCount.value ?? 0,
-          state: 'chat-of-session',
-          dot: client != null,
-          delete: client != null ? null : () => model.removeChat(key));
-    }
   }
 
   void _menu(_Chat c, Offset at) {
@@ -542,74 +668,314 @@ class _DeviceChatsState extends State<DeviceChats> {
     ).then((act) => act?.call());
   }
 
+  Widget _inlineBar(Glass g) => Obx(() {
+        final marked = chatMarked.value;
+        if (marked != null) {
+          final allKeys = visibleSelectableChatKeys(
+              sessions: widget.sessions, query: _search.text);
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (marked.isEmpty)
+                  const SizedBox.shrink()
+                else
+                  IconButton(
+                    tooltip: translate('Delete'),
+                    onPressed: () =>
+                        deleteMarkedChats(sessions: widget.sessions),
+                    icon: const Icon(Icons.delete, color: Colors.red),
+                  ),
+                Row(children: [
+                  Text('${marked.length} ${translate('Selected')}'),
+                  if (!marked.containsAll(allKeys))
+                    IconButton(
+                      tooltip: translate('Select All'),
+                      onPressed: () =>
+                          chatMarked.value = {...marked, ...allKeys},
+                      icon: const Icon(Icons.select_all),
+                    ),
+                  IconButton(
+                    tooltip: translate('Close'),
+                    onPressed: () => chatMarked.value = null,
+                    icon: const Icon(Icons.clear),
+                  ),
+                ]),
+              ],
+            ),
+          );
+        }
+        final selectable = hasSelectableChats(sessions: widget.sessions);
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
+          child: Row(children: [
+            if (_searchOpen || _search.text.isNotEmpty)
+              Expanded(
+                child: TextField(
+                  controller: _search,
+                  autofocus: true,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                    prefixIconConstraints: const BoxConstraints(minWidth: 38),
+                    suffixIcon: GlassIconButton(
+                      icon: Icons.close_rounded,
+                      tooltip: translate('Close'),
+                      onPressed: () => setState(() {
+                        _search.clear();
+                        _searchOpen = false;
+                      }),
+                    ),
+                    suffixIconConstraints: const BoxConstraints(),
+                    hintText: translate('chat-search'),
+                  ),
+                ).workaroundFreezeLinuxMint(),
+              )
+            else
+              const Spacer(),
+            if (!_searchOpen && _search.text.isEmpty)
+              GlassIconButton(
+                icon: Icons.search_rounded,
+                tooltip: translate('Search'),
+                onPressed: () => setState(() => _searchOpen = true),
+              ),
+            GlassIconButton(
+              icon: Icons.add_rounded,
+              tooltip: translate('new-chat'),
+              onPressed: newChatDialog,
+            ),
+            Opacity(
+              opacity: selectable ? 1.0 : 0.35,
+              child: GlassIconButton(
+                icon: Icons.check_box_outlined,
+                tooltip: translate('Select'),
+                onPressed: selectable ? () => chatMarked.value = {} : null,
+              ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: translate('Sort by'),
+              icon: Icon(Icons.sort_rounded, size: 19, color: g.text),
+              onSelected: (v) async {
+                chatSort.value = v;
+                await bind.setLocalFlutterOption(k: kOptionChatSorting, v: v);
+              },
+              itemBuilder: (context) => [
+                for (final s in chatSorts)
+                  PopupMenuItem(
+                    value: s,
+                    child: Row(children: [
+                      Expanded(
+                        child: Text(
+                          translate(s),
+                          style: TextStyle(
+                            color: chatSort.value == s ? g.accent : g.text,
+                            fontWeight: chatSort.value == s
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                      if (chatSort.value == s)
+                        Icon(Icons.check_rounded, size: 18, color: g.accent),
+                    ]),
+                  ),
+              ],
+            ),
+          ]),
+        );
+      });
+
+  void _toggleMark(_Chat c) {
+    final marked = chatMarked.value;
+    if (marked == null || c.deleteNow == null) return;
+    final next = Set<String>.from(marked);
+    if (!next.add(c.key)) next.remove(c.key);
+    chatMarked.value = next;
+  }
+
   @override
   Widget build(BuildContext context) {
     final g = Glass.of(context);
     return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-        child: Row(children: [
-          Expanded(
-            child: TextField(
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search_rounded, size: 19),
-                  prefixIconConstraints: const BoxConstraints(minWidth: 40),
-                  suffixIcon: _search.text.isEmpty
-                      ? null
-                      : GlassIconButton(
-                          icon: Icons.close_rounded,
-                          tooltip: translate('Close'),
-                          onPressed: () => setState(_search.clear)),
-                  suffixIconConstraints: const BoxConstraints(),
-                  hintText: translate('chat-search')),
-            ).workaroundFreezeLinuxMint(),
-          ),
-          const SizedBox(width: 10),
-          FilledButton.icon(
-              onPressed: newChatDialog,
-              icon: const Icon(Icons.add_comment_rounded, size: 18),
-              label: Text(translate('new-chat'))),
-        ]),
-      ),
+      if (widget.inlineToolbar) _inlineBar(g),
       Expanded(child: Obx(() {
-        final wanted = _search.text.trim().toLowerCase();
-        final all = _all();
-        final shown = <(_Chat, (DateTime, String)?)>[
-          for (final c in all)
-            if (wanted.isEmpty)
-              (c, c.said.lastOrNull)
-            else if (c.said.reversed.toList().firstWhereOrNull(
-                    (m) => m.$2.toLowerCase().contains(wanted))
-                case final hit?)
-              (c, hit)
-            else if (c.title.toLowerCase().contains(wanted))
-              (c, c.said.lastOrNull)
-        ];
+        final query = widget.inlineToolbar ? _search.text : peerSearchText.value;
+        final all = _collectChats(sessions: widget.sessions);
+        final shown = _filterChats(all, query);
+        final marked = chatMarked.value;
         if (shown.isEmpty) {
           return Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.chat_outlined, size: 40, color: g.textDim),
               const SizedBox(height: 14),
-              Text(translate(all.isEmpty ? 'session-chat-tip' : 'chat-not-found'),
+              Text(
+                  translate(all.isEmpty ? 'session-chat-tip' : 'chat-not-found'),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: g.textDim, height: 1.5)),
             ]).marginSymmetric(horizontal: 32),
           );
         }
+        final useCards = !widget.inlineToolbar &&
+            stateGlobal.isPortrait.isFalse &&
+            peerCardUiType.value != PeerUiType.list;
+        if (useCards) {
+          return DeviceCards(
+            count: shown.length,
+            card: (i) => _cardTile(g, shown[i].$1, shown[i].$2, marked),
+          );
+        }
         return ListView.separated(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+          padding: EdgeInsets.fromLTRB(
+              widget.inlineToolbar ? 12 : 0, 2, 12, 12),
           itemCount: shown.length,
           separatorBuilder: (_, __) => const SizedBox(height: 8),
-          itemBuilder: (context, i) => _row(g, shown[i].$1, shown[i].$2),
+          itemBuilder: (context, i) =>
+              _row(g, shown[i].$1, shown[i].$2, marked),
         );
       })),
     ]);
   }
 
-  Widget _row(Glass g, _Chat c, (DateTime, String)? line) {
+  Widget _cardTile(
+      Glass g, _Chat c, (DateTime, String)? line, Set<String>? marked) {
+    final kind = deviceCardKind;
+    final selecting = marked != null;
+    final isMarked = marked?.contains(c.key) ?? false;
+    final canSelect = c.deleteNow != null;
+    final count = c.unread;
+    final place = c.place;
+    final text = c.state != null && line == null
+        ? translate(c.state!)
+        : line?.$2 ?? translate('no-messages-tip').split('\n').first;
+    final hasMenu = c.delete != null || c.actions.isNotEmpty;
+    final radius = deviceCardRadius(kind);
+
+    Widget more() {
+      if (selecting) {
+        if (!canSelect) return const SizedBox(width: 24);
+        return Padding(
+          padding: EdgeInsets.only(right: kind == DeviceCardKind.line ? 4 : 0),
+          child: isMarked
+              ? Icon(Icons.check_box, color: MyTheme.accent)
+              : const Icon(Icons.check_box_outline_blank),
+        );
+      }
+      if (!hasMenu) return const SizedBox.shrink();
+      return Builder(
+        builder: (context) => Listener(
+          onPointerDown: (e) {
+            if (e.buttons == kPrimaryMouseButton) {
+              _menu(c, e.position);
+            }
+          },
+          child: build_more(
+            context,
+            onTap: () {
+              final box = context.findRenderObject() as RenderBox;
+              _menu(c, box.localToGlobal(box.size.center(Offset.zero)));
+            },
+          ),
+        ),
+      );
+    }
+
+    final badge = Row(mainAxisSize: MainAxisSize.min, children: [
+      if (place != null) CallDot(() => [place], size: 8),
+      if (c.dot)
+        Container(
+            width: 8,
+            height: 8,
+            margin: const EdgeInsets.only(right: 6),
+            decoration: const BoxDecoration(
+                color: Color(0xFF23A55A), shape: BoxShape.circle)),
+      if (count > 0)
+        Container(
+          margin: const EdgeInsets.only(right: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+              color: Glass.error, borderRadius: BorderRadius.circular(9)),
+          child: Text(count > 99 ? '99+' : '$count',
+              style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white)),
+        ),
+      if (line != null && kind == DeviceCardKind.line)
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: Text(chatTime(line.$1),
+              style: TextStyle(fontSize: 11.5, color: g.textDim)),
+        ),
+    ]);
+
+    return Listener(
+      onPointerDown: (e) {
+        if (!selecting && hasMenu && e.buttons == kSecondaryMouseButton) {
+          _menu(c, e.position);
+        }
+      },
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(radius),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(radius),
+          onTap: selecting ? () => _toggleMark(c) : c.open,
+          child: DeviceCardBody(
+            kind: kind,
+            icon: DeviceIcon(
+              kind: kind,
+              tint: g.accent,
+              children: (size) => [
+                Icon(c.icon, size: size * 0.52, color: Colors.white),
+              ],
+            ),
+            title: Row(children: [
+              Expanded(
+                child: Text(
+                  c.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: DeviceCardBody.titleSize(kind),
+                    fontWeight: FontWeight.w600,
+                    color: g.text,
+                  ),
+                ),
+              ),
+              if (line != null && kind == DeviceCardKind.card)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(chatTime(line.$1),
+                      style: TextStyle(fontSize: 11, color: g.textDim)),
+                ),
+            ]),
+            status: Text.rich(
+              withEmoji(
+                text,
+                TextStyle(
+                  fontSize: kind == DeviceCardKind.card ? 12.5 : 12,
+                  color: count > 0 ? g.text : g.textDim,
+                  fontWeight: count > 0 ? FontWeight.w600 : null,
+                ),
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            badge: badge,
+            more: more(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _row(Glass g, _Chat c, (DateTime, String)? line, Set<String>? marked) {
+    final selecting = marked != null;
+    final isMarked = marked?.contains(c.key) ?? false;
+    final canSelect = c.deleteNow != null;
     final count = c.unread, place = c.place;
     final text = c.state != null && line == null
         ? translate(c.state!)
@@ -622,7 +988,7 @@ class _DeviceChatsState extends State<DeviceChats> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Listener(
             onPointerDown: (e) {
-              if (hasMenu && e.buttons == kSecondaryMouseButton) {
+              if (!selecting && hasMenu && e.buttons == kSecondaryMouseButton) {
                 _menu(c, e.position);
               }
             },
@@ -637,12 +1003,13 @@ class _DeviceChatsState extends State<DeviceChats> {
                 ))),
                 contentPadding: const EdgeInsets.only(left: 16, right: 6),
                 titleAlignment: ListTileTitleAlignment.center,
-                onTap: c.open,
-                onLongPress: isDesktop || !hasMenu
+                onTap: selecting ? () => _toggleMark(c) : c.open,
+                onLongPress: isDesktop || selecting || !hasMenu
                     ? null
                     : () {
                         final box = context.findRenderObject() as RenderBox;
-                        _menu(c, box.localToGlobal(box.size.center(Offset.zero)));
+                        _menu(
+                            c, box.localToGlobal(box.size.center(Offset.zero)));
                       },
                 leading: Row(mainAxisSize: MainAxisSize.min, children: [
                   if (place != null) CallDot(() => [place], size: 10),
@@ -693,21 +1060,32 @@ class _DeviceChatsState extends State<DeviceChats> {
                                     color: Colors.white)),
                           ),
                       ]),
-                  // A button of its own, also for a screen reader.
-                  if (hasMenu)
+                  if (selecting)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: canSelect
+                          ? (isMarked
+                              ? Icon(Icons.check_box, color: MyTheme.accent)
+                              : const Icon(Icons.check_box_outline_blank))
+                          : const SizedBox(width: 24),
+                    )
+                  else if (hasMenu)
                     Semantics(
                         container: true,
                         child: Builder(
-                      builder: (context) => GlassIconButton(
-                          size: 36,
-                          icon: Icons.more_vert_rounded,
-                          tooltip: translate('More'),
-                          onPressed: () {
-                            final box = context.findRenderObject() as RenderBox;
-                            _menu(
-                                c, box.localToGlobal(box.size.center(Offset.zero)));
-                          }),
-                    ))
+                          builder: (context) => GlassIconButton(
+                              size: 36,
+                              icon: Icons.more_vert_rounded,
+                              tooltip: translate('More'),
+                              onPressed: () {
+                                final box =
+                                    context.findRenderObject() as RenderBox;
+                                _menu(
+                                    c,
+                                    box.localToGlobal(
+                                        box.size.center(Offset.zero)));
+                              }),
+                        ))
                   else
                     const SizedBox(width: 10),
                 ]),
@@ -718,7 +1096,7 @@ class _DeviceChatsState extends State<DeviceChats> {
         ]),
       ),
     );
-    if (isDesktop || c.delete == null) return row;
+    if (isDesktop || selecting || c.delete == null) return row;
     Widget behind(Alignment side) => Container(
           alignment: side,
           padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -728,7 +1106,8 @@ class _DeviceChatsState extends State<DeviceChats> {
           child: const Icon(Icons.delete_rounded, color: Colors.white),
         );
     return Dismissible(
-      key: ValueKey('${c.place?.rid ?? c.place?.node ?? c.title} ${c.icon.codePoint}'),
+      key: ValueKey(
+          '${c.place?.rid ?? c.place?.node ?? c.title} ${c.icon.codePoint}'),
       background: behind(Alignment.centerLeft),
       secondaryBackground: behind(Alignment.centerRight),
       // It slides back, and goes from the list once the user said yes.

@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/models/call_model.dart';
 import 'package:flutter_hbb/common/widgets/active_sessions.dart';
 import 'package:flutter_hbb/common/widgets/add_device.dart';
+import 'package:flutter_hbb/common/widgets/chat_page.dart';
 import 'package:flutter_hbb/common/widgets/chats.dart';
 import 'package:flutter_hbb/common/widgets/address_book.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
@@ -97,7 +98,9 @@ class _PeerTabPageState extends State<PeerTabPage>
           hint == null ? _refreshBridge() : lanModel.refresh(),
     ),
     _TabEntry(const RdpDevicesView()),
-    _TabEntry(const DeviceChats()),
+    _TabEntry(isAndroid
+        ? ChatPage(type: ChatPageType.mobileMain)
+        : const DeviceChats()),
     _TabEntry(const ActiveSessionsView()),
   ];
   RelativeRect? mobileTabContextMenuPos;
@@ -127,8 +130,15 @@ class _PeerTabPageState extends State<PeerTabPage>
       if (tabIndex != gFFI.peerTabModel.currentTab) {
         gFFI.peerTabModel.setCurrentTabCachedPeers([]);
         rdpMarked.value = null;
+        chatMarked.value = null;
       }
       gFFI.peerTabModel.setCurrentTab(tabIndex);
+      if (isAndroid && tabIndex == PeerTabIndex.chat.index) {
+        gFFI.chatModel.hideChatIconOverlay();
+        gFFI.chatModel.hideChatWindowOverlay();
+        gFFI.chatModel
+            .mobileClearClientUnread(gFFI.chatModel.currentKey.connId);
+      }
       entries[tabIndex].load?.call(hint: false);
     }
   }
@@ -138,6 +148,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     final model = Provider.of<PeerTabModel>(context);
     Widget selectionWrap(Widget widget) {
       if (_isRdp(model) && rdpMarked.value != null) return _createRdpBar();
+      if (_isChat(model) && chatMarked.value != null) return _createChatBar();
       return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
     }
 
@@ -228,7 +239,12 @@ class _PeerTabPageState extends State<PeerTabPage>
                           ],
                           if (t == PeerTabIndex.chat.index) ...[
                             CallDot(() => callModel.everywhere, size: 8),
-                            if (messageModel.unreadSum + lanModel.unreadSum > 0)
+                            if ((isAndroid
+                                        ? gFFI.chatModel.mobileUnreadSum.value
+                                        : 0) +
+                                    messageModel.unreadSum +
+                                    lanModel.unreadSum >
+                                0)
                               Container(
                                   width: 8,
                                   height: 8,
@@ -320,22 +336,85 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   bool _isRdp(PeerTabModel model) => model.currentTab == PeerTabIndex.rdp.index;
 
+  bool _isChat(PeerTabModel model) =>
+      model.currentTab == PeerTabIndex.chat.index;
+
   bool _canAdd(PeerTabModel model) =>
       _isFav(model) ||
       _isRdp(model) ||
+      _isChat(model) ||
       model.currentTab == PeerTabIndex.group.index;
 
   String _addLabel(PeerTabModel model) => translate(_isFav(model)
       ? 'Add to Favorites'
       : _isRdp(model)
           ? 'rdp-add'
-          : 'Add device');
+          : _isChat(model)
+              ? 'new-chat'
+              : 'Add device');
 
   VoidCallback _add(PeerTabModel model) => _isFav(model)
       ? showAddFavorites
       : _isRdp(model)
           ? editRdpDevice
-          : showAddDevice;
+          : _isChat(model)
+              ? newChatDialog
+              : showAddDevice;
+
+  Widget _createChatBar() => Obx(() {
+        final marked = chatMarked.value ?? const <String>{};
+        final all = visibleSelectableChatKeys().toSet();
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            if (marked.isEmpty)
+              const SizedBox.shrink()
+            else
+              _hoverAction(
+                  context: context,
+                  toolTip: translate('Delete'),
+                  onTap: deleteMarkedChats,
+                  child: const Icon(Icons.delete, color: Colors.red)),
+            Row(children: [
+              selectionCount(marked.length),
+              if (!marked.containsAll(all))
+                _hoverAction(
+                        context: context,
+                        toolTip: translate('Select All'),
+                        onTap: () => chatMarked.value = {...marked, ...all},
+                        child: const Icon(Icons.select_all))
+                    .marginOnly(left: 6),
+              _hoverAction(
+                      context: context,
+                      toolTip: translate('Close'),
+                      onTap: () => chatMarked.value = null,
+                      child: const Icon(Icons.clear))
+                  .marginOnly(left: 6),
+            ]),
+          ],
+        );
+      });
+
+  Widget _createChatSelect() => Obx(() {
+        final any = hasSelectableChats();
+        return Opacity(
+          opacity: any ? 1.0 : 0.35,
+          child: _hoverAction(
+            toolTip: translate('Select'),
+            context: context,
+            onTap: () {
+              if (any) chatMarked.value = {};
+            },
+            child: SvgPicture.asset(
+              "assets/checkbox-outline.svg",
+              width: 18,
+              height: 18,
+              colorFilter:
+                  svgColor(Theme.of(context).textTheme.titleLarge?.color),
+            ),
+          ),
+        );
+      });
 
   /// Marked RDP computers can only be deleted.
   Widget _createRdpBar() => ListenableBuilder(
@@ -787,8 +866,16 @@ class _PeerTabPageState extends State<PeerTabPage>
         const PeerSortDropdown(isRdp: true),
       ];
     }
-    // The chats have their own search and their button in the list.
-    if (model.currentTab == PeerTabIndex.chat.index || _isActive(model)) {
+    if (_isChat(model)) {
+      return [
+        const PeerSearchBar(hint: 'chat-search').marginOnly(right: 2),
+        _createAddDevice(model),
+        _createChatSelect(),
+        if (stateGlobal.isPortrait.isFalse) _createPeerViewTypeSwitch(context),
+        const PeerSortDropdown(isChat: true),
+      ];
+    }
+    if (_isActive(model)) {
       return const [];
     }
     if (model.currentTab == PeerTabIndex.bridge.index) {
@@ -835,7 +922,11 @@ class _PeerTabPageState extends State<PeerTabPage>
       if (showSearch)
         PeerSearchBar(
           initiallyOpen: true,
-          hint: _isRdp(model) ? 'Search' : 'Search ID',
+          hint: _isChat(model)
+              ? 'chat-search'
+              : _isRdp(model)
+                  ? 'Search'
+                  : 'Search ID',
           onClose: () => _phoneSearchOpen.value = false,
         ).marginOnly(right: 2),
       _phoneActionsDropdown(context, model),
@@ -960,7 +1051,7 @@ class _PeerTabPageState extends State<PeerTabPage>
           _add(model),
         ));
       }
-      if (!_isRdp(model)) {
+      if (!_isRdp(model) && !_isChat(model)) {
         items.add(actionItem(
           Icons.refresh_rounded,
           translate('Refresh'),
@@ -977,6 +1068,13 @@ class _PeerTabPageState extends State<PeerTabPage>
           translate('Select'),
           () => rdpMarked.value = {},
           enabled: rdpDevices.all.isNotEmpty,
+        ));
+      } else if (_isChat(model)) {
+        items.add(actionItem(
+          Icons.check_box_outlined,
+          translate('Select'),
+          () => chatMarked.value = {},
+          enabled: hasSelectableChats(),
         ));
       } else if (_canSelect(model)) {
         final hasPeers = model.currentTabCachedPeers.isNotEmpty;
@@ -1014,8 +1112,8 @@ class _PeerTabPageState extends State<PeerTabPage>
 
       items.add(const PopupMenuDivider(height: 10));
       items.add(_menuTitle(context, 'Sort by'));
-      final (values, active, optionKey) =
-          _sorting(isRecent: isRecent, isRdp: _isRdp(model));
+      final (values, active, optionKey) = _sorting(
+          isRecent: isRecent, isRdp: _isRdp(model), isChat: _isChat(model));
       for (final e in values) {
         items.add(_menuChoice(context, e, active.value == e, onTap: () async {
           active.value = e;
@@ -1295,22 +1393,28 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
 
 /// What can be chosen, what is chosen, and where that is saved.
 (List<String>, RxString, String) _sorting(
-        {required bool isRecent, required bool isRdp}) =>
-    isRdp
-        ? (rdpSorts, rdpSort, kOptionRdpSorting)
-        : isRecent
-            ? (
-                PeerSortType.recentValues,
-                recentPeerSort,
-                kOptionRecentPeerSorting
-              )
-            : (PeerSortType.values, peerSort, kOptionPeerSorting);
+        {required bool isRecent, required bool isRdp, bool isChat = false}) =>
+    isChat
+        ? (chatSorts, chatSort, kOptionChatSorting)
+        : isRdp
+            ? (rdpSorts, rdpSort, kOptionRdpSorting)
+            : isRecent
+                ? (
+                    PeerSortType.recentValues,
+                    recentPeerSort,
+                    kOptionRecentPeerSorting
+                  )
+                : (PeerSortType.values, peerSort, kOptionPeerSorting);
 
 class PeerSortDropdown extends StatefulWidget {
   final bool isRecent;
   final bool isRdp;
+  final bool isChat;
   const PeerSortDropdown(
-      {super.key, this.isRecent = false, this.isRdp = false});
+      {super.key,
+      this.isRecent = false,
+      this.isRdp = false,
+      this.isChat = false});
 
   @override
   State<PeerSortDropdown> createState() => _PeerSortDropdownState();
@@ -1333,8 +1437,8 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
 
   @override
   Widget build(BuildContext context) {
-    final (values, active, optionKey) =
-        _sorting(isRecent: widget.isRecent, isRdp: widget.isRdp);
+    final (values, active, optionKey) = _sorting(
+        isRecent: widget.isRecent, isRdp: widget.isRdp, isChat: widget.isChat);
     return Obx(() {
       final List<PopupMenuEntry> items = [
         _menuTitle(context, 'Sort by'),

@@ -168,12 +168,12 @@ Devices that know each other, and members of the same room, can write to each ot
 - **Emoji:** the button beside the text field, in every chat.
 - **Edit and delete:** right-click a message, or hold it on Android. Your own messages can be edited for everyone, or deleted either on this device only or for everyone; messages of others go from this device only. The bin in the title empties a chat on this device. Versions before 1.7.6 keep the old text.
 
-All chats stand in one list: the *Chats* tab on Windows and the *Chats* page on Android, with a search over names and messages. Whatever was written in last is on top.
+All chats stand in one list: the *Chats* tab in the top bar on both Windows and Android, with search, new chat (`+`), multi-select, view style, and sorting in the right corner. Whatever was written in last is on top by default.
 
 - **New chat:** choose one person, or several for a **group chat**. A group can have a name. Up to 50 groups are possible, with up to 100 devices in each.
 - **People:** everybody in a group can add and remove others, rename it and see who is in it. Whoever is added sees only what is written from then on. Whoever is removed keeps the chat to read, and nothing new comes. A device that is off gets the group once it is back, from any member that knows it.
 - **Add somebody to the chat with one device:** that starts a new group. The chat of the two stays as it is.
-- **Delete a chat:** right-click it on Windows, or swipe it to either side or hold it on Android. The messages go from this device only. With a group you leave it too; a LAN room stays, and its chat shows again with the next message.
+- **Delete a chat:** right-click it on Windows, or swipe it to either side or hold it on Android (or use multi-select in the top bar). The messages go from this device only. With a group you leave it too, and the remaining members see a centered notice in the chat that your device left; a LAN room stays, and its chat shows again with the next message.
 - Every device in a group needs version 1.7.9. An older one gets the group after its update.
 
 All of it works in the chat of a group or a room too. There, every member keeps the files and fetches them from whichever member has them, up to 500 MB for each of them. An older version sees only the name of a file in a room.

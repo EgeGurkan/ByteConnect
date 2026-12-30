@@ -1217,6 +1217,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("chat-remove-person", "Sohbetten Çıkar"),
         ("chat-remove-person-tip", "Şimdiye kadar yazılanlar o cihazda kalır, yeni mesajlar gitmez."),
         ("chat-delete", "Sohbeti Sil"),
+        ("chat-member-left", "{name} bu konuşmadan ayrıldı."),
         ("chat-delete-tip", "Mesajlar yalnızca bu cihazdan silinir."),
         ("chat-delete-group-tip", "Mesajlar bu cihazdan silinir ve gruptan ayrılırsınız. Diğerlerinde sohbet kalır."),
         ("chat-delete-room-tip", "Mesajlar yalnızca bu cihazdan silinir. LAN odasında kalırsınız, yeni mesaj gelince sohbet yeniden görünür."),

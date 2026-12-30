@@ -2104,8 +2104,15 @@ async fn a_group_grows_shrinks_and_shows_nothing_from_before() {
     until("the phone reads again", || group_texts(&b) == ["bir", "iki", "dört"]).await;
 
     // Who deletes the chat is out, and does not come back by the copy of another member.
+    // Remaining members see a system "left" line in the chat.
     assert_eq!(room(&c, json!({ "do": "leave", "rid": r["rid"] }))["ok"], true);
     until("the others know", || in_group(&a) == 2 && in_group(&b) == 2).await;
+    let has_left = |d: &Dev| {
+        room(d, json!({ "do": "chat", "rid": r["rid"], "after": 0 }))["messages"]
+            .as_array()
+            .map_or(false, |m| m.iter().any(|l| l["event"] == "left" && l["text"].as_str().unwrap_or("").contains("ayrıldı")))
+    };
+    until("others see left notice", || has_left(&a) && has_left(&b)).await;
     sleep(Duration::from_secs(2)).await;
     assert!(group(&c).is_null());
 }
