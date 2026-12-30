@@ -16,10 +16,17 @@ use ironrdp_pdu::{
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
+    net::TcpListener as StdTcpListener,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 pub type Tell = Arc<dyn Fn(Value) + Send + Sync>;
 
@@ -45,6 +52,9 @@ pub struct Session {
     pub clip: Clip,
     pub picture: Arc<Mutex<Picture>>,
     news: Arc<Mutex<VecDeque<Value>>>,
+    tx_bytes: Arc<AtomicU64>,
+    rx_bytes: Arc<AtomicU64>,
+    stop_meter: watch::Sender<bool>,
 }
 
 impl Picture {
@@ -100,6 +110,22 @@ pub fn address(text: &str) -> Option<(String, u16)> {
     }
 }
 
+fn reason_text(all: &str, kind: Option<&ConnectorErrorKind>) -> &'static str {
+    let low = all.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    match kind {
+        Some(ConnectorErrorKind::AccessDenied) => "denied",
+        Some(ConnectorErrorKind::Credssp(_)) => "wrong-password",
+        Some(ConnectorErrorKind::Negotiation(_)) => "not-supported",
+        _ if has(&["logon", "credssp", "wrong password"]) => "wrong-password",
+        _ if has(&["resolve", "lookup", "no such host", "dns", "failed to lookup", "unknown host"]) => "no-address",
+        // The way opens and closes at once: the computer or the VPN is about to start.
+        _ if has(&["not enough bytes", "unexpected eof", "unexpected end", "connection reset", "connection aborted", "broken pipe"]) => "lost",
+        _ if has(&["timed out", "timeout", "refused", "unreachable", "tcp connect", "connect"]) => "unreachable",
+        _ => "failed",
+    }
+}
+
 /// What to say to the user, and what exactly happened.
 fn reason(e: &ConnectorError) -> (&'static str, String) {
     let mut all = e.to_string();
@@ -108,20 +134,97 @@ fn reason(e: &ConnectorError) -> (&'static str, String) {
         all += &format!(": {s}");
         next = s.source();
     }
-    let low = all.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
-    let what = match e.kind() {
-        ConnectorErrorKind::AccessDenied => "denied",
-        ConnectorErrorKind::Credssp(_) => "wrong-password",
-        ConnectorErrorKind::Negotiation(_) => "not-supported",
-        _ if has(&["logon", "credssp", "wrong password"]) => "wrong-password",
-        _ if has(&["resolve", "lookup", "no such host", "dns"]) => "no-address",
-        // The way opens and closes at once: the computer or the VPN is about to start.
-        _ if has(&["not enough bytes", "unexpected eof", "unexpected end", "connection reset", "connection aborted", "broken pipe"]) => "lost",
-        _ if has(&["timed out", "timeout", "refused", "unreachable", "tcp connect", "connect"]) => "unreachable",
-        _ => "failed",
-    };
+    let what = reason_text(&all, Some(e.kind()));
     (what, all)
+}
+
+async fn pump_counted(
+    mut reader: tokio::net::tcp::OwnedReadHalf,
+    mut writer: tokio::net::tcp::OwnedWriteHalf,
+    counter: Arc<AtomicU64>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = tokio::select! {
+            _ = stop.changed() => break,
+            res = reader.read(&mut buf) => match res {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            },
+        };
+        counter.fetch_add(n as u64, Ordering::Relaxed);
+        if writer.write_all(&buf[..n]).await.is_err() {
+            break;
+        }
+    }
+    let _ = writer.shutdown().await;
+}
+
+/// Spawns a local loopback byte-counting relay so `tx_bytes` and `rx_bytes` reflect real wire traffic
+/// without changing the TLS/CredSSP destination hostname.
+fn start_traffic_meter(
+    host: String,
+    port: u16,
+    tx: Arc<AtomicU64>,
+    rx: Arc<AtomicU64>,
+    last_err: Arc<Mutex<Option<String>>>,
+    stop_rx: watch::Receiver<bool>,
+) -> Option<u16> {
+    let std_listener = StdTcpListener::bind("127.0.0.1:0").ok()?;
+    let local_port = std_listener.local_addr().ok()?.port();
+    std_listener.set_nonblocking(true).ok()?;
+    crate::runtime().spawn(async move {
+        let Ok(listener) = TcpListener::from_std(std_listener) else { return };
+        let mut stop = stop_rx;
+        loop {
+            let client_sock = tokio::select! {
+                _ = stop.changed() => break,
+                res = listener.accept() => match res {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+            };
+            let _ = client_sock.set_nodelay(true);
+            let h = host.clone();
+            let tx_c = tx.clone();
+            let rx_c = rx.clone();
+            let err_c = last_err.clone();
+            let mut conn_stop = stop.clone();
+            tokio::spawn(async move {
+                let target = if h.contains(':') && !h.starts_with('[') {
+                    format!("[{h}]:{port}")
+                } else {
+                    format!("{h}:{port}")
+                };
+                let upstream = tokio::select! {
+                    _ = conn_stop.changed() => return,
+                    res = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&target)) => res,
+                };
+                let server_sock = match upstream {
+                    Ok(Ok(s)) => {
+                        *err_c.lock().unwrap() = None;
+                        s
+                    }
+                    Ok(Err(e)) => {
+                        *err_c.lock().unwrap() = Some(format!("TCP connect: {e}"));
+                        return;
+                    }
+                    Err(_) => {
+                        *err_c.lock().unwrap() = Some("TCP connect timed out".to_owned());
+                        return;
+                    }
+                };
+                let _ = server_sock.set_nodelay(true);
+                let (cr, cw) = client_sock.into_split();
+                let (sr, sw) = server_sock.into_split();
+                let up = pump_counted(cr, sw, tx_c, conn_stop.clone());
+                let down = pump_counted(sr, cw, rx_c, conn_stop);
+                tokio::join!(up, down);
+            });
+        }
+    });
+    Some(local_port)
 }
 
 impl Session {
@@ -157,6 +260,19 @@ impl Session {
 
         // The remote computer takes even widths only.
         let size = |k: &str, or| (num(k, or).clamp(200, 8192) & !1) as u16;
+        let tx_bytes = Arc::new(AtomicU64::new(0));
+        let rx_bytes = Arc::new(AtomicU64::new(0));
+        let meter_err: Arc<Mutex<Option<String>>> = Default::default();
+        let (stop_meter, stop_meter_rx) = watch::channel(false);
+        let local_port = start_traffic_meter(
+            host.clone(),
+            port,
+            tx_bytes.clone(),
+            rx_bytes.clone(),
+            meter_err.clone(),
+            stop_meter_rx,
+        );
+
         let platform = if cfg!(windows) { MajorPlatformType::WINDOWS } else { MajorPlatformType::ANDROID };
         let mut b = ConfigBuilder::new()
             .with_destination(Destination::from_parts(host, port))
@@ -185,6 +301,9 @@ impl Session {
         #[cfg(target_os = "android")]
         {
             b = b.with_h264_decoder(Some(crate::h264::factory()));
+        }
+        if let Some(local_port) = local_port {
+            b = b.with_initial_tcp_destination(Destination::from_parts("127.0.0.1", local_port));
         }
         if let Some(d) = domain {
             b = b.with_domain(d);
@@ -227,7 +346,8 @@ impl Session {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let (pic, clip2) = (picture.clone(), clip.clone());
+        let (pic, clip2, meter_err2, stop_meter2) =
+            (picture.clone(), clip.clone(), meter_err.clone(), stop_meter.clone());
         crate::runtime().spawn(async move {
             while let Some(e) = events.recv().await {
                 match e {
@@ -264,7 +384,11 @@ impl Session {
                     }
                     RdpOutputEvent::LogonError(i) => tell(json!({ "e": "note", "text": format!("{i:?}") })),
                     RdpOutputEvent::ConnectionFailure(e) => {
-                        let (why, detail) = reason(&e);
+                        let (why, detail) = if let Some(err) = meter_err2.lock().unwrap().take() {
+                            (reason_text(&err, None), err)
+                        } else {
+                            reason(&e)
+                        };
                         tell(json!({ "e": "closed", "why": why, "detail": detail }));
                         break;
                     }
@@ -278,9 +402,14 @@ impl Session {
                     _ => {}
                 }
             }
+            let _ = stop_meter2.send(true);
             clip2.stop_fetch();
         });
-        Ok(Self { sender, keys: Default::default(), clip, picture, news })
+        Ok(Self { sender, keys: Default::default(), clip, picture, news, tx_bytes, rx_bytes, stop_meter })
+    }
+
+    pub fn traffic(&self) -> (u64, u64) {
+        (self.tx_bytes.load(Ordering::Relaxed), self.rx_bytes.load(Ordering::Relaxed))
     }
 
     /// Everything that happened since the last time.
@@ -343,6 +472,7 @@ impl Session {
     }
 
     pub fn close(&self) {
+        let _ = self.stop_meter.send(true);
         self.release();
         self.clip.stop_fetch();
         self.sender.request_close();

@@ -195,18 +195,7 @@ class LinkSpeedBadge extends StatelessWidget {
   }
 }
 
-/// Formats RDP server-reported bandwidth (in kbps) cleanly as Mbps or Kbps.
-String formatBandwidthKbps(int? kbps, {bool compact = false}) {
-  if (kbps == null || kbps <= 0) return '--';
-  if (kbps >= 1000) {
-    final mbps = kbps / 1000.0;
-    final text = mbps >= 100 ? mbps.round().toString() : mbps.toStringAsFixed(1);
-    return compact ? '${text}Mb' : '$text Mbps';
-  }
-  return compact ? '${kbps}Kb' : '$kbps Kbps';
-}
-
-/// Compact pill displaying RDP connection speed (when reported) and live ping (ms),
+/// Compact pill displaying live RDP upload (↑), download (↓) speed and ping (ms),
 /// sharing the same green / orange / red link health coding as [LinkSpeedBadge].
 class RdpLinkBadge extends StatelessWidget {
   final RdpSession session;
@@ -227,14 +216,8 @@ class RdpLinkBadge extends StatelessWidget {
     return ValueListenableBuilder<RdpLinkStats>(
       valueListenable: session.linkStats,
       builder: (context, stats, _) {
-        final sinceDelay = stats.updatedAt == null
-            ? null
-            : DateTime.now().difference(stats.updatedAt!);
         final health = linkHealthFor(
           delayMs: stats.delayMs,
-          sinceDelay: sinceDelay != null && sinceDelay >= const Duration(seconds: 12)
-              ? sinceDelay
-              : null,
           slowTriggered: session.state == RdpState.again || session.plain,
         );
 
@@ -274,17 +257,15 @@ class RdpLinkBadge extends StatelessWidget {
         final baseText = health == LinkHealth.good
             ? (onLightSurface ? Colors.black87 : Colors.white)
             : accent;
+        final upText = formatLinkRate(stats.upBps, compact: compact);
+        final downText = formatLinkRate(stats.downBps, compact: compact);
         final msText = stats.delayMs != null ? '${stats.delayMs}ms' : '--ms';
-        final hasBw = stats.bandwidthKbps != null && stats.bandwidthKbps! > 0;
-        final bwText = hasBw
-            ? formatBandwidthKbps(stats.bandwidthKbps, compact: compact)
-            : null;
 
         final textStyle = TextStyle(
           color: baseText,
-          fontSize: compact ? 10.5 : 11.5,
+          fontSize: compact ? 11.0 : 12.5,
           fontWeight: FontWeight.w600,
-          height: 1.15,
+          height: 1.2,
           fontFeatures: const [FontFeature.tabularFigures()],
           decoration: TextDecoration.none,
         );
@@ -293,8 +274,8 @@ class RdpLinkBadge extends StatelessWidget {
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 4),
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 7 : 9,
-            vertical: compact ? 3.5 : 4,
+            horizontal: compact ? 8 : 12,
+            vertical: compact ? 4 : 7,
           ),
           decoration: BoxDecoration(
             color: bg,
@@ -304,27 +285,104 @@ class RdpLinkBadge extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (bwText != null) ...[
-                Icon(Icons.speed_rounded,
-                    size: compact ? 12 : 13, color: baseText.withOpacity(0.85)),
-                const SizedBox(width: 3),
-                Text(bwText, style: textStyle),
-                const SizedBox(width: 7),
-              ],
+              Icon(Icons.arrow_upward_rounded,
+                  size: compact ? 12 : 14, color: baseText.withOpacity(0.85)),
+              const SizedBox(width: 2),
+              Text(upText, style: textStyle),
+              const SizedBox(width: 9),
+              Icon(Icons.arrow_downward_rounded,
+                  size: compact ? 12 : 14, color: baseText.withOpacity(0.85)),
+              const SizedBox(width: 2),
+              Text(downText, style: textStyle),
+              const SizedBox(width: 9),
               Container(
-                width: 6,
-                height: 6,
+                width: 7,
+                height: 7,
                 decoration: BoxDecoration(
                   color: accent,
                   shape: BoxShape.circle,
                 ),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               Text(msText, style: pingStyle),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+/// On-demand popup showing live upload, download speed and ping for an RDP session.
+/// Samples only while open so closed sessions incur zero extra background polling.
+class RdpStatsDialog extends StatefulWidget {
+  final RdpSession session;
+  final String title;
+  final String heading;
+  final String closeLabel;
+
+  const RdpStatsDialog({
+    super.key,
+    required this.session,
+    required this.title,
+    required this.heading,
+    required this.closeLabel,
+  });
+
+  @override
+  State<RdpStatsDialog> createState() => _RdpStatsDialogState();
+}
+
+class _RdpStatsDialogState extends State<RdpStatsDialog> {
+  @override
+  void initState() {
+    super.initState();
+    widget.session.startStatsWatch();
+  }
+
+  @override
+  void dispose() {
+    widget.session.stopStatsWatch();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final light = Theme.of(context).brightness == Brightness.light;
+    return AlertDialog(
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(widget.heading, style: const TextStyle(fontSize: 17)),
+          if (widget.title.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              widget.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.normal,
+                color: Theme.of(context).textTheme.bodySmall?.color,
+              ),
+            ),
+          ],
+        ],
+      ),
+      content: Center(
+        heightFactor: 1,
+        child: RdpLinkBadge(
+          widget.session,
+          onLightSurface: light,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(widget.closeLabel),
+        ),
+      ],
     );
   }
 }

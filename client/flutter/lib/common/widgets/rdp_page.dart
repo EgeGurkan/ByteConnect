@@ -687,6 +687,19 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     ]);
   }
 
+  Future<void> _showStats() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => RdpStatsDialog(
+        session: _s,
+        title: widget.device.title,
+        heading: translate('rdp-stats'),
+        closeLabel: translate('Close'),
+      ),
+    );
+    if (mounted && !_keyboard) _focus.requestFocus();
+  }
+
   List<(IconData, String, VoidCallback)> get _actions => [
         if (!isDesktop)
           (
@@ -694,6 +707,7 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
             _touchMode ? 'Mouse mode' : 'Touch mode',
             _toggleTouchMode
           ),
+        (Icons.speed_rounded, 'rdp-stats', () => unawaited(_showStats())),
         if (widget.onFullscreen != null)
           (Icons.fullscreen_rounded, 'Fullscreen', widget.onFullscreen!),
         if (widget.device.files)
@@ -731,31 +745,9 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       builder: (sheet) => SafeArea(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-              child: Row(children: [
-                Expanded(
-                  child: Text(
-                    widget.device.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: g.text,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                RdpLinkBadge(
-                  _s,
-                  onLightSurface: Theme.of(sheet).brightness == Brightness.light,
-                ),
-              ]),
-            ),
             if (isAndroid)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
                 child: ScreenTurnButtons(
                   turnLabel: translate('screen-turn'),
                   lockLabel: translate('screen-turn-lock'),
@@ -879,10 +871,6 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
             borderRadius:
                 const BorderRadius.vertical(bottom: Radius.circular(12)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Padding(
-                padding: const EdgeInsets.only(left: 4, right: 2),
-                child: RdpLinkBadge(_s, compact: true),
-              ),
               for (final (icon, label, onTap) in _actions)
                 Tooltip(
                   message: translate(label),
@@ -913,20 +901,6 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
           ),
           if (!open) _message(g),
           if (open && isDesktop) _bar(),
-          if (open && !isDesktop && !_keyboard)
-            Positioned(
-              top: 8,
-              right: 10,
-              child: SafeArea(
-                child: IgnorePointer(
-                  child: RdpLinkBadge(
-                    _s,
-                    compact: MediaQuery.of(context).size.width < 600,
-                    floating: true,
-                  ),
-                ),
-              ),
-            ),
           if (open && !isDesktop && !_keyboard)
             SessionButtons(
               onKeyboard: _openKeyboard,

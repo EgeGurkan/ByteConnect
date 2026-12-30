@@ -101,6 +101,10 @@ fn call(v: &Value, knock: Option<Knock>) -> Value {
             let p = s.picture.lock().unwrap();
             return json!({ "ok": true, "news": s.news(), "width": p.width, "height": p.height, "picture": p.new });
         }
+        "stats" => {
+            let (tx, rx) = s.traffic();
+            return json!({ "ok": true, "tx": tx, "rx": rx });
+        }
         "input" => {
             s.input(&v["events"]);
             true

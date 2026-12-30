@@ -287,14 +287,15 @@ class RdpPointer {
   const RdpPointer({this.picture, this.hot = Offset.zero, this.hidden = false});
 }
 
-/// Network speed and latency reported by the RDP server or measured to the host.
+/// Live upload/download speed and ping for an active RDP session.
 class RdpLinkStats {
+  final int? upBps;
+  final int? downBps;
   final int? delayMs;
-  final int? bandwidthKbps;
   final DateTime? updatedAt;
-  const RdpLinkStats({this.delayMs, this.bandwidthKbps, this.updatedAt});
+  const RdpLinkStats({this.upBps, this.downBps, this.delayMs, this.updatedAt});
 
-  bool get hasAny => delayMs != null || bandwidthKbps != null;
+  bool get hasAny => upBps != null || downBps != null || delayMs != null;
 }
 
 enum RdpState { connecting, connected, again, closed }
@@ -367,33 +368,110 @@ class RdpSession with ChangeNotifier {
   DateTime _touched = DateTime.now();
   (int, int)? _spot;
   Timer? _guard;
-  Timer? _probe;
+  Timer? _statsTimer;
+  int _statsWatchers = 0;
+  int _statsTicks = 0;
+  int? _prevTx;
+  int? _prevRx;
+  DateTime? _prevSampleAt;
   bool _probing = false;
   DateTime? _lastNetEvent;
+
+  (int, int)? traffic() {
+    final r = _ask('stats');
+    final tx = r['tx'];
+    final rx = r['rx'];
+    if (tx is int && rx is int) return (tx, rx);
+    return null;
+  }
 
   void updateDelay(int? ms) {
     if (_gone || ms == null) return;
     final cur = linkStats.value;
     linkStats.value = RdpLinkStats(
+      upBps: cur.upBps,
+      downBps: cur.downBps,
       delayMs: ms,
-      bandwidthKbps: cur.bandwidthKbps,
       updatedAt: DateTime.now(),
     );
   }
 
-  void _startProbe() {
-    _probe?.cancel();
-    // Skip real socket probes in headless unit tests where no native session exists.
-    if (_id == null) return;
-    _probe = Timer.periodic(const Duration(seconds: 5), (_) => _runProbe());
-    unawaited(_runProbe());
+  @visibleForTesting
+  void updateTraffic({int? upBps, int? downBps, int? delayMs}) {
+    if (_gone) return;
+    final cur = linkStats.value;
+    linkStats.value = RdpLinkStats(
+      upBps: upBps ?? cur.upBps,
+      downBps: downBps ?? cur.downBps,
+      delayMs: delayMs ?? cur.delayMs,
+      updatedAt: DateTime.now(),
+    );
   }
 
-  Future<void> _runProbe() async {
-    if (_gone || _away || !isOpen || _probing || _id == null) return;
+  /// Starts 1-second speed and ping sampling while the user has the stats popup open.
+  void startStatsWatch() {
+    if (_gone) return;
+    _statsWatchers++;
+    if (_statsWatchers > 1 || _statsTimer != null) return;
+    _statsTicks = 0;
+    final first = traffic();
+    if (first != null) {
+      _prevTx = first.$1;
+      _prevRx = first.$2;
+      _prevSampleAt = DateTime.now();
+    } else {
+      _prevTx = _prevRx = null;
+      _prevSampleAt = null;
+    }
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleStats());
+    unawaited(_probeDelay());
+  }
+
+  /// Stops sampling as soon as the stats popup closes.
+  void stopStatsWatch() {
+    if (_statsWatchers > 0) _statsWatchers--;
+    if (_statsWatchers == 0) {
+      _statsTimer?.cancel();
+      _statsTimer = null;
+      _prevTx = _prevRx = null;
+      _prevSampleAt = null;
+    }
+  }
+
+  void _sampleStats() {
+    if (_gone || !isOpen) return;
+    final now = DateTime.now();
+    final t = traffic();
+    if (t != null) {
+      final prevAt = _prevSampleAt;
+      final prevTx = _prevTx;
+      final prevRx = _prevRx;
+      if (prevAt != null && prevTx != null && prevRx != null) {
+        final ms = now.difference(prevAt).inMilliseconds;
+        if (ms > 0) {
+          final up = ((t.$1 - prevTx) * 1000 / ms).round();
+          final down = ((t.$2 - prevRx) * 1000 / ms).round();
+          updateTraffic(
+            upBps: up < 0 ? 0 : up,
+            downBps: down < 0 ? 0 : down,
+          );
+        }
+      }
+      _prevTx = t.$1;
+      _prevRx = t.$2;
+      _prevSampleAt = now;
+    }
+    _statsTicks++;
+    if (_statsTicks % 2 == 0) {
+      unawaited(_probeDelay());
+    }
+  }
+
+  Future<void> _probeDelay() async {
+    if (_gone || !isOpen || _probing || _id == null) return;
     final lastNet = _lastNetEvent;
     if (lastNet != null &&
-        DateTime.now().difference(lastNet) < const Duration(seconds: 6)) {
+        DateTime.now().difference(lastNet) < const Duration(seconds: 3)) {
       return;
     }
     _probing = true;
@@ -507,8 +585,8 @@ class RdpSession with ChangeNotifier {
   void _end(String why, String detail) {
     _guard?.cancel();
     _guard = null;
-    _probe?.cancel();
-    _probe = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
     state = RdpState.closed;
     applying = false;
     this.why = why;
@@ -544,18 +622,18 @@ class RdpSession with ChangeNotifier {
         _fit();
         _guard ??= Timer.periodic(const Duration(seconds: 20),
             (_) => stayAwake(DateTime.now()));
-        _startProbe();
         return true;
       case 'again':
         state = RdpState.again;
         return true;
       case 'net':
         final rtt = n['rtt'] is num ? (n['rtt'] as num).round() : null;
-        final kbps = n['kbps'] is num ? (n['kbps'] as num).round() : null;
         _lastNetEvent = DateTime.now();
+        final cur = linkStats.value;
         linkStats.value = RdpLinkStats(
-          delayMs: rtt ?? linkStats.value.delayMs,
-          bandwidthKbps: kbps ?? linkStats.value.bandwidthKbps,
+          upBps: cur.upBps,
+          downBps: cur.downBps,
+          delayMs: rtt ?? cur.delayMs,
           updatedAt: _lastNetEvent,
         );
         return false;
@@ -741,8 +819,8 @@ class RdpSession with ChangeNotifier {
     _sure?.cancel();
     _guard?.cancel();
     _guard = null;
-    _probe?.cancel();
-    _probe = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
     final id = _id;
     if (id == null) return;
     _engine?.listen(id, null);

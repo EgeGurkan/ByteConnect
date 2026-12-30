@@ -1138,6 +1138,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("speaker-here", "Bu Cihazda"),
         ("speaker-there", "Uzaktaki Cihazda"),
         ("rdp-scale", "Yazı ve Simge Boyutu"),
+        ("rdp-stats", "Bağlantı Hızı ve Ping"),
         ("rdp-speaker-off", "Sesi Kapat (İki Cihaz)"),
         ("rdp-speaker-here", "Bu Cihaz"),
         ("rdp-speaker-there", "Uzaktaki Cihaz"),

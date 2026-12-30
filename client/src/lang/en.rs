@@ -794,6 +794,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("speaker-here", "On This Device"),
         ("speaker-there", "On the Remote Device"),
         ("rdp-scale", "Size of Text and Icons"),
+        ("rdp-stats", "Connection Speed & Ping"),
         ("rdp-speaker-off", "Mute (Both Devices)"),
         ("rdp-speaker-here", "This Device"),
         ("rdp-speaker-there", "Remote Device"),

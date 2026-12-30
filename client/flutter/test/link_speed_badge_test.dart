@@ -95,43 +95,39 @@ void main() {
     expect(badText.style?.color, const Color(0xFFFF6E6E));
   });
 
-  test('formats RDP server bandwidth in Kbps and Mbps', () {
-    expect(formatBandwidthKbps(null), '--');
-    expect(formatBandwidthKbps(0), '--');
-    expect(formatBandwidthKbps(850), '850 Kbps');
-    expect(formatBandwidthKbps(850, compact: true), '850Kb');
-    expect(formatBandwidthKbps(12500), '12.5 Mbps');
-    expect(formatBandwidthKbps(12500, compact: true), '12.5Mb');
-  });
-
-  testWidgets('RdpLinkBadge shows live bandwidth and ping with health colors',
+  testWidgets('RdpStatsDialog shows live upload, download speed and ping with health colors',
       (tester) async {
     final session = RdpSession(RdpDevice(key: 'r1', host: '127.0.0.1'), '');
     addTearDown(session.dispose);
-    session.onNews({'e': 'net', 'rtt': 34, 'kbps': 15200});
+    session.updateTraffic(upBps: 48 * 1024, downBps: (2.4 * 1024 * 1024).round(), delayMs: 34);
 
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
-        body: Center(child: RdpLinkBadge(session)),
+        body: RdpStatsDialog(
+          session: session,
+          title: 'Work PC',
+          heading: 'Connection Speed & Ping',
+          closeLabel: 'Close',
+        ),
       ),
     ));
-    expect(find.text('15.2 Mbps'), findsOneWidget);
+    expect(find.text('48 KB/s'), findsOneWidget);
+    expect(find.text('2.4 MB/s'), findsOneWidget);
     expect(find.text('34ms'), findsOneWidget);
     expect(tester.widget<Text>(find.text('34ms')).style?.color,
-        const Color(0xFF69F0AE));
+        const Color(0xFF1B5E20));
 
     session.onNews({'e': 'net', 'rtt': 145});
     await tester.pump();
-    expect(find.text('15.2 Mbps'), findsOneWidget);
     expect(find.text('145ms'), findsOneWidget);
     expect(tester.widget<Text>(find.text('145ms')).style?.color,
-        const Color(0xFFFFB74D));
+        const Color(0xFFE65100));
 
     session.updateDelay(310);
     await tester.pump();
     expect(find.text('310ms'), findsOneWidget);
     expect(tester.widget<Text>(find.text('310ms')).style?.color,
-        const Color(0xFFFF6E6E));
+        const Color(0xFFC62828));
   });
 
   testWidgets('SessionButtons exposes 1-tap touch/mouse toggle', (tester) async {

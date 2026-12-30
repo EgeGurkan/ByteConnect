@@ -327,6 +327,10 @@ fn a_session_shows_the_picture_and_takes_keys() {
     // The key that is still held is let go when the window loses the keyboard.
     a.ask("release", json!({}));
     until("the key is up", || there.seen.lock().unwrap().input.iter().any(|i| i.contains("Released { code: 91, extended: true")));
+    let st = a.ask("stats", json!({}));
+    assert_eq!(st["ok"], true);
+    assert!(st["tx"].as_u64().unwrap_or(0) > 0, "expected tx > 0: {st}");
+    assert!(st["rx"].as_u64().unwrap_or(0) > 0, "expected rx > 0: {st}");
     assert_eq!(a.ask("close", json!({}))["ok"], true);
     assert_eq!(a.ask("news", json!({}))["error"], "closed");
 }
