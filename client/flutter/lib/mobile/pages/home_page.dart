@@ -137,6 +137,8 @@ class HomePageState extends State<HomePage> {
             ),
           )),
           body: Stack(
+            // Without this it is only as high as a short page, and the notice goes up with it.
+            fit: StackFit.expand,
             children: [
               _pages.elementAt(_selectedIndex),
               const FloatingNoticeOverlay.mobile(),

@@ -25,6 +25,7 @@ lazy_static! {
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
+    static ref TAP: Mutex<Option<Tap>> = Mutex::new(None);
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
@@ -34,6 +35,43 @@ lazy_static! {
 
 const MAX_VIDEO_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// A copy of the picture and the sound for casting, next to whoever watches this device.
+#[derive(Default)]
+struct Tap {
+    video: Vec<u8>,
+    fresh: bool,
+    audio: std::collections::VecDeque<f32>,
+}
+
+/// A quarter of a second of stereo sound.
+const MOST_TAP_AUDIO: usize = 48_000 * 2 / 4;
+
+pub fn set_tap(on: bool) {
+    *TAP.lock().unwrap() = on.then(Tap::default);
+}
+
+/// The newest picture, once.
+pub fn take_tap_video(dst: &mut Vec<u8>) -> bool {
+    match TAP.lock().unwrap().as_mut() {
+        Some(t) if t.fresh => {
+            t.fresh = false;
+            std::mem::swap(dst, &mut t.video);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Stereo samples at 48 kHz.
+pub fn take_tap_audio() -> Vec<f32> {
+    TAP.lock().unwrap().as_mut().map_or(vec![], |t| t.audio.drain(..).collect())
+}
+
+/// Whether Android gives the picture of the screen at the moment.
+pub fn is_video_on() -> bool {
+    VIDEO_RAW.lock().unwrap().enable
+}
 
 struct FrameRaw {
     name: &'static str,
@@ -118,6 +156,13 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
     let jb = JByteBuffer::from(buffer);
     if let Ok(data) = env.get_direct_buffer_address(&jb) {
         if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
+            if let Some(t) = TAP.lock().unwrap().as_mut() {
+                if !data.is_null() {
+                    t.video.clear();
+                    t.video.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+                    t.fresh = true;
+                }
+            }
             VIDEO_RAW.lock().unwrap().update(data, len);
         }
     }
@@ -132,6 +177,14 @@ pub extern "system" fn Java_ffi_FFI_onAudioFrameUpdate(
     let jb = JByteBuffer::from(buffer);
     if let Ok(data) = env.get_direct_buffer_address(&jb) {
         if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
+            if let Some(t) = TAP.lock().unwrap().as_mut() {
+                if !data.is_null() {
+                    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+                    t.audio.extend(bytes.chunks_exact(4).map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]])));
+                    let extra = t.audio.len().saturating_sub(MOST_TAP_AUDIO);
+                    t.audio.drain(..extra + extra % 2);
+                }
+            }
             AUDIO_RAW.lock().unwrap().update(data, len);
         }
     }

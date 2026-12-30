@@ -185,8 +185,10 @@ class MainService : Service() {
             }
             "stop_capture" -> {
                 Log.d(logTag, "from rust:stop_capture")
-                stopCapture()
+                // Whoever watched has gone. A TV may still show it.
+                if (!casting) stopCapture()
             }
+            "cast_over" -> endCast()
             "half_scale" -> {
                 val halfScale = arg1.toBoolean()
                 if (isHalfScale != halfScale) {
@@ -229,7 +231,7 @@ class MainService : Service() {
     }
 
     private fun keepScreenOn() {
-        val on = connectedPeers.containsValue(true) && FFI.getLocalOption("keep-screen-on").lowercase() != "never"
+        val on = casting || connectedPeers.containsValue(true) && FFI.getLocalOption("keep-screen-on").lowercase() != "never"
         if (on && !screenLock.isHeld) screenLock.acquire()
         if (!on && screenLock.isHeld) screenLock.release()
     }
@@ -297,6 +299,14 @@ class MainService : Service() {
             get() = _isStart
         val isAudioStart: Boolean
             get() = _isAudioStart
+
+        /** The screen is shown on a TV with Chromecast, see `src/cast`. */
+        @Volatile
+        var casting = false
+
+        /** The permission for the screen was only given for that, so sharing stays off. */
+        @Volatile
+        var castOnly = false
 
         /** Somebody in a call may control this device. That works also while it is not shared otherwise. */
         @Volatile
@@ -624,7 +634,7 @@ class MainService : Service() {
         // The late answer to an older question, for example from before an update. What works now stays.
         if (mediaProjection != null) return
         val wasCapturing = isStart
-        val restartCapture = wasCapturing || captureRestartPending
+        val restartCapture = wasCapturing || captureRestartPending || casting
         val restartInVoiceCall = if (wasCapturing) {
             audioRecordHandle.isVoiceCallActive()
         } else {
@@ -804,6 +814,31 @@ class MainService : Service() {
         return true
     }
 
+    /** False when Android has to ask the user first. */
+    @Synchronized
+    fun startCast(): Boolean {
+        casting = true
+        keepScreenOn()
+        if (!isStart) return startCapture()
+        // Nothing may move on the screen. With its surface once more, Android gives the whole picture.
+        virtualDisplay?.let {
+            it.surface = null
+            it.surface = surface
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mediaProjection != null && !audioRecordHandle.isRecording()) {
+            audioRecordHandle.createAudioRecorder(false, mediaProjection) && audioRecordHandle.startAudioRecorder()
+        }
+        return true
+    }
+
+    @Synchronized
+    fun endCast() {
+        if (!casting) return
+        casting = false
+        keepScreenOn()
+        if (castOnly) destroy() else if (!isScreenWatched()) stopCapture()
+    }
+
     /** Whoever was let in by the call goes with it. For somebody else the user is asked again. */
     private fun onCallSharesNoMore() {
         val main = Handler(Looper.getMainLooper())
@@ -871,6 +906,9 @@ class MainService : Service() {
 
     fun destroy() {
         Log.d(logTag, "destroy service")
+        casting = false
+        castOnly = false
+        keepScreenOn()
         _isReady = false
         _isAudioStart = false
 
@@ -898,7 +936,7 @@ class MainService : Service() {
         Handler(Looper.getMainLooper()).post {
             MainActivity.flutterMethodChannel?.invokeMethod(
                 "on_state_changed",
-                mapOf("name" to "media", "value" to isReady.toString())
+                mapOf("name" to "media", "value" to (isReady && !castOnly).toString())
             )
         }
         Handler(Looper.getMainLooper()).post {

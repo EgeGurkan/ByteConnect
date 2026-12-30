@@ -24,6 +24,7 @@ This file, `LICENSE` and the folder `licenses/` are part of every released `Byte
 | User interface framework | [Flutter](https://flutter.dev), © The Flutter Authors | BSD-3-Clause (`licenses/Flutter-BSD3.txt`) | Modified: `third_party/flutter`, and on Windows the [engine of RustDesk](https://github.com/rustdesk/engine) |
 | Calls and shared screens (`libwebrtc.dll`, `libjingle_peerconnection_so.so`) | [WebRTC](https://webrtc.org), © The WebRTC project authors, built by the [WebRTC SDK project](https://github.com/webrtc-sdk) | BSD-3-Clause, and the licenses of its parts (`licenses/WebRTC.txt`) | Not modified |
 | Plugin for WebRTC | [flutter_webrtc 1.8.0](https://github.com/flutter-webrtc/flutter-webrtc), © CloudWebRTC, with a part of Shiguredo Inc. | MIT (`licenses/flutter_webrtc-MIT.txt`) and Apache-2.0 (`licenses/Apache-2.0.txt`) | Modified in `client/flutter/packages/flutter_webrtc`, marked *Changed for Byte Connect* |
+| Casting to a TV (`client/src/cast`) | This project, after the Cast Streaming part of [Open Screen](https://chromium.googlesource.com/openscreen), © The Chromium Authors | AGPL-3.0; Open Screen is BSD-3-Clause (`licenses/openscreen-BSD3.txt`) | Written anew in Rust, not affiliated with Google |
 | Noise suppression of the calls (`noise/`, `bytenoise.dll`, `libbytenoise.so`) | This project, using [GTCRN](https://github.com/Xiaobin-Rong/gtcrn), © Xiaobin Rong; [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet), © Hendrik Schröter; [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust version of [RNNoise](https://github.com/xiph/rnnoise), © its authors, Jean-Marc Valin, Mozilla and Xiph.Org | AGPL-3.0; GTCRN is MIT, DeepFilterNet MIT or Apache-2.0, RNNoise BSD-3-Clause (`licenses/noise-suppression.txt`) | The model of GTCRN (`noise/gtcrn.onnx`) has faster steps with the same result; the others are not modified |
 | Emoji | [Twemoji](https://github.com/twitter/twemoji), © Twitter, Inc and other contributors, as the font of [Mozilla](https://github.com/mozilla/twemoji-colr) | CC-BY 4.0 (`licenses/Twemoji-CC-BY-4.0.txt`) | Not modified |
 | Android libraries | AndroidX and Kotlin, © Google and JetBrains; [XXPermissions](https://github.com/getActivity/XXPermissions) | Apache-2.0 (`licenses/Apache-2.0.txt`) | Not modified |
@@ -38,7 +39,7 @@ The app uses servers of others, which are not part of it and may change or end a
 
 ## Trademarks
 
-RustDesk, iroh, WebRTC, DeepFilterNet, RNNoise, Mozilla, Twitter, EasyTier, IronRDP, Devolutions, WireGuard, Wintun, Amyuni, FFmpeg, Flutter, Android, Google, Windows, Microsoft, GitHub, Cloudflare, Nextcloud, Xiaomi and all other names belong to their owners. They are used only to say what a part is or works with. The AGPL gives no right to any name or logo.
+RustDesk, iroh, WebRTC, DeepFilterNet, RNNoise, Mozilla, Twitter, EasyTier, IronRDP, Devolutions, WireGuard, Wintun, Amyuni, FFmpeg, Flutter, Android, Google, Windows, Microsoft, GitHub, Cloudflare, Nextcloud, Xiaomi, Chromecast, Miracast, Samsung, Smart View and all other names belong to their owners. They are used only to say what a part is or works with. The AGPL gives no right to any name or logo.
 
 ## Video formats
 
@@ -46,7 +47,7 @@ Some video formats, such as H.264 and H.265, may be covered by patents in some c
 
 ## Changes to RustDesk (2026)
 
-Name, icon and interface; connections without a server; proof of the password without sending it; Wake on LAN; sessions that survive a locked phone or a restart; staying reachable; fixed access; messages with files and voice; calls and shared screens; LAN rooms; Remote Desktop (RDP) sessions; updates from the releases of this project.
+Name, icon and interface; connections without a server; proof of the password without sending it; Wake on LAN; sessions that survive a locked phone or a restart; staying reachable; fixed access; messages with files and voice; calls and shared screens; casting to a TV; LAN rooms; Remote Desktop (RDP) sessions; updates from the releases of this project.
 
 ## Source code & warranty
 

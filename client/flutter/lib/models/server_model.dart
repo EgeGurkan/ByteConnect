@@ -1,3 +1,4 @@
+import 'cast_model.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -453,6 +454,7 @@ class ServerModel with ChangeNotifier {
   /// Stop the screen sharing service.
   Future<void> stopService() async {
     _isStart = false;
+    if (isAndroid && castModel.state.value.running) castModel.stop();
     closeAll();
     await parent.target?.invokeMethod("stop_service");
     await bind.mainStopService();

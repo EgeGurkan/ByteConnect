@@ -190,6 +190,8 @@ class AudioRecordHandle(private var context: Context, private var isVideoStart: 
         }
     }
 
+    fun isRecording() = audioThread?.isAlive == true
+
     fun isVoiceCallActive(): Boolean {
         return audioRecorder?.audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION
     }

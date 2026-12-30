@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk"
-version = "1.7.17"
+version = "1.7.18"
 authors = ["rustdesk <info@rustdesk.com>"]
 edition = "2021"
 build= "build.rs"
@@ -89,6 +89,11 @@ fon = "0.6"
 shutdown_hooks = "0.1"
 totp-rs = { version = "5.4", default-features = false, features = ["gen_secret", "otpauth"] }
 stunclient = "0.4"
+# Casting: the control line, the encryption of the packets, and the search on each network.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+aes = "0.8"
+ctr = "0.9"
+socket2 = "0.5"
 kcp-sys= { git = "https://github.com/rustdesk-org/kcp-sys", branch = "rustdesk-patches" }
 reqwest = { version = "0.12", features = ["blocking", "socks", "json", "native-tls", "rustls-tls", "rustls-tls-native-roots", "gzip", "zstd"], default-features=false }
 

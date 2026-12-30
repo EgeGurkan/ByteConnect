@@ -133,6 +133,7 @@
 
         <activity
             android:name=".PermissionRequestTransparentActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|density|uiMode|locale|layoutDirection|fontScale"
             android:excludeFromRecents="true"
             android:theme="@style/Transparent" />
 

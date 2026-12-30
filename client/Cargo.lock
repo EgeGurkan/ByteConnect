@@ -7049,8 +7049,9 @@ dependencies = [
 
 [[package]]
 name = "rustdesk"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
+ "aes",
  "android-wakelock",
  "android_logger",
  "arboard",
@@ -7070,6 +7071,7 @@ dependencies = [
  "core-graphics 0.22.3",
  "cpal",
  "crossbeam-queue",
+ "ctr",
  "ctrlc",
  "dasp",
  "dbus",
@@ -7123,6 +7125,7 @@ dependencies = [
  "ringbuf",
  "rubato",
  "rust-pulsectl",
+ "rustls",
  "samplerate",
  "sciter-rs",
  "scrap",
@@ -7132,6 +7135,7 @@ dependencies = [
  "serde_repr",
  "sha2",
  "shutdown_hooks",
+ "socket2 0.5.10",
  "softbuffer",
  "spake2",
  "stunclient",
@@ -7167,7 +7171,7 @@ dependencies = [
 
 [[package]]
 name = "rustdesk-portable-packer"
-version = "1.7.17"
+version = "1.7.18"
 dependencies = [
  "brotli",
  "dirs 5.0.1",

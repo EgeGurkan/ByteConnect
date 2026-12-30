@@ -27,6 +27,8 @@ mod link;
 mod specs;
 #[cfg(not(any(target_os = "ios", target_os = "linux")))]
 mod voice;
+#[cfg(any(windows, target_os = "android"))]
+mod cast;
 mod network_key;
 mod prove;
 mod server_addr;

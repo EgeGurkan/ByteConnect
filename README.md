@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/icon.png" alt="Byte Connect icon" width="112" height="112"><br>
   <strong>Byte Connect</strong><br>
-  Remote control, Remote Desktop (RDP), voice and video calls, screen sharing, file transfer, messages and virtual LAN rooms. No account, no server of your own.
+  Remote control, Remote Desktop (RDP), voice and video calls, screen sharing, casting to a TV, file transfer, messages and virtual LAN rooms. No account, no server of your own.
 </p>
 
 <p align="center">
@@ -29,6 +29,7 @@ Byte Connect is built on the source code of [RustDesk](https://github.com/rustde
 - [Remote Desktop (RDP)](#remote-desktop-rdp)
 - [Messages](#messages)
 - [Calls and shared screens](#calls-and-shared-screens)
+- [Casting to a TV](#casting-to-a-tv)
 - [Staying reachable](#staying-reachable)
 - [During a session](#during-a-session)
 - [Security](#security)
@@ -196,6 +197,16 @@ The chat of a device, a group or a room has buttons for a **voice call**, a **vi
 
 Android asks for the microphone and the camera with the first call. A phone rings while Byte Connect is running, also in the background.
 
+## Casting to a TV
+
+Shows the screen of this device on a TV in the same network. On Windows the *Cast* button is on the first page, on an Android phone or tablet it is under *Share screen*.
+
+- **Chromecast:** choose the resolution (720p to 4K), 30 or 60 pictures a second and whether the sound goes along, then the TV. The app speaks to it directly, so no browser runs for it, and a graphics card or phone chip that can encode H.264 does the work. A TV that knows less gets less, and the window shows what it really gets. The TV shows the picture a little later, because it keeps about half a second in reserve against a weak Wi-Fi.
+- **Miracast:** opens the wireless display page of Windows or Android, such as Smart View. The system does the rest and chooses resolution and speed.
+- Casting goes on in the background until you stop it here or on the TV. Android asks before the screen may be seen, and may end it when the phone locks. The sound of an Android device needs Android 11.
+
+Byte Connect cannot receive a cast.
+
 ## Staying reachable
 
 - **Stay reachable** keeps a computer that is plugged in from going to sleep.
@@ -307,6 +318,7 @@ A fork needs its own update key and repository: change `UPDATE_REPO_OWNER` and `
 | [RustCrypto SPAKE2](https://github.com/RustCrypto/PAKEs) | 0.4.0 | Proving the password |
 | [GTCRN](https://github.com/Xiaobin-Rong/gtcrn), [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [nnnoiseless](https://github.com/jneem/nnnoiseless) | 3 / 0.5 | Noise suppression |
 | [WebRTC](https://webrtc.org) through [flutter_webrtc](https://github.com/flutter-webrtc/flutter-webrtc) | m150 / 1.8.0, slightly changed | Calls and shared screens |
+| [Open Screen](https://chromium.googlesource.com/openscreen) | its protocol, written anew | Casting to a TV |
 | [Flutter](https://flutter.dev) | 3.24.5, slightly changed | Interface |
 | Amyuni `usbmmidd` | v2 | Virtual display on Windows, made by [Amyuni Technologies Inc.](https://www.amyuni.com) |
 

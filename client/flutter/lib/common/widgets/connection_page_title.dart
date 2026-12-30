@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import 'cast_view.dart';
 
 Widget getConnectionPageTitle(BuildContext context, bool isWeb) {
   return Row(
@@ -31,6 +32,7 @@ Widget getConnectionPageTitle(BuildContext context, bool isWeb) {
           ),
         ],
       )),
+      if (isWindows) const CastButton(),
     ],
   );
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/cast_view.dart';
 import 'package:flutter_hbb/common/widgets/fixed_access.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/common/widgets/revealable_password.dart';
@@ -15,6 +16,7 @@ import 'package:provider/provider.dart';
 import '../../common/widgets/call_view.dart';
 import '../../common.dart';
 import '../../consts.dart';
+import '../../models/cast_model.dart';
 import '../../models/link_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
@@ -187,6 +189,7 @@ class _ServerPageState extends State<ServerPage> {
       await gFFI.serverModel.fetchID();
     });
     gFFI.serverModel.checkAndroidPermission();
+    castModel.look();
   }
 
   @override
@@ -212,6 +215,11 @@ class _ServerPageState extends State<ServerPage> {
                             ? ServerInfo()
                             : ServiceNotRunningNotification(),
                         const ConnectionManager(),
+                        // A TV is where others show their screen.
+                        if (!isTv)
+                          PaddingCard(
+                              title: translate('cast-title'),
+                              child: const CastCardContent()),
                         const PermissionChecker(),
                         SizedBox.fromSize(size: const Size(0, 15.0)),
                       ],

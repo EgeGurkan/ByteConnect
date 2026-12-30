@@ -34,6 +34,7 @@ import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import org.json.JSONObject
+import com.cloudwebrtc.webrtc.SharedScreen
 import com.hjq.permissions.XXPermissions
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterView
@@ -367,6 +368,11 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (requestCode == REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION && resultCode == RES_FAILED) {
+            if (MainService.castOnly) {
+                MainService.castOnly = false
+                MainService.casting = false
+                return
+            }
             flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
         }
     }
@@ -413,6 +419,7 @@ class MainActivity : FlutterActivity() {
             Log.d(logTag, "onServiceConnected")
             val binder = service as MainService.LocalBinder
             mainService = binder.getService()
+            if (MainService.casting && MainService.isReady) mainService?.startCast()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -431,6 +438,9 @@ class MainActivity : FlutterActivity() {
                         bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
                     }
                     if (MainService.isReady) {
+                        // Until now the permission was only for a TV.
+                        MainService.castOnly = false
+                        mainService?.checkMediaPermission()
                         result.success(false)
                         return@setMethodCallHandler
                     }
@@ -444,6 +454,28 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "cast_start" -> {
+                    Intent(activity, MainService::class.java).also {
+                        bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
+                    }
+                    MainService.casting = true
+                    if (MainService.isReady || SharedScreen.isOn()) {
+                        mainService?.startCast()
+                    } else {
+                        MainService.castOnly = true
+                        requestMediaProjection()
+                    }
+                    result.success(true)
+                }
+                "cast_state" -> result.success(
+                    if (!MainService.casting) "off" else if (MainService.isStart) "on" else "asking"
+                )
+                "cast_stop" -> {
+                    mainService?.endCast()
+                    MainService.casting = false
+                    result.success(true)
+                }
+                "miracast" -> result.success(Miracast.open(this))
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
                     mainService?.let {
@@ -490,7 +522,7 @@ class MainActivity : FlutterActivity() {
                     )
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
-                        mapOf("name" to "media", "value" to MainService.isReady.toString())
+                        mapOf("name" to "media", "value" to (MainService.isReady && !MainService.castOnly).toString())
                     )
                     result.success(true)
                 }
