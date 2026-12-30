@@ -20,6 +20,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
+import 'package:flutter_hbb/utils/tv.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:get/get_rx/src/rx_workers/utils/debouncer.dart';
@@ -282,12 +283,14 @@ class MyTheme {
 
   static SwitchThemeData switchTheme() {
     return SwitchThemeData(
-        splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius);
+        splashRadius:
+            (isDesktop || isWebDesktop || isTv) ? 0 : kRadialReactionRadius);
   }
 
   static RadioThemeData radioTheme() {
     return RadioThemeData(
-        splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius);
+        splashRadius:
+            (isDesktop || isWebDesktop || isTv) ? 0 : kRadialReactionRadius);
   }
 
   // Checkbox
@@ -456,9 +459,10 @@ class MyTheme {
       visualDensity: VisualDensity.adaptivePlatformDensity,
       tabBarTheme: TabBarTheme(labelColor: g.text),
       tooltipTheme: tooltipTheme(),
-      splashColor: desktop ? Colors.transparent : null,
-      highlightColor: desktop ? Colors.transparent : null,
-      splashFactory: desktop ? NoSplash.splashFactory : null,
+      splashColor: (desktop || isTv) ? Colors.transparent : null,
+      highlightColor: (desktop || isTv) ? Colors.transparent : null,
+      focusColor: isTv ? Colors.transparent : null,
+      splashFactory: (desktop || isTv) ? NoSplash.splashFactory : null,
       textButtonTheme: desktop
           ? TextButtonThemeData(
               style: TextButton.styleFrom(

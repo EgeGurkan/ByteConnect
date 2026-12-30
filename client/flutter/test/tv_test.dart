@@ -408,6 +408,27 @@ void main() {
     expect(done, ['open', 'menu', 'open']);
   });
 
+  testWidgets('TV mode disables Material focus halos while switches still toggle',
+      (tester) async {
+    await begin(tester);
+    expect(FocusManager.instance.highlightStrategy,
+        FocusHighlightStrategy.alwaysTouch);
+    var toggled = false;
+    await tester.pumpWidget(app(StatefulBuilder(
+      builder: (_, setState) => Center(
+        child: Switch(
+          autofocus: true,
+          value: toggled,
+          onChanged: (v) => setState(() => toggled = v),
+        ),
+      ),
+    )));
+    await tester.pump();
+    await press(tester, LogicalKeyboardKey.select);
+    expect(toggled, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   test('what is nearer in a direction', () {
     const from = Rect.fromLTWH(100, 100, 50, 30);
     double? way(TraversalDirection d, double x, double y) =>

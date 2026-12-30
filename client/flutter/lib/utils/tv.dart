@@ -35,8 +35,11 @@ Future<void> initTv() async {
 /// Apart from [initTv] for the tests.
 void useRemoteKeys() {
   isTv = true;
+  // RemoteFrame draws a single crisp accent border around the focused control;
+  // keep Material's default circular focus halos off so switches, checkboxes, and
+  // icon buttons never show oversized double highlights.
   FocusManager.instance.highlightStrategy =
-      FocusHighlightStrategy.alwaysTraditional;
+      FocusHighlightStrategy.alwaysTouch;
   FocusManager.instance.addEarlyKeyEventHandler(_onKey);
   FocusManager.instance.addListener(_passTexts);
   GestureBinding.instance.pointerRouter.addGlobalRoute((e) {
@@ -323,6 +326,15 @@ bool _isOpen(FocusNode node, Rect r) {
   });
 }
 
+/// Whether [r]'s center lies inside the visible viewport of [list].
+bool _inViewport(ScrollableState list, Rect r) {
+  final box = list.context.findRenderObject();
+  if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+  final vp = MatrixUtils.transformRect(
+      box.getTransformTo(null), Offset.zero & box.size);
+  return vp.contains(r.center);
+}
+
 /// How far a button is away in this direction, or null when it is not there. Flutter looks only straight
 /// ahead first, and so it passes over buttons that stand a little beside.
 double? wayTo(TraversalDirection way, Rect from, Rect to) {
@@ -455,7 +467,9 @@ void _go(TraversalDirection way) {
           (way == TraversalDirection.up || way == TraversalDirection.down);
   if (along) {
     for (final f in found) {
-      if (f.$2) return take(f.$3);
+      if (f.$2 && (!_inViewport(list, f.$4) || _isOpen(f.$3, f.$4))) {
+        return take(f.$3);
+      }
     }
     final p = list.position;
     // The last line of a chat is where it begins.
@@ -696,7 +710,7 @@ class _RemoteFrameState extends State<RemoteFrame> {
     final all = Offset.zero & _screen;
     // Something that only listens to keys may be as big as the page.
     final whole = at.width > all.width * 0.95 && at.height > all.height * 0.6;
-    return whole || !at.overlaps(all) ? null : at.inflate(3).intersect(all);
+    return whole || !at.overlaps(all) ? null : at.inflate(2).intersect(all);
   }
 
   @override
@@ -704,6 +718,7 @@ class _RemoteFrameState extends State<RemoteFrame> {
     _view = View.of(context).viewId;
     _screen = MediaQuery.of(context).size;
     final at = _at;
+    final radius = at == null ? 10.0 : math.min(12.0, at.shortestSide / 2);
     return Stack(textDirection: TextDirection.ltr, children: [
       widget.child,
       if (at != null)
@@ -712,8 +727,8 @@ class _RemoteFrameState extends State<RemoteFrame> {
           child: IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Glass.of(context).accent, width: 3),
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(color: Glass.of(context).accent, width: 2.5),
               ),
             ),
           ),

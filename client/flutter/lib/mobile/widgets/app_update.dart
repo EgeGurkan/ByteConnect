@@ -17,10 +17,10 @@ final appUpdateProgress = Rxn<double>();
 final appUpdateInstalling = false.obs;
 Timer? _installLimit;
 
-void _setInstalling(bool on) {
+void _setInstalling(bool on, {Duration timeout = const Duration(minutes: 2)}) {
   _installLimit?.cancel();
   _installLimit = on
-      ? Timer(const Duration(minutes: 2), () => _setInstalling(false))
+      ? Timer(timeout, () => _setInstalling(false))
       : null;
   appUpdateInstalling.value = on;
 }
@@ -104,7 +104,9 @@ Future<void> _launchInstaller(String releaseUrl, String path) async {
   _setInstalling(true);
   try {
     if (await gFFI.invokeMethod('install_update', path) != true) {
-      _setInstalling(false);
+      // External installer activity takes a few seconds to prepare on slower devices;
+      // keep the installing state briefly so the notice does not flicker back to Update.
+      _setInstalling(true, timeout: const Duration(seconds: 6));
     }
   } catch (_) {
     _setInstalling(false);
@@ -138,6 +140,12 @@ String _waitingUrl = '';
 /// finishes any pending permission flow, installs a pre-downloaded APK right away (once per
 /// version), or retries an update that has not yet prompted the user.
 Future<void> continueAndroidUpdate() async {
+  if (appUpdateInstalling.value &&
+      DateTime.now().difference(_lastInstallerLaunchAt) >=
+          const Duration(seconds: 2)) {
+    // Returned to foreground from an external installer dialog without being replaced.
+    _setInstalling(false);
+  }
   final waiting = _waiting;
   final waitingUrl = _waitingUrl;
   if (waiting.isNotEmpty) {

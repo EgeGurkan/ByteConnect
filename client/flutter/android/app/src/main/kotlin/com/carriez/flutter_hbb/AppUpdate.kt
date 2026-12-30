@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -39,8 +40,11 @@ object AppUpdate {
         // Keep the verified downloaded file intact until the package is actually replaced,
         // so tapping Update again after declining never re-downloads the same APK.
         setDownloadedPath(context, downloaded.absolutePath)
-        // Xiaomi lets nobody but its own installer do it without a question.
-        if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+        // Xiaomi MIUI/HyperOS phones reject silent PackageInstaller sessions unless opened via their
+        // own installer. Google Android TV boxes (FEATURE_LEANBACK) use stock Google PackageInstaller
+        // and support silent self-updates on Android 12+.
+        val isTv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        if (!isTv && Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
             openInstaller(context, file)
             return false
         }
@@ -54,7 +58,12 @@ object AppUpdate {
         setStarted(context, true)
         context.startActivity(
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TASK
+                )
         )
     }
 
