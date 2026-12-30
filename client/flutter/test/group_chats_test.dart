@@ -126,16 +126,18 @@ void main() {
 
   test('the chats have their place beside RDP', () {
     int after(List<int> all) => all[all.indexOf(PeerTabIndex.rdp.index) + 1];
-    // Nobody moved anything, or somebody did before there were chats.
+    // Nobody moved anything, or somebody did before there were chats. What is open always comes first.
     for (final (saved, first) in [
       ('', 0),
       ('[0,1,2,4,6,5,3]', 0),
-      ('[4,6,0,1,2,5,3]', 4)
+      ('[4,6,0,1,2,5,3]', 4),
+      ('[4,6,7,0,1,2,5,3]', 4)
     ]) {
       _order = saved;
       final m = PeerTabModel(WeakReference(gFFI));
       expect(m.orders.toSet().length, PeerTabModel.maxTabCount);
-      expect((m.orders.first, after(m.orders)), (first, PeerTabIndex.chat.index));
+      expect((m.orders[0], m.orders[1], after(m.orders)),
+          (PeerTabIndex.active.index, first, PeerTabIndex.chat.index));
     }
     _order = '';
   });

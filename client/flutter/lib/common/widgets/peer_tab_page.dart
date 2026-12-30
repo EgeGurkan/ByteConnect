@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/call_view.dart';
 import 'package:flutter_hbb/common/widgets/glass.dart';
 import 'package:flutter_hbb/models/call_model.dart';
+import 'package:flutter_hbb/common/widgets/active_sessions.dart';
 import 'package:flutter_hbb/common/widgets/add_device.dart';
 import 'package:flutter_hbb/common/widgets/chats.dart';
 import 'package:flutter_hbb/common/widgets/address_book.dart';
@@ -97,6 +98,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     ),
     _TabEntry(const RdpDevicesView()),
     _TabEntry(const DeviceChats()),
+    _TabEntry(const ActiveSessionsView()),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -249,6 +251,8 @@ class _PeerTabPageState extends State<PeerTabPage>
                           ? null
                           : () async {
                               await handleTabSelection(t);
+                              // After the next start nothing is open.
+                              if (t == PeerTabIndex.active.index) return;
                               await bind.setLocalFlutterOption(
                                   k: kOptionPeerTabIndex, v: t.toString());
                             },
@@ -310,6 +314,9 @@ class _PeerTabPageState extends State<PeerTabPage>
   }
 
   bool _isFav(PeerTabModel model) => model.currentTab == PeerTabIndex.fav.index;
+
+  bool _isActive(PeerTabModel model) =>
+      model.currentTab == PeerTabIndex.active.index;
 
   bool _isRdp(PeerTabModel model) => model.currentTab == PeerTabIndex.rdp.index;
 
@@ -781,7 +788,9 @@ class _PeerTabPageState extends State<PeerTabPage>
       ];
     }
     // The chats have their own search and their button in the list.
-    if (model.currentTab == PeerTabIndex.chat.index) return const [];
+    if (model.currentTab == PeerTabIndex.chat.index || _isActive(model)) {
+      return const [];
+    }
     if (model.currentTab == PeerTabIndex.bridge.index) {
       return [
         _createRefresh(index: PeerTabIndex.bridge, loading: _bridgeRefreshing),
@@ -818,6 +827,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   /// while tablets (>= 600dp) and PC keep all toolbar icons visible inline.
   List<Widget> _phoneRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    if (_isActive(model)) return const [];
     final isBridge = model.currentTab == PeerTabIndex.bridge.index;
     final showSearch =
         !isBridge && (_phoneSearchOpen.value || peerSearchText.value.isNotEmpty);

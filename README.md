@@ -142,7 +142,7 @@ Members can reach the network shares and open ports of your device as in a home 
 
 The *Remote Desktop (RDP)* tab connects to a Windows computer that does not have Byte Connect, such as the one at work. It needs Windows Pro, Enterprise or Server there, with Remote Desktop turned on.
 
-- Enter the address and your Windows account once. A saved computer opens with one tap and does not ask again. **+** at the top adds more of them; beside it they can be searched, sorted, shown in another way, or marked and deleted together.
+- Enter the address and your Windows account once. A saved computer opens with one tap and does not ask again. Without *Save this computer in the list* it connects once and nothing is kept. **+** at the top adds more of them; beside it they can be searched, sorted, shown in another way, or marked and deleted together.
 - If the computer is behind a VPN, turn that VPN on first. Android runs one VPN at a time, so leave the LAN rooms of Byte Connect meanwhile.
 - **Copied text and files** can be turned on or off for every computer. They work only if the remote computer allows it too; many companies turn it off.
 - On Windows, Alt+Tab, Alt+F4, the Windows key and Alt+Esc go to the remote computer while its window has the keyboard, and files can be dropped into the window. On a tablet they go there as in [any session](#during-a-session).
@@ -217,6 +217,7 @@ Android asks for the microphone and the camera with the first call. A phone ring
 - **View Only** shows the other screen without sending your mouse and keyboard. **Lock Panning and Zoom** keeps the picture in its place on a touch screen.
 - The session menu can restart, shut down or put the other computer to sleep.
 - On a phone, *Send File* puts files in the *Downloads* folder of the computer while the session stays open.
+- **Several connections at once:** on a phone or tablet the button beside *Hide Toolbar* in the bar of the session goes back to the menu and leaves the session open; in an RDP session it is *Active Connections* in the menu. The first tab, *Active Connections*, brings you back without connecting again. No picture is sent for a session that waits there. On a computer every session has its own window, and the same tab brings it to the front.
 - The small buttons at the edge open the keyboard, a mouse with a scroll strip and its three buttons, and the menu. They can be dragged. The back swipe of Android from the edge does nothing during a session, so it cannot end one by accident.
 - **Esc, Alt+Tab, Alt+F4 and the Windows key** of a keyboard on a tablet reach the other device when Byte Connect is turned on under *Accessibility*. Only Esc and what is pressed together with Alt or the Windows key is taken over, and only during a session.
 - **Alt+F4 with media keys:** some keyboards send "darker" where F4 is printed. Byte Connect knows the Samsung Book Cover Keyboard; for others open *Settings > Teach the F Keys* once and press them.

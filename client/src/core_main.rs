@@ -179,6 +179,13 @@ pub fn core_main() -> Option<CoreMainAction> {
             return None;
         }
     }
+    #[cfg(windows)]
+    if args.is_empty() && !click_setup && !_is_quick_support && !_is_elevate && !_is_run_as_system && !no_server {
+        let how: Vec<String> = std::env::args().skip(1).filter(|a| is_start_arg(a)).collect();
+        if crate::unpacked::give_way(&how) {
+            return None;
+        }
+    }
     // Another start only brings the first window to the front.
     #[cfg(windows)]
     let is_first = args.is_empty() && crate::platform::windows::main_window().is_none();

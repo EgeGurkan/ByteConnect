@@ -37,7 +37,7 @@ Future<T> duringDocumentPicker<T>(
 FFI? _beside;
 bool _busy = false;
 
-FFI _files() => _beside ??= FFI(const Uuid().v4obj(), beside: gFFI);
+FFI _files() => _beside ??= FFI(const Uuid().v4obj(), beside: baseFFI);
 
 /// Both use the same connection, one after the other.
 bool _take() {

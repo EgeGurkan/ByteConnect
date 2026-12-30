@@ -528,6 +528,8 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
         await _closeAllTabs();
       } else if (call.method == kWindowActionRebuild) {
         reloadCurrentWindow();
+      } else if (call.method == kWindowEventGetRemoteList) {
+        return tabController.state.value.tabs.map((e) => e.key).join(',');
       } else if (call.method == kWindowEventActiveSession) {
         if (tabController.state.value.tabs.isEmpty) {
           return false;

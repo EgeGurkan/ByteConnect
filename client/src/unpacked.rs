@@ -35,6 +35,35 @@ fn remove(home: &Path) -> bool {
     !dir.exists() && !old.exists()
 }
 
+/// The service talks to the installed program only. A second copy beside it would be an empty one without a
+/// connection, so it opens the installed one and ends. Returns whether it did. A newer copy stays: with it
+/// the user can bring the installed one up to date.
+pub fn give_way(args: &[String]) -> bool {
+    use crate::platform::windows::{get_install_info, get_reg, is_cur_exe_the_installed, is_installed};
+    if !is_installed() || is_cur_exe_the_installed() || !is_as_new(&get_reg("DisplayVersion"), crate::VERSION) {
+        return false;
+    }
+    let (_, _, _, exe) = get_install_info();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args).env_remove(crate::autostart::LAUNCHER_ENV).env_remove("RUSTDESK_APPNAME");
+    match cmd.spawn() {
+        Ok(child) => {
+            // The user started this one, so the other one may come to the front.
+            unsafe { winapi::um::winuser::AllowSetForegroundWindow(child.id()) };
+            true
+        }
+        Err(e) => {
+            log::error!("The installed program does not start: {e}");
+            false
+        }
+    }
+}
+
+fn is_as_new(installed: &str, own: &str) -> bool {
+    use hbb_common::get_version_number;
+    !installed.is_empty() && get_version_number(installed) >= get_version_number(own)
+}
+
 /// The installer itself runs from that folder and needs a moment to end.
 pub fn clean_up() {
     if !crate::platform::is_cur_exe_the_installed() {
@@ -74,6 +103,12 @@ mod tests {
         std::fs::write(dir.join(META), "").unwrap();
         let f = std::fs::OpenOptions::new().write(true).open(dir.join(META)).unwrap();
         f.set_modified(std::time::SystemTime::now() - Duration::from_secs(ago)).unwrap();
+    }
+
+    #[test]
+    fn a_copy_gives_way_unless_it_is_newer() {
+        assert!(is_as_new("1.7.16", "1.7.16") && is_as_new("1.8.0", "1.7.16"));
+        assert!(!is_as_new("1.7.9", "1.7.16") && !is_as_new("", "1.7.16"));
     }
 
     #[test]

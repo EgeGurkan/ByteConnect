@@ -70,6 +70,7 @@ void main() {
     expect([
       for (final i in order) PeerTabIndex.values[i]
     ], [
+      PeerTabIndex.active,
       PeerTabIndex.recent,
       PeerTabIndex.fav,
       PeerTabIndex.lan,

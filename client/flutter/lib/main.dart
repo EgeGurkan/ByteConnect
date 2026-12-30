@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/utils/tv.dart';
 import 'package:flutter_hbb/common/widgets/caret_drag.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
@@ -17,6 +18,7 @@ import 'package:flutter_hbb/desktop/screen/desktop_view_camera_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_port_forward_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_rdp_screen.dart';
+import 'package:flutter_hbb/desktop/widgets/window_frame.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/models/call_model.dart';
@@ -536,7 +538,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     // final analytics = FirebaseAnalytics.instance;
     final botToastBuilder = BotToastInit();
     return RefreshWrapper(builder: (context) {
-      return MultiProvider(
+      // On a phone another session can come to the screen.
+      return ValueListenableBuilder<FFI?>(
+        valueListenable: frontSession,
+        builder: (_, __, app) => MultiProvider(
         providers: [
           // global configuration
           // use session related FFI when in remote control or file transfer page
@@ -546,6 +551,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           ChangeNotifierProvider.value(value: gFFI.canvasModel),
           ChangeNotifierProvider.value(value: gFFI.peerTabModel),
         ],
+        child: app,
+      ),
         child: GetMaterialApp(
           navigatorKey: globalKey,
           debugShowCheckedModeBanner: false,
@@ -569,6 +576,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           navigatorObservers: [
             // FirebaseAnalyticsObserver(analytics: analytics),
             BotToastNavigatorObserver(),
+            if (isDesktop) OpenDialogs(),
           ],
           builder: isAndroid
               ? _keepScaleBuilder
@@ -578,6 +586,9 @@ class _AppState extends State<App> with WidgetsBindingObserver {
                   if ((isDesktop && desktopType == DesktopType.main) ||
                       isWebDesktop) {
                     child = keyListenerBuilder(context, child);
+                  }
+                  if (isDesktop && !isMacOS && !kUseCompatibleUiMode) {
+                    child = MainWindowFrame(child: child);
                   }
                   if (isLinux) {
                     return buildVirtualWindowFrame(context, child);

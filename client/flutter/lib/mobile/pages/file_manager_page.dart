@@ -288,7 +288,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
         isSharedPassword: widget.isSharedPassword,
         forceRelay: widget.forceRelay);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ffi.dialogManager.showLoading(translate('Connecting...'),
+      ffi.dialogManager.showConnecting(widget.id,
           onCancel: () => closeConnection(sessionId: ffi.sessionId));
     });
     if (widget.session == null) {

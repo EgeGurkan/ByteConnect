@@ -3154,6 +3154,21 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             s.use_software_decoder();
             return;
         }
+        // On a phone a session can wait behind the menu. Nobody sees its picture, so the other side does not
+        // send one: "off" or "on", and the display.
+        if key == "picture" {
+            if let Some((what, display)) = value.split_once(' ') {
+                let display = vec![display.parse::<i32>().unwrap_or(0).max(0)];
+                if what == "off" {
+                    s.capture_displays(vec![], display, vec![]);
+                } else {
+                    let first = display[0];
+                    s.capture_displays(vec![], vec![], display);
+                    s.refresh_video(first);
+                }
+            }
+            return;
+        }
     }
 }
 

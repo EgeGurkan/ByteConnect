@@ -19,13 +19,14 @@ enum PeerTabIndex {
   bridge,
   rdp,
   chat,
+  active,
 }
 
 class PeerTabModel with ChangeNotifier {
   WeakReference<FFI> parent;
   int get currentTab => _currentTab;
   int _currentTab = 0; // index in tabNames
-  static const int maxTabCount = 8;
+  static const int maxTabCount = 9;
   static const List<String> tabNames = [
     'Recent sessions',
     'Favorites',
@@ -35,6 +36,7 @@ class PeerTabModel with ChangeNotifier {
     'LAN Bridge',
     'rdp-title',
     'chats-title',
+    'active-title',
   ];
   static const List<IconData> icons = [
     Icons.history_rounded,
@@ -45,6 +47,7 @@ class PeerTabModel with ChangeNotifier {
     Icons.hub_rounded,
     Icons.desktop_windows_rounded,
     Icons.chat_rounded,
+    Icons.cast_connected_rounded,
   ];
   List<bool> isEnabled = List.from([
     true,
@@ -56,6 +59,7 @@ class PeerTabModel with ChangeNotifier {
     isWindows || isAndroid,
     // Android has a page of its own for them.
     isDesktop,
+    isDesktop || isAndroid,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
   List<bool> get isVisibleEnabled => () {
@@ -66,8 +70,9 @@ class PeerTabModel with ChangeNotifier {
         return list;
       }();
 
-  /// Recent, favorites, nearby, my devices, RDP, chats, LAN bridge. The address book does not show.
-  static const defaultOrder = [0, 1, 2, 4, 6, 7, 5, 3];
+  /// Active connections, recent, favorites, nearby, my devices, RDP, chats, LAN bridge. The address book does
+  /// not show.
+  static const defaultOrder = [8, 0, 1, 2, 4, 6, 7, 5, 3];
   final List<int> orders = defaultOrder.toList(growable: false);
   List<int> get visibleEnabledOrderedIndexs =>
       orders.where((e) => isVisibleEnabled[e]).toList();
@@ -125,6 +130,11 @@ class PeerTabModel with ChangeNotifier {
         while (decodeList.length >= 5 && decodeList.length < maxTabCount) {
           // The chats go beside RDP, wherever the user has put that.
           final next = decodeList.length;
+          // What is open comes first.
+          if (next == PeerTabIndex.active.index) {
+            decodeList.insert(0, next);
+            continue;
+          }
           final rdp = decodeList.indexOf(PeerTabIndex.rdp.index);
           next == PeerTabIndex.chat.index && rdp >= 0
               ? decodeList.insert(rdp + 1, next)

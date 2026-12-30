@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
@@ -34,6 +35,12 @@ class _DesktopRdpScreenState extends State<DesktopRdpScreen>
     DesktopMultiWindow.addListener(this);
     // Without a handler no event of the window arrives, not even that somebody closes it.
     rustDeskWinManager.setMethodHandler((call, _) async {
+      final device = _device;
+      if (call.method == kWindowEventGetRemoteList) {
+        return _closing || device == null
+            ? ''
+            : jsonEncode({'key': device.key, 'title': device.title});
+      }
       if (call.method != kWindowEventActiveSession) return null;
       if (_closing || call.arguments != _device?.key) return false;
       await _window.show();

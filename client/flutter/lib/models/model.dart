@@ -17,6 +17,7 @@ import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/group_model.dart';
+import 'package:flutter_hbb/models/live_sessions.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/error_text.dart';
@@ -879,9 +880,53 @@ class FfiModel with ChangeNotifier {
         type, title, text, dialogManager, sessionId, peerId, sessions);
   }
 
+  /// What a waiting session wants to tell. The user hears it when the session is on the screen again.
+  Map<String, dynamic>? _boxForLater;
+
+  void _msgBoxWhileAway(Map<String, dynamic> evt, FFI ffi) {
+    final String type = evt['type'], title = evt['title'], text = evt['text'];
+    if (text == kMsgboxTextWaitingForImage) return;
+    final silent = type == 'restarting-show' && title == 'Connecting...';
+    final gone = silent || ReconnectPolicy.isLoss(type, title, text);
+    if (gone) ffi.lost = true;
+    if (gone && _pi.isSet.isTrue && _reconnectPolicy.tryAgain(DateTime.now())) {
+      _boxForLater = null;
+      _timer?.cancel();
+      _timer = Timer(
+          Duration(seconds: silent ? 0 : ReconnectPolicy.retrySeconds), () {
+        // On the screen again it has a window that says so.
+        if (ffi.closed || !ffi.lost) return;
+        bind.sessionReconnect(
+            sessionId: sessionId, forceRelay: _reconnectPolicy.throughServer);
+        clearPermissions();
+      });
+    } else {
+      _boxForLater = evt;
+    }
+    liveSessions.changed();
+  }
+
+  /// The page of the session is there again.
+  void shownAgain(String peerId) {
+    final ffi = parent.target;
+    if (ffi == null) return;
+    final box = _boxForLater;
+    _boxForLater = null;
+    if (box != null) {
+      handleMsgBox(box, sessionId, peerId);
+    } else if (ffi.lost) {
+      ffi.dialogManager.showConnecting(peerId,
+          onCancel: () => closeConnection(sessionId: sessionId));
+    } else if (waitForFirstImage.isTrue) {
+      showConnectedWaitingForImage(ffi.dialogManager, sessionId, 'success',
+          'Successful', kMsgboxTextWaitingForImage);
+    }
+  }
+
   /// Handle the message box event based on [evt] and [id].
   handleMsgBox(Map<String, dynamic> evt, SessionID sessionId, String peerId) {
     if (parent.target == null) return;
+    if (parent.target!.away) return _msgBoxWhileAway(evt, parent.target!);
     final dialogManager = parent.target!.dialogManager;
     final type = evt['type'];
     final title = evt['title'];
@@ -1013,6 +1058,7 @@ class FfiModel with ChangeNotifier {
   }
 
   handleToast(Map<String, dynamic> evt, SessionID sessionId, String peerId) {
+    if (parent.target?.away == true) return;
     final type = evt['type'] ?? 'info';
     final text = evt['text'] ?? '';
     final durMsc = evt['dur_msec'] ?? 2000;
@@ -1112,7 +1158,7 @@ class FfiModel with ChangeNotifier {
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     dialogManager.dismissAll();
-    dialogManager.showLoading(translate('Connecting...'),
+    dialogManager.showConnecting(parent.target?.id ?? '',
         onCancel: () => closeConnection(sessionId: sessionId));
   }
 
@@ -1478,6 +1524,11 @@ class FfiModel with ChangeNotifier {
         resetRestartReconnectState();
         waitForFirstImage.value = true;
         isRefreshing = false;
+        _boxForLater = null;
+        if (parent.target?.lost == true) {
+          parent.target!.lost = false;
+          liveSessions.changed();
+        }
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
@@ -1506,6 +1557,7 @@ class FfiModel with ChangeNotifier {
     }
 
     _pi.isSet.value = true;
+    liveSessions.changed();
     stateGlobal.resetLastResolutionGroupValues(peerId);
     if (!isCache && connType == ConnType.defaultConn) {
       parent.target?.qualityMonitorModel.onSession();
@@ -4165,9 +4217,27 @@ class FFI {
   // Getter for terminal models
   Map<int, TerminalModel> get terminalModels => _terminalModels;
 
-  /// The session on the screen, when this one runs beside it: a phone that sends a file out of a session.
-  /// What belongs to the whole app stays with that one.
+  /// The one of the app, when this is a session of its own on a phone. What belongs to the whole app stays
+  /// with that one.
   final FFI? beside;
+
+  /// On a phone the user is somewhere else in the app and this session waits. Nobody sees its picture, so none
+  /// is sent meanwhile, and nothing of it opens a window.
+  bool _away = false;
+  bool get away => _away;
+  set away(bool v) {
+    if (_away == v) return;
+    _away = v;
+    if (!closed && ffiModel.pi.isSet.value) _askForPicture(!v);
+  }
+
+  /// The connection broke while the session was waiting.
+  bool lost = false;
+
+  void _askForPicture(bool on) => bind.sessionSetCommon(
+      sessionId: sessionId,
+      key: 'picture',
+      value: '${on ? 'on' : 'off'} ${ffiModel.pi.currentDisplay}');
 
   FFI(SessionID? sId, {this.beside}) {
     sessionId = sId ?? (isDesktop ? Uuid().v4obj() : _constSessionId);
@@ -4228,7 +4298,7 @@ class FFI {
     String loginMethod = '',
   }) {
     closed = false;
-    if (isAndroid && beside == null) _keepSessionAlive(true);
+    if (isAndroid) keepSessionAlive(this, true);
     if (isMobile) mobileReset();
     assert(
         (!(isPortForward && isViewCamera)) &&
@@ -4398,6 +4468,12 @@ class FFI {
           final rgba = platformFFI.getRgba(sessionId, display, sz);
           if (rgba != null) {
             onEvent2UIRgba();
+            if (_away) {
+              // One that was still on its way, or the first one after a new connection.
+              platformFFI.nextRgba(sessionId, display);
+              _askForPicture(false);
+              return;
+            }
             await imageModel.onRgba(display, rgba);
           } else {
             platformFFI.nextRgba(sessionId, display);
@@ -4477,9 +4553,15 @@ class FFI {
 
   /// Close the remote session.
   /// Lets Android keep the network connection open while the screen is locked.
-  Future<void> _keepSessionAlive(bool active) async {
+  static final _alive = <Object>{};
+
+  /// As long as one of them is open.
+  static Future<void> keepSessionAlive(Object session, bool active) async {
+    final before = _alive.isNotEmpty;
+    active ? _alive.add(session) : _alive.remove(session);
+    if (before == _alive.isNotEmpty) return;
     try {
-      await invokeMethod("session_keep_alive", active);
+      await platformFFI.invokeMethod("session_keep_alive", active);
     } catch (e) {
       debugPrint('session_keep_alive($active) failed: $e');
     }
@@ -4487,7 +4569,7 @@ class FFI {
 
   Future<void> close({bool closeSession = true}) async {
     closed = true;
-    if (isAndroid && beside == null) _keepSessionAlive(false);
+    if (isAndroid) keepSessionAlive(this, false);
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }

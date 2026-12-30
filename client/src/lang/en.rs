@@ -813,7 +813,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("rdp-speaker", "Speaker"),
         ("rdp-microphone", "Microphone"),
         ("rdp-applying", "Applying the setting..."),
-        ("rdp-save", "Save this computer and do not ask again"),
+        ("rdp-save", "Save this computer in the list"),
         ("rdp-keyboard", "Keyboard"),
         ("rdp-keyboard-auto", "As on this device"),
         ("rdp-wrong-password", "Wrong user name or password. For a company account try COMPANY\\name or name@company.com."),
@@ -1010,5 +1010,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("specs-not-ready", "The device is still collecting its information. Try again in a few seconds."),
         ("specs-too-old", "The other device has an older version that cannot tell this. Update Byte Connect there."),
         ("specs-stranger", "The other device does not know this one, or has an older version. Connect to it once or join the same LAN room, and update Byte Connect there."),
+        ("active-title", "Active Connections"),
+        ("active-remote", "Remote control"),
+        ("active-lost", "reconnecting"),
+        ("active-none", "No open connections"),
+        ("active-tip", "A connection that you open stands here until you disconnect it, and one tap brings you back to it."),
+        ("back-to-menu", "Back to Menu"),
+        ("connecting-wake", "This device is off. It is being woken up first."),
+        ("connecting-offline", "This device is offline. Trying to reach it..."),
     ].iter().cloned().collect();
 }

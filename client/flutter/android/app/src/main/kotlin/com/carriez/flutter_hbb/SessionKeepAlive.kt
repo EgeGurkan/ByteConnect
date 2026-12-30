@@ -44,7 +44,13 @@ class SessionKeepAliveService : Service() {
         private const val TAG = "SessionKeepAlive"
         private const val NOTIFY_ID = 2
 
+        /** A session is open, maybe one that waits behind the menu. */
+        @Volatile
+        var active = false
+            private set
+
         fun set(context: Context, active: Boolean) {
+            this.active = active
             val intent = Intent(context, SessionKeepAliveService::class.java)
             try {
                 if (active) context.startService(intent) else context.stopService(intent)

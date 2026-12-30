@@ -69,7 +69,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
         if (tabController.state.value.tabs.indexWhere((e) => e.key == id) >=
             0) {
           debugPrint("port forward $id exists");
-          return;
+          return null;
         }
         tabController.add(TabInfo(
             key: id,
@@ -91,6 +91,12 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
         tabController.clear();
       } else if (call.method == kWindowActionRebuild) {
         reloadCurrentWindow();
+      } else if (call.method == kWindowEventActiveSession) {
+        final there = tabController.jumpToByKey(call.arguments);
+        if (there) windowOnTop(windowId());
+        return there;
+      } else if (call.method == kWindowEventGetRemoteList) {
+        return tabController.state.value.tabs.map((e) => e.key).join(',');
       }
     });
     Future.delayed(Duration.zero, () {

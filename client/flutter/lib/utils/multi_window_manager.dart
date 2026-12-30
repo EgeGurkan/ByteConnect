@@ -454,6 +454,45 @@ class RustDeskMultiWindowManager {
     });
   }
 
+  /// What every open window answers when it is asked for its sessions.
+  Future<List<(WindowType, int, dynamic)>> openSessions() async {
+    final all = <(WindowType, int, dynamic)>[];
+    for (final type in WindowType.values) {
+      if (type == WindowType.Main) continue;
+      for (final id in _findWindowsByType(type).toList()) {
+        // A window that was closed waits hidden until it is needed again.
+        if (!_activeWindows.contains(id)) continue;
+        try {
+          all.add((
+            type,
+            id,
+            await DesktopMultiWindow.invokeMethod(id, kWindowEventGetRemoteList)
+                .timeout(const Duration(seconds: 2))
+          ));
+        } catch (e) {
+          debugPrint('sessions of window $id: $e');
+        }
+      }
+    }
+    return all;
+  }
+
+  /// Brings the window of an open session to the front.
+  Future<void> showSession(int windowId, String key) async {
+    try {
+      if (await DesktopMultiWindow.invokeMethod(
+              windowId, kWindowEventActiveSession, key) ==
+          true) {
+        return;
+      }
+    } catch (e) {
+      debugPrint('session $key: $e');
+    }
+    final window = WindowController.fromWindowId(windowId);
+    await window.show();
+    await window.focus();
+  }
+
   Future<MultiWindowCallResult> call(
       WindowType type, String methodName, dynamic args) async {
     final wnds = _findWindowsByType(type);

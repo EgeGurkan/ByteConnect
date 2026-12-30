@@ -316,6 +316,17 @@ class RdpSession with ChangeNotifier {
   void Function(List<String> paths)? onFiles;
   void Function(String why)? onFilesFailed;
 
+  /// On a phone the user is somewhere else in the app. The session goes on without drawing.
+  bool _away = false;
+  set away(bool v) {
+    if (_away == v) return;
+    _away = v;
+    if (!v) _draw();
+  }
+
+  /// Copies of files that came or go. They stay as long as the session.
+  Directory? copies;
+
   Pointer<Uint8> _buffer = nullptr;
   int _room = 0;
   bool _drawing = false;
@@ -464,7 +475,7 @@ class RdpSession with ChangeNotifier {
     if (r['picture'] == true) {
       _width = r['width'] as int? ?? 0;
       _height = r['height'] as int? ?? 0;
-      _draw();
+      if (!_away) _draw();
     }
   }
 
@@ -671,10 +682,17 @@ class RdpSession with ChangeNotifier {
     _id = null;
   }
 
+  Future<void> _removeCopies() async {
+    try {
+      await copies?.delete(recursive: true);
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _close();
     _gone = true;
+    unawaited(_removeCopies());
     if (!_drawing) _freeBuffer();
     picture.value?.dispose();
     pointer.value.picture?.dispose();

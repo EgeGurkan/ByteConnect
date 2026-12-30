@@ -9,6 +9,7 @@ import '../../common.dart';
 import '../../consts.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import '../../models/live_sessions.dart';
 import '../../models/platform_model.dart';
 import '../../models/rdp_model.dart';
 import '../../utils/multi_window_manager.dart';
@@ -344,13 +345,7 @@ void _start(RdpDevice d, String password) {
     rustDeskWinManager.newRdp(d.toJson(), password);
     return;
   }
-  final context = globalKey.currentContext;
-  if (context == null) return;
-  Navigator.of(context).push(MaterialPageRoute(
-      builder: (context) => RdpPage(
-          device: d,
-          password: password,
-          onClose: () => Navigator.of(context).pop())));
+  liveSessions.openRdp(d, password);
 }
 
 /// A new computer, or what was chosen for a saved one.

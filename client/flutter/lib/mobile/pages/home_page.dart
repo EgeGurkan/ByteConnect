@@ -9,6 +9,7 @@ import '../../common/widgets/device_name.dart';
 import '../../common/widgets/floating_notice.dart';
 import '../../common/widgets/glass.dart';
 import '../../common/widgets/look_switches.dart';
+import '../../models/peer_tab_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import 'connection_page.dart';
@@ -36,6 +37,14 @@ class HomePageState extends State<HomePage> {
   bool get isChatPageCurrentTab => isAndroid
       ? _selectedIndex == _chatPageTabIndex
       : false; // change this when ios have chat page
+
+  /// Where the user finds the sessions that wait.
+  void showActiveSessions() {
+    setState(() => _selectedIndex = 0);
+    final tabs = gFFI.peerTabModel;
+    tabs.setTabVisible(PeerTabIndex.active.index, true);
+    tabs.setCurrentTab(PeerTabIndex.active.index);
+  }
 
   void refreshPages() {
     setState(() {

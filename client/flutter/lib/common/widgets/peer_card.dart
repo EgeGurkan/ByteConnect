@@ -1051,6 +1051,7 @@ abstract class BasePeerCard extends StatelessWidget {
             case PeerTabIndex.rdp:
             case PeerTabIndex.bridge:
             case PeerTabIndex.chat:
+            case PeerTabIndex.active:
               break;
           }
           if (tab != PeerTabIndex.ab) {

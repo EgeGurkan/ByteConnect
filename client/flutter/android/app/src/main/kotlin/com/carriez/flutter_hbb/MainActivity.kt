@@ -191,9 +191,9 @@ class MainActivity : FlutterActivity() {
     private val isTv by lazy { packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }
     private val tvRemote = TvRemote { flutterMethodChannel?.invokeMethod("tv_back_held", null) }
 
-    /** Back on the first page closes the app. During a call it only goes behind the others. */
+    /** Back on the first page closes the app. With a call or an open session it only goes behind the others. */
     override fun popSystemNavigator(): Boolean = when {
-        !CallService.talks -> super.popSystemNavigator()
+        !CallService.talks && !SessionKeepAliveService.active -> super.popSystemNavigator()
         CallPip.ready && CallPip.enter(this) -> true
         else -> moveTaskToBack(true)
     }

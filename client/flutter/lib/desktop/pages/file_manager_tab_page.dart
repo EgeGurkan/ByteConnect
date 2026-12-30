@@ -102,6 +102,12 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
         tabController.clear();
       } else if (call.method == kWindowActionRebuild) {
         reloadCurrentWindow();
+      } else if (call.method == kWindowEventActiveSession) {
+        final there = tabController.jumpToByKey(call.arguments);
+        if (there) windowOnTop(windowId());
+        return there;
+      } else if (call.method == kWindowEventGetRemoteList) {
+        return tabController.state.value.tabs.map((e) => e.key).join(',');
       }
     });
     Future.delayed(Duration.zero, () {

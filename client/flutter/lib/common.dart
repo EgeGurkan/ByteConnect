@@ -35,7 +35,6 @@ import '../consts.dart';
 import 'common/widgets/link_question.dart';
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
-import 'mobile/pages/remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
 import 'mobile/pages/terminal_page.dart';
 import 'desktop/widgets/update_progress.dart';
@@ -45,6 +44,8 @@ import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/call_model.dart';
+import 'models/live_sessions.dart';
+import 'common/widgets/connecting_text.dart';
 import 'models/link_model.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
@@ -672,6 +673,14 @@ closeConnection({String? id, SessionID? sessionId}) {
   final top = sessionOnTop;
   if (top != null && top.sessionId == sessionId) return top.leave();
   if (isAndroid || isIOS) {
+    final shown = liveSessions.shown;
+    final live = sessionId != null
+        ? liveSessions.of(sessionId)
+        : (id == null || shown?.id == id ? shown : null);
+    if (live != null) {
+      unawaited(liveSessions.close(live));
+      return;
+    }
     () async {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
           overlays: SystemUiOverlay.values);
@@ -813,7 +822,7 @@ class OverlayDialogManager {
       String? tag,
       bool useAnimation = true,
       bool forceGlobal = false,
-      bool belowBar = false}) {
+      bool belowBar = true}) {
     final overlayState =
         forceGlobal ? globalKey.currentState?.overlay : _overlayKeyState.state;
 
@@ -888,6 +897,7 @@ class OverlayDialogManager {
       {bool clickMaskDismiss = false,
       bool showCancel = true,
       VoidCallback? onCancel,
+      Widget? label,
       String? tag}) {
     if (tag == null) {
       tag = _tagCount.toString();
@@ -912,8 +922,9 @@ class OverlayDialogManager {
                   const Center(child: CircularProgressIndicator()),
                   const SizedBox(height: 20),
                   Center(
-                      child: Text(translate(text),
-                          style: const TextStyle(fontSize: 15))),
+                      child: label ??
+                          Text(translate(text),
+                              style: const TextStyle(fontSize: 15))),
                   const SizedBox(height: 20),
                   Offstage(
                       offstage: !showCancel,
@@ -932,6 +943,11 @@ class OverlayDialogManager {
     }, tag: tag);
     return tag;
   }
+
+  /// The way to a device. When it is off the window says that it is woken up first.
+  String showConnecting(String id, {VoidCallback? onCancel}) =>
+      showLoading('Connecting...',
+          label: ConnectingText(id), onCancel: onCancel);
 
   void resetMobileActionsOverlay({FFI? ffi}) {
     if (_mobileActionsOverlayEntry == null) return;
@@ -1629,7 +1645,13 @@ FFI ffi(String? tag) {
 /// Global FFI object
 late FFI _globalFFI;
 
-FFI get gFFI => _globalFFI;
+
+/// The one of the app itself.
+FFI get baseFFI => _globalFFI;
+
+/// On a phone: the session on the screen. What belongs to the whole app it shares with [baseFFI].
+final frontSession = ValueNotifier<FFI?>(null);
+FFI get gFFI => frontSession.value ?? _globalFFI;
 
 Future<void> initGlobalFFI() async {
   debugPrint("_globalFFI init");
@@ -2716,6 +2738,7 @@ connect(BuildContext context, String id,
       });
     }
   } else {
+    if (isFileTransfer || isViewCamera || isTerminal) liveSessions.makeRoom();
     if (isFileTransfer) {
       if (isWeb) {
         Navigator.push(
@@ -2800,17 +2823,11 @@ connect(BuildContext context, String id,
           ),
         );
       } else {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (BuildContext context) => RemotePage(
-                id: id,
-                loginMethod: loginMethod,
-                password: password,
-                isSharedPassword: isSharedPassword,
-                forceRelay: forceRelay),
-          ),
-        );
+        liveSessions.openRemote(id,
+            loginMethod: loginMethod,
+            password: password,
+            isSharedPassword: isSharedPassword,
+            forceRelay: forceRelay);
       }
     }
     stateGlobal.isInMainPage = false;

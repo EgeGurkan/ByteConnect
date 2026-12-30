@@ -19,7 +19,7 @@ import '../../common.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
-import '../../models/call_model.dart';
+import '../../models/live_sessions.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
@@ -77,6 +77,7 @@ class RemotePage extends StatefulWidget {
   RemotePage(
       {Key? key,
       required this.id,
+      required this.session,
       this.loginMethod = '',
       this.password,
       this.isSharedPassword,
@@ -84,13 +85,16 @@ class RemotePage extends StatefulWidget {
       : super(key: key);
 
   final String id;
+
+  /// It was there before the page, and may go on without it.
+  final LiveSession session;
   final String loginMethod;
   final String? password;
   final bool? isSharedPassword;
   final bool? forceRelay;
 
   @override
-  State<RemotePage> createState() => _RemotePageState(id);
+  State<RemotePage> createState() => _RemotePageState(id, session);
 }
 
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
@@ -128,33 +132,50 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
 
+  /// The one of this page, also while another one takes its place on the screen.
+  final FFI gFFI;
+  final LiveSession _session;
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
   final TextEditingController _textController =
       TextEditingController(text: initText);
 
-  _RemotePageState(String id) {
-    initSharedStates(id);
-    gFFI.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
+  _RemotePageState(String id, this._session) : gFFI = _session.ffi! {
+    if (!_session.started) {
+      initSharedStates(id);
+      gFFI.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
+    }
     gFFI.dialogManager.loadMobileActionsOverlayVisible();
   }
 
   @override
   void initState() {
     super.initState();
-    gFFI.ffiModel.updateEventListener(sessionId, widget.id);
-    gFFI.start(
-      widget.id,
-      loginMethod: widget.loginMethod,
-      password: widget.password,
-      isSharedPassword: widget.isSharedPassword,
-      forceRelay: widget.forceRelay,
-    );
+    liveSessions.pageOpened(_session);
+    final fresh = !_session.started;
+    _session.started = true;
+    if (fresh) {
+      gFFI.start(
+        widget.id,
+        loginMethod: widget.loginMethod,
+        password: widget.password,
+        isSharedPassword: widget.isSharedPassword,
+        forceRelay: widget.forceRelay,
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      if (!mounted) return;
+      if (fresh) {
+        gFFI.dialogManager.showConnecting(widget.id,
+            onCancel: () => closeConnection(sessionId: sessionId));
+      } else {
+        gFFI.ffiModel.shownAgain(widget.id);
+        // The screen may have been turned meanwhile.
+        gFFI.canvasModel.updateViewStyle();
+        if (gFFI.ffiModel.waitForFirstImage.isFalse) _onPicture();
+      }
     });
     WakelockManager.enable(_uniqueKey);
     if (isAndroid) {
@@ -170,28 +191,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.chatModel
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
+    // Of a page that is gone. This one takes its place.
+    gFFI.imageModel.callbacksOnFirstImage.clear();
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (!mounted) return;
       unawaited(_placePointer());
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {
         showToast(translate('Automatically record outgoing sessions'));
       }
-      _disableAndroidSoftKeyboard(
-          isKeyboardVisible: keyboardVisibilityController.isVisible);
-      // Seed shortcut action callbacks once the session is ready, so that
-      // global keyboard shortcuts work even if the user never opens the
-      // toolbar menu. The returned list is intentionally discarded — the
-      // side effect of registering callbacks (inside toolbarControls) is
-      // what we want here.
-      if (mounted) {
-        toolbarControls(context, widget.id, gFFI);
-        // Mobile has no DesktopTabController, so tab-switch shortcuts will
-        // log a no-handler debug line if a user binds one.
-        registerSessionShortcutActions(gFFI);
-        _registerMobileChatShortcut();
-        registerToolbarShortcuts(context, widget.id, gFFI);
-      }
+      _onPicture();
     });
     WidgetsBinding.instance.addObserver(this);
 
@@ -210,48 +220,60 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  /// There is something to see, for the first time on this page.
+  void _onPicture() {
+      _disableAndroidSoftKeyboard(
+          isKeyboardVisible: keyboardVisibilityController.isVisible);
+      // Seed shortcut action callbacks once the session is ready, so that
+      // global keyboard shortcuts work even if the user never opens the
+      // toolbar menu. The returned list is intentionally discarded — the
+      // side effect of registering callbacks (inside toolbarControls) is
+      // what we want here.
+      if (mounted) {
+        toolbarControls(context, widget.id, gFFI);
+        // Mobile has no DesktopTabController, so tab-switch shortcuts will
+        // log a no-handler debug line if a user binds one.
+        registerSessionShortcutActions(gFFI);
+        _registerMobileChatShortcut();
+        registerToolbarShortcuts(context, widget.id, gFFI);
+      }
+  }
+
   @override
   Future<void> dispose() async {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
-    if (isAndroid && --_wantKeys == 0) {
+    // Another session may have taken the screen already.
+    if (isAndroid && --_wantKeys == 0 && liveSessions.shown == null) {
       gFFI.invokeMethod('session_keys', false);
     }
-    if (ScreenTurn.locked.value != null) unawaited(ScreenTurn.lock(null));
-    // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
-    // after several awaits (canvas save, image update, the `enable_soft_keyboard`
-    // platform call), so if the app is backgrounded while this page is disposing,
-    // dispose can be suspended before reaching it and the connection is never torn
-    // down. The reconnect then re-attaches to the leaked session and is stuck on
-    // "Connecting...". Dispatching it here makes teardown happen synchronously on
+    // Close the session up-front. `gFFI.close()` only calls `sessionClose` after several awaits, so if
+    // the app is backgrounded while this page is disposing, dispose can be suspended before reaching
+    // it and the connection is never torn down. The reconnect then re-attaches to the leaked session
+    // and is stuck on "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
-    unawaited(bind.sessionClose(sessionId: sessionId));
+    if (_session.closing) unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
-    gFFI.imageModel.disposeImage();
-    gFFI.cursorModel.disposeImages();
-    await gFFI.invokeMethod("enable_soft_keyboard", true);
+    // A key that was held stays down over there otherwise.
+    inputModel.toReleaseKeys.release(inputModel.handleKeyEvent);
+    if (liveSessions.shown == null) {
+      gFFI.invokeMethod("enable_soft_keyboard", true);
+    }
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
-    await gFFI.close();
     _timer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
     gFFI.dialogManager.dismissAll();
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-        overlays: SystemUiOverlay.values);
     WakelockManager.disable(_uniqueKey);
-    await keyboardSubscription.cancel();
-    removeSharedStates(widget.id);
-    // `on_voice_call_closed` should be called when the connection is ended.
-    // The inner logic of `on_voice_call_closed` will check if the voice call is active.
-    // Only one client is considered here for now.
-    gFFI.chatModel.onVoiceCallClosed("End connection");
-    callModel.controlOver(widget.id);
+    unawaited(keyboardSubscription.cancel());
+    // It ends the session, unless the user only went back to the menu.
+    await liveSessions.pageGone(_session);
   }
 
   @override
@@ -858,6 +880,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               showActions(widget.id);
                             }, tooltip: translate('More')),
                           ]))),
+          if (isMobile)
+            _barButton(const Icon(Icons.cast_connected_rounded), liveSessions.toMenu,
+                tooltip: translate('back-to-menu')),
           Obx(() => _barButton(
               const Icon(Icons.expand_more),
               gFFI.ffiModel.waitForFirstImage.isTrue
@@ -872,7 +897,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   /// All of them fit beside each other on a narrow phone: the menu is the last one, and behind the edge
   /// nobody finds it.
   Widget _barButton(Widget icon, VoidCallback? onPressed, {String? tooltip}) {
-    final all = gFFI.ffiModel.isPeerAndroid ? 9 : 8;
+    final all = gFFI.ffiModel.isPeerAndroid ? 10 : 9;
     final width = MediaQuery.of(context).size.width / all;
     return IconButton(
       color: Colors.white,

@@ -1157,7 +1157,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("rdp-speaker", "Hoparlör"),
         ("rdp-microphone", "Mikrofon"),
         ("rdp-applying", "Ayar uygulanıyor..."),
-        ("rdp-save", "Bu bilgisayarı kaydet, bir daha sorma"),
+        ("rdp-save", "Bu bilgisayarı listeye kaydet"),
         ("rdp-keyboard", "Klavye"),
         ("rdp-keyboard-auto", "Bu cihazdaki gibi"),
         ("rdp-wrong-password", "Kullanıcı adı veya parola yanlış. Şirket hesabı için SIRKET\\ad.soyad veya ad.soyad@sirket.com yazmayı deneyin."),
@@ -1354,5 +1354,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("specs-not-ready", "Cihaz bilgilerini henüz topluyor. Birkaç saniye sonra tekrar deneyin."),
         ("specs-too-old", "Karşıdaki cihazda bunu bilmeyen eski sürüm var. Orada Byte Connect'i güncelleyin."),
         ("specs-stranger", "Karşıdaki cihaz bu cihazı tanımıyor ya da eski sürümde. Ona bir kez bağlanın veya aynı LAN odasına girin, orada Byte Connect'i güncelleyin."),
+        ("active-title", "Aktif Bağlantılar"),
+        ("active-remote", "Uzaktan kontrol"),
+        ("active-lost", "yeniden bağlanılıyor"),
+        ("active-none", "Açık bağlantı yok"),
+        ("active-tip", "Açtığınız bağlantılar siz kesene kadar burada durur, bir dokunuşla geri dönersiniz."),
+        ("back-to-menu", "Menüye Dön"),
+        ("connecting-wake", "Bu cihaz kapalı, öncelikle uyandırılıyor."),
+        ("connecting-offline", "Bu cihaz çevrimdışı, ulaşılmaya çalışılıyor."),
     ].iter().cloned().collect();
 }

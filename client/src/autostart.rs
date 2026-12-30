@@ -15,11 +15,16 @@ pub const ARG_MINIMIZED: &str = "--start-minimized";
 pub const ARG_SHOWN: &str = "--start-shown";
 pub const START_ARGS: [&str; 3] = [ARG_HIDDEN, ARG_MINIMIZED, ARG_SHOWN];
 /// The single file that the user keeps. It unpacks this program and tells it where it is.
-const LAUNCHER_ENV: &str = "BYTECONNECT_LAUNCHER";
+pub const LAUNCHER_ENV: &str = "BYTECONNECT_LAUNCHER";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Nothing when the program was installed or started from its unpacked folder.
 pub fn single_file() -> Option<PathBuf> {
+    // The installed program inherits the name when the single file installed it or brought it up to date.
+    // Windows would then start that file, which the service does not talk to.
+    if crate::platform::is_cur_exe_the_installed() {
+        return None;
+    }
     std::env::var_os(LAUNCHER_ENV).map(PathBuf::from).filter(|p| p.is_file())
 }
 

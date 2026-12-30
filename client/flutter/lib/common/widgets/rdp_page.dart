@@ -13,6 +13,8 @@ import '../../mobile/widgets/screen_turn.dart';
 import '../../mobile/widgets/session_buttons.dart';
 import '../../mobile/widgets/session_files.dart' show safeFileName;
 import '../../models/input_model.dart';
+import '../../models/live_sessions.dart';
+import '../../models/model.dart';
 import '../../models/rdp_keys.dart';
 import '../../models/rdp_model.dart';
 import '../../utils/android_documents.dart';
@@ -98,6 +100,15 @@ List<(String, String)> rdpSoundChoices(bool out) => [
         (v, translate(out ? 'rdp-speaker-$v' : 'mic-$v'))
     ];
 
+/// On a phone the way back to the menu comes first.
+List<(IconData, String, VoidCallback)> rdpMenu(
+        LiveSession? live, List<(IconData, String, VoidCallback)> actions) =>
+    [
+      if (live != null)
+        (Icons.cast_connected_rounded, 'active-title', liveSessions.toMenu),
+      ...actions
+    ];
+
 /// A session with a computer over RDP, on the whole screen of a phone or in a window of its own.
 class RdpPage extends StatefulWidget {
   final RdpDevice device;
@@ -106,19 +117,24 @@ class RdpPage extends StatefulWidget {
   /// Leaves the page, or closes the window.
   final VoidCallback onClose;
   final VoidCallback? onFullscreen;
+
+  /// On a phone the session was there before the page, and may go on without it.
+  final LiveSession? live;
   const RdpPage(
       {super.key,
       required this.device,
       required this.password,
       required this.onClose,
-      this.onFullscreen});
+      this.onFullscreen,
+      this.live});
 
   @override
   State<RdpPage> createState() => _RdpPageState();
 }
 
 class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
-  late final _s = RdpSession(widget.device, widget.password);
+  late final _s =
+      widget.live?.rdp ?? RdpSession(widget.device, widget.password);
   final _focus = FocusNode();
   final _typing = FocusNode();
   final _typed = TextEditingController();
@@ -137,13 +153,18 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   Timer? _resizing;
   Timer? _looking;
   String? _clipboard;
-  Directory? _files;
   RdpState? _shown;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final live = widget.live;
+    final fresh = live == null || !live.started;
+    if (live != null) {
+      liveSessions.pageOpened(live);
+      live.started = true;
+    }
     _s
       ..addListener(_onChange)
       ..onText = _onText
@@ -154,7 +175,7 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       _android('session_keys', true);
       _android('enable_soft_keyboard', false);
-      _android('session_keep_alive', true);
+      FFI.keepSessionAlive(_s, true);
     }
     // Windows says nothing when somebody copies.
     if (isDesktop && widget.device.text) {
@@ -162,7 +183,14 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
         if (_focus.hasFocus) _offer();
       });
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (fresh) {
+        _open();
+      } else {
+        _measured = true;
+        _onChange();
+      }
+    });
   }
 
   void _android(String what, bool on) {
@@ -177,31 +205,34 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _resizing?.cancel();
     _looking?.cancel();
+    final live = widget.live;
     _s
       ..removeListener(_onChange)
-      ..grab(false)
-      ..dispose();
+      ..onText = null
+      ..onFiles = null
+      ..onFilesFailed = null
+      ..release()
+      ..grab(false);
     if (isAndroid) {
-      _android('session_keys', false);
-      _android('enable_soft_keyboard', true);
-      _android('session_keep_alive', false);
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-          overlays: SystemUiOverlay.values);
-      if (ScreenTurn.locked.value != null) unawaited(ScreenTurn.lock(null));
+      // Another session may have taken the screen already.
+      if (liveSessions.shown == null) {
+        _android('session_keys', false);
+        _android('enable_soft_keyboard', true);
+      }
+      if (live == null || live.closing) FFI.keepSessionAlive(_s, false);
+    }
+    if (live == null) {
+      _s.dispose();
+    } else {
+      // It ends the session, unless the user only went back to the menu.
+      unawaited(liveSessions.pageGone(live));
     }
     WakelockManager.disable(_awake);
-    unawaited(_clean());
     _focus.dispose();
     _typing.dispose();
     _typed.dispose();
     _last.dispose();
     super.dispose();
-  }
-
-  Future<void> _clean() async {
-    try {
-      await _files?.delete(recursive: true);
-    } catch (_) {}
   }
 
   @override
@@ -358,8 +389,9 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
   }
 
   Future<Directory> _room(String name) async {
-    final root = _files ??= isAndroid
-        ? Directory('${await AndroidDocuments.workspace()}/.rdp')
+    final root = _s.copies ??= isAndroid
+        ? Directory(
+            '${await AndroidDocuments.workspace()}/.rdp-${widget.device.key}')
         : await Directory.systemTemp.createTemp('byteconnect-rdp-');
     return Directory(
             '${root.path}/$name/${DateTime.now().millisecondsSinceEpoch}')
@@ -650,7 +682,8 @@ class _RdpPageState extends State<RdpPage> with WidgetsBindingObserver {
                   onRefused: () => showToast(translate('screen-turn-tip')),
                 ),
               ),
-            for (final (icon, label, onTap) in _actions)
+            for (final (icon, label, onTap)
+                in rdpMenu(widget.live, _actions))
               ListTile(
                 leading: Icon(icon, color: g.text),
                 title: Text(translate(label), style: TextStyle(color: g.text)),
