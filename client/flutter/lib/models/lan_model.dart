@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../common.dart';
+import '../consts.dart';
 import '../common/widgets/device_messages.dart';
 import '../mobile/pages/home_page.dart';
 import 'call_model.dart';
@@ -436,6 +437,10 @@ class LanModel {
   /// The network as a whole. Each room has its own switch besides.
   final on = false.obs;
 
+  /// On Windows, stopping the service deactivates all LAN bridges without mutating
+  /// each room's saved enabled/disabled state, so restarting restores them exactly.
+  final serviceStopped = false.obs;
+
   /// Another VPN has the only place that a phone has for one. So the rooms are off.
   final vpnInPlace = false.obs;
 
@@ -462,7 +467,7 @@ class LanModel {
   /// In all rooms and groups.
   int get unreadSum => unread.values.fold(0, (a, b) => a + b);
 
-  bool isOn(LanRoom r) => on.value && r.on;
+  bool isOn(LanRoom r) => on.value && !serviceStopped.value && r.on;
 
   void start() {
     if (_started || isWeb || isIOS) return;
@@ -497,6 +502,8 @@ class LanModel {
     on.value = isAndroid
         ? bind.mainGetLocalOption(key: _androidOption) == 'Y'
         : mainGetBoolOptionSync(_option);
+    serviceStopped.value =
+        isWindows && mainGetBoolOptionSync(kOptionStopService);
     vpnInPlace.value = isAndroid && !on.value && await otherVpn();
     final combinedRaw = isAndroid ? '$reply|$netRaw' : reply;
     final LanStatus next;

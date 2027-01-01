@@ -13,6 +13,7 @@ import 'package:flutter_hbb/common/widgets/revealable_password.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/models/call_model.dart';
+import 'package:flutter_hbb/models/lan_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -560,6 +561,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         setState(() {});
       }
       final v = await mainGetBoolOption(kOptionStopService);
+      if (isWindows && lanModel.serviceStopped.value != v) {
+        lanModel.serviceStopped.value = v;
+      }
       if (v != svcStopped.value) {
         svcStopped.value = v;
         setState(() {});

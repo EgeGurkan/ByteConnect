@@ -143,6 +143,27 @@ void main() {
     expect(model.orderedRooms(withNew).map((r) => r.rid), ['r2', 'r1', 'r3', 'r4', 'r5']);
   });
 
+  test('service stop deactivates all rooms and start restores prior enabled/disabled states', () {
+    final model = LanModel()..on.value = true;
+    final enabledRoom = LanRoom(_room('a', 1, on: true), const {});
+    final disabledRoom = LanRoom(_room('b', 2, on: false), const {});
+
+    expect(model.isOn(enabledRoom), true);
+    expect(model.isOn(disabledRoom), false);
+
+    // Stopping the service deactivates every room without mutating saved per-room flags.
+    model.serviceStopped.value = true;
+    expect(model.isOn(enabledRoom), false);
+    expect(model.isOn(disabledRoom), false);
+    expect(enabledRoom.on, true);
+    expect(disabledRoom.on, false);
+
+    // Restarting restores exact prior enabled/disabled state for each room.
+    model.serviceStopped.value = false;
+    expect(model.isOn(enabledRoom), true);
+    expect(model.isOn(disabledRoom), false);
+  });
+
   test('concentricRadius follows the 3-step concentric corner rule', () {
     expect(concentricRadius(outerRadius: 12, padding: 4, outerBorder: 0), 8);
     expect(concentricRadius(outerRadius: 12, padding: 5, outerBorder: 0), 7);

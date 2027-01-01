@@ -354,6 +354,7 @@ class _Room extends StatelessWidget {
             if (!folded) ...[
               if (!compactRoom) _actions(g, entries),
               if (!lanModel.isOn(r) &&
+                  !lanModel.serviceStopped.value &&
                   (s.rooms.length <= 1 || lanModel.vpnInPlace.value))
                 Padding(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
@@ -547,7 +548,10 @@ class _Room extends StatelessWidget {
                   tooltip: translate(folded ? 'Expand' : 'Collapse'),
                   onPressed: toggleFold)),
           GlassSwitch(
-              value: lanModel.isOn(r), onChanged: (v) => _switch(r.rid, v)),
+              value: lanModel.isOn(r),
+              onChanged: lanModel.serviceStopped.value
+                  ? null
+                  : (v) => _switch(r.rid, v)),
         ]),
       ),
     );

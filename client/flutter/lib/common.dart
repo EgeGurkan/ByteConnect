@@ -3310,9 +3310,12 @@ Future<void> start_service(bool is_start) async {
       await callMainCheckSuperUserPermission();
   if (checked) {
     await mainSetBoolOption(kOptionStopService, !is_start);
+    final stopped = await mainGetBoolOption(kOptionStopService);
     if (Get.isRegistered<RxBool>(tag: 'stop-service')) {
-      Get.find<RxBool>(tag: 'stop-service').value =
-          await mainGetBoolOption(kOptionStopService);
+      Get.find<RxBool>(tag: 'stop-service').value = stopped;
+    }
+    if (isWindows) {
+      lanModel.serviceStopped.value = stopped;
     }
     if (isDesktop) {
       unawaited(lanModel.refresh());
