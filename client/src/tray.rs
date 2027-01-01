@@ -116,8 +116,14 @@ fn make_tray(in_app: bool) -> hbb_common::ResultType<()> {
     } else {
         tray_menu.append_items(&[&open_i]).ok();
     }
-    let tooltip = move |count: usize| {
-        if count == 0 && in_app {
+    let tooltip = move |count: usize, stopped: bool| {
+        if stopped {
+            format!(
+                "{} - {}",
+                crate::get_app_display_name(),
+                translate("Service is not running".to_owned()),
+            )
+        } else if count == 0 && in_app {
             crate::get_app_display_name()
         } else if count == 0 {
             format!(
@@ -135,6 +141,10 @@ fn make_tray(in_app: bool) -> hbb_common::ResultType<()> {
         }
     };
     let mut _tray_icon: Arc<Mutex<Option<TrayIcon>>> = Default::default();
+    #[cfg(windows)]
+    let mut tray_session_count: usize = 0;
+    #[cfg(windows)]
+    let mut tray_service_stopped = false;
 
     let menu_channel = MenuEvent::receiver();
     let tray_channel = TrayEvent::receiver();
@@ -196,7 +206,7 @@ fn make_tray(in_app: bool) -> hbb_common::ResultType<()> {
             let mut builder = TrayIconBuilder::new()
                 .with_id(crate::get_app_name().to_lowercase())
                 .with_menu(Box::new(tray_menu.clone()))
-                .with_tooltip(tooltip(0))
+                .with_tooltip(tooltip(0, false))
                 .with_icon(icon.clone());
             #[cfg(target_os = "macos")]
             {
@@ -304,11 +314,24 @@ fn make_tray(in_app: bool) -> hbb_common::ResultType<()> {
         if let Ok(data) = ipc_receiver.try_recv() {
             match data {
                 Data::ControlledSessionCount(count) => {
+                    tray_session_count = count;
                     _tray_icon
                         .lock()
                         .unwrap()
                         .as_mut()
-                        .map(|t| t.set_tooltip(Some(tooltip(count))));
+                        .map(|t| t.set_tooltip(Some(tooltip(tray_session_count, tray_service_stopped))));
+                }
+                Data::Options(Some(options)) => {
+                    let stopped = options
+                        .get("stop-service")
+                        .map(|v| hbb_common::config::option2bool("stop-service", v))
+                        .unwrap_or(false);
+                    if stopped != tray_service_stopped {
+                        tray_service_stopped = stopped;
+                        _tray_icon.lock().unwrap().as_mut().map(|t| {
+                            t.set_tooltip(Some(tooltip(tray_session_count, tray_service_stopped)))
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -320,6 +343,7 @@ fn make_tray(in_app: bool) -> hbb_common::ResultType<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
     let mut last_count = 0;
+    let mut last_stopped = false;
     loop {
         if let Ok(mut c) = crate::ipc::connect(1000, "").await {
             let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
@@ -338,12 +362,23 @@ async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
                                     sender.send(Data::ControlledSessionCount(count)).ok();
                                 }
                             }
+                            Ok(Some(Data::Options(Some(options)))) => {
+                                let stopped = options
+                                    .get("stop-service")
+                                    .map(|v| hbb_common::config::option2bool("stop-service", v))
+                                    .unwrap_or(false);
+                                if stopped != last_stopped {
+                                    last_stopped = stopped;
+                                    sender.send(Data::Options(Some(options))).ok();
+                                }
+                            }
                             _ => {}
                         }
                     }
 
                     _ = timer.tick() => {
                         c.send(&Data::ControlledSessionCount(0)).await.ok();
+                        c.send(&Data::Options(None)).await.ok();
                     }
                 }
             }

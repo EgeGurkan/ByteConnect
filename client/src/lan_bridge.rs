@@ -157,6 +157,8 @@ mod worker {
         /// Takes new settings. Dropping it ends the network.
         input: tokio::sync::mpsc::UnboundedSender<String>,
         lines: mpsc::Receiver<String>,
+        /// Completes once `ByteConnectLan.exe` has exited and torn down its adapter.
+        done: std::thread::JoinHandle<()>,
     }
 
     enum How {
@@ -184,7 +186,7 @@ mod worker {
         let (tx, lines) = mpsc::channel();
         let (input, settings) = tokio::sync::mpsc::unbounded_channel();
         input.send(s.json).ok();
-        std::thread::spawn(move || {
+        let done = std::thread::spawn(move || {
             let done = match how {
                 How::Child => as_child(settings, &tx),
                 _ => over_pipe(how, settings, &tx),
@@ -194,7 +196,7 @@ mod worker {
                 tx.send(json!({ "running": false, "error": e.to_string() }).to_string()).ok();
             }
         });
-        Running { id: s.id, since: Instant::now(), input, lines }
+        Running { id: s.id, since: Instant::now(), input, lines, done }
     }
 
     fn as_child(mut settings: tokio::sync::mpsc::UnboundedReceiver<String>, tx: &mpsc::Sender<String>) -> ResultType<()> {
@@ -316,11 +318,19 @@ mod worker {
 
     fn run() {
         let mut current: Option<Running> = None;
+        let mut exiting: Option<std::thread::JoinHandle<()>> = None;
         let mut not_before = Instant::now();
         let mut tidied = false;
         let mut prev_bytes: Option<u64> = None;
         loop {
             std::thread::sleep(Duration::from_secs(1));
+            if let Some(handle) = exiting.take() {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    exiting = Some(handle);
+                }
+            }
             let want = settings();
             if let Some(r) = &mut current {
                 let mut gone = want.is_none();
@@ -358,7 +368,11 @@ mod worker {
                     }
                 }
                 if gone {
-                    current = None;
+                    if let Some(old) = current.take() {
+                        drop(old.input);
+                        drop(old.lines);
+                        exiting = Some(old.done);
+                    }
                     prev_bytes = None;
                     not_before = Instant::now() + if want.is_some() { RETRY } else { Duration::from_secs(2) };
                 }
@@ -367,7 +381,7 @@ mod worker {
                 None => {
                     set("off", "");
                     // An earlier run ended without putting the sharing settings back. This one does.
-                    if current.is_none() && !tidied {
+                    if current.is_none() && exiting.is_none() && !tidied {
                         tidied = true;
                         if let Some(h) = how().filter(|_| left_shared()) {
                             let none = Settings { id: String::new(), json: json!({ "rooms": [] }).to_string() };
@@ -376,7 +390,7 @@ mod worker {
                         }
                     }
                 }
-                Some(w) if current.is_none() => {
+                Some(w) if current.is_none() && exiting.is_none() => {
                     let ask = allowed();
                     if Instant::now() < not_before && !ask {
                         continue;

@@ -80,6 +80,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     let mut _is_flutter_invoke_new_connection = false;
     let mut no_server = false;
     let mut _service_stopped = false;
+    let mut _has_start_arg = false;
     let mut arg_exe = Default::default();
     for arg in std::env::args() {
         if i == 0 {
@@ -111,6 +112,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             } else if arg == "--service-stopped" {
                 _service_stopped = true;
             } else if cfg!(windows) && is_start_arg(&arg) {
+                _has_start_arg = true;
                 // The window itself looks at it.
             } else {
                 args.push(arg);
@@ -196,9 +198,12 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(windows)]
     let is_first = args.is_empty() && crate::platform::windows::main_window().is_none();
     #[cfg(windows)]
+    let service_running = crate::platform::is_self_service_running();
+    #[cfg(windows)]
     let auto_start_service = should_auto_start_stopped_service(
         is_first,
         _service_stopped,
+        _has_start_arg,
         click_setup,
         _is_elevate,
         _is_run_as_system,
@@ -207,7 +212,21 @@ pub fn core_main() -> Option<CoreMainAction> {
         crate::platform::is_installed(),
         crate::platform::is_cur_exe_the_installed(),
         &config::Config::get_option("stop-service"),
-        crate::platform::is_self_service_running(),
+        service_running,
+    );
+    #[cfg(windows)]
+    let auto_resume_service = should_auto_resume_paused_service(
+        is_first,
+        _service_stopped,
+        _has_start_arg,
+        click_setup,
+        _is_elevate,
+        _is_run_as_system,
+        no_server,
+        config::is_outgoing_only(),
+        crate::platform::is_installed(),
+        crate::platform::is_cur_exe_the_installed(),
+        service_running,
     );
     #[cfg(windows)]
     if is_first {
@@ -249,6 +268,15 @@ pub fn core_main() -> Option<CoreMainAction> {
         // Reached only if UAC was cancelled or service installation failed.
         if is_first && !started_installed_tray {
             std::thread::spawn(crate::tray::start_in_app);
+        }
+    } else if auto_resume_service {
+        if crate::ipc::get_options()
+            .get("stop-service")
+            .map(|v| v.as_str())
+            == Some("Y")
+        {
+            log::info!("Auto-resuming paused Windows service on reopen");
+            crate::ipc::set_option("stop-service", "");
         }
     }
 
@@ -813,36 +841,92 @@ pub fn core_main() -> Option<CoreMainAction> {
 }
 
 fn import_config(path: &str) {
-    use hbb_common::{config::*, get_exe_time, get_modified_time};
+    use hbb_common::{config::*, get_exe_time};
     let path2 = path.replace(".toml", "2.toml");
     let path2 = std::path::Path::new(&path2);
     let path = std::path::Path::new(path);
     log::info!("import config from {:?} and {:?}", path, path2);
-    let config: Config = load_path(path.into());
-    if config.is_empty() {
-        log::info!("Empty source config, skipped");
-        return;
-    }
-    if get_modified_time(&path) > get_modified_time(&Config::file())
-        && get_modified_time(&path) < get_exe_time()
-    {
-        if store_path(Config::file(), config).is_err() {
-            log::info!("config written");
+    import_config_into(
+        path,
+        &Config::file(),
+        path2,
+        &Config2::file(),
+        &path.with_file_name("link"),
+        &Config::path("link"),
+        get_exe_time(),
+    );
+}
+
+fn import_config_into(
+    src_config: &std::path::Path,
+    dst_config: &std::path::Path,
+    src_config2: &std::path::Path,
+    dst_config2: &std::path::Path,
+    src_link: &std::path::Path,
+    dst_link: &std::path::Path,
+    exe_time: std::time::SystemTime,
+) {
+    use hbb_common::{config::*, get_modified_time};
+    let existing_config: Config = load_path(dst_config.to_path_buf());
+    let src_cfg: Config = load_path(src_config.to_path_buf());
+    let src_cfg2: Config2 = load_path(src_config2.to_path_buf());
+
+    if existing_config.is_empty() {
+        if !src_cfg.is_empty()
+            && get_modified_time(src_config) > get_modified_time(dst_config)
+            && get_modified_time(src_config) < exe_time
+        {
+            if store_path(dst_config.to_path_buf(), src_cfg).is_ok() {
+                log::info!("config written");
+            }
+        }
+        if src_config2.is_file()
+            && (!dst_config2.is_file()
+                || get_modified_time(src_config2) > get_modified_time(dst_config2))
+        {
+            if store_path(dst_config2.to_path_buf(), src_cfg2).is_ok() {
+                log::info!("config2 written");
+            }
+        }
+    } else if dst_config2.is_file() {
+        // Never overwrite an already-initialized service config from the user profile:
+        // service restarts (`install_service`) touch user config2 right before importing.
+        // Only clear a stale `stop-service` flag when the caller explicitly requested start.
+        let mut dst_cfg2: Config2 = load_path(dst_config2.to_path_buf());
+        let src_stopped = src_cfg2
+            .options
+            .get("stop-service")
+            .map(|v| v.as_str())
+            == Some("Y");
+        if !src_stopped
+            && dst_cfg2
+                .options
+                .get("stop-service")
+                .map(|v| v.as_str())
+                == Some("Y")
+        {
+            dst_cfg2.options.remove("stop-service");
+            if store_path(dst_config2.to_path_buf(), dst_cfg2).is_ok() {
+                log::info!("cleared stop-service in existing service config2");
+            }
         }
     }
-    let config2: Config2 = load_path(path2.into());
-    if get_modified_time(&path2) > get_modified_time(&Config2::file()) {
-        if store_path(Config2::file(), config2).is_err() {
-            log::info!("config2 written");
-        }
-    }
+
     // The own devices, the messages and the room, see `link.rs`.
-    let (from, to) = (path.with_file_name("link"), Config::path("link"));
-    std::fs::create_dir_all(&to).ok();
-    for file in ["devices.dat", "room.dat"] {
-        let (from, to) = (from.join(file), to.join(file));
-        if from.is_file() && get_modified_time(&from) > get_modified_time(&to) {
-            hbb_common::allow_err!(std::fs::copy(from, to));
+    // Only seed files that the service does not have yet; never overwrite existing service
+    // `room.dat` or `devices.dat` with files from the user profile.
+    std::fs::create_dir_all(dst_link).ok();
+    for (file, backup) in [
+        ("devices.dat", "devices.dat.bak"),
+        ("room.dat", "room.dat.bak"),
+    ] {
+        let (from, to) = (src_link.join(file), dst_link.join(file));
+        if !to.is_file() && from.is_file() {
+            hbb_common::allow_err!(std::fs::copy(&from, &to));
+            let (from_bak, to_bak) = (src_link.join(backup), dst_link.join(backup));
+            if !to_bak.is_file() && from_bak.is_file() {
+                hbb_common::allow_err!(std::fs::copy(&from_bak, &to_bak));
+            }
         }
     }
 }
@@ -1015,6 +1099,7 @@ fn is_quick_support_exe(exe: &str) -> bool {
 fn should_auto_start_stopped_service(
     is_first: bool,
     service_stopped_arg: bool,
+    has_start_arg: bool,
     click_setup: bool,
     is_elevate: bool,
     is_run_as_system: bool,
@@ -1027,6 +1112,7 @@ fn should_auto_start_stopped_service(
 ) -> bool {
     is_first
         && !service_stopped_arg
+        && !has_start_arg
         && !click_setup
         && !is_elevate
         && !is_run_as_system
@@ -1038,14 +1124,46 @@ fn should_auto_start_stopped_service(
         && !service_running
 }
 
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn should_auto_resume_paused_service(
+    is_first: bool,
+    service_stopped_arg: bool,
+    has_start_arg: bool,
+    click_setup: bool,
+    is_elevate: bool,
+    is_run_as_system: bool,
+    no_server: bool,
+    outgoing_only: bool,
+    installed: bool,
+    cur_exe_installed: bool,
+    service_running: bool,
+) -> bool {
+    is_first
+        && !service_stopped_arg
+        && !has_start_arg
+        && !click_setup
+        && !is_elevate
+        && !is_run_as_system
+        && !no_server
+        && !outgoing_only
+        && installed
+        && cur_exe_installed
+        && service_running
+}
+
 #[cfg(test)]
 mod auto_start_service_tests {
-    use super::should_auto_start_stopped_service;
+    use super::{
+        import_config_into, should_auto_resume_paused_service, should_auto_start_stopped_service,
+    };
+    use hbb_common::config::{load_path, store_path, Config, Config2};
+    use std::time::{Duration, SystemTime};
 
     #[test]
     fn reopens_stopped_service_on_normal_relaunch() {
         assert!(should_auto_start_stopped_service(
-            true, false, false, false, false, false, false, true, true, "Y", false
+            true, false, false, false, false, false, false, false, true, true, "Y", false
         ));
     }
 
@@ -1053,21 +1171,138 @@ mod auto_start_service_tests {
     fn skips_auto_start_right_after_settings_stop_or_when_not_needed() {
         // Immediate reopen after stopping from Settings passes --service-stopped.
         assert!(!should_auto_start_stopped_service(
-            true, true, false, false, false, false, false, true, true, "Y", false
+            true, true, false, false, false, false, false, false, true, true, "Y", false
+        ));
+        // Background startup args (--start-hidden / --start-minimized) do not force UAC.
+        assert!(!should_auto_start_stopped_service(
+            true, false, true, false, false, false, false, false, true, true, "Y", false
         ));
         // Already running or not stopped.
         assert!(!should_auto_start_stopped_service(
-            true, false, false, false, false, false, false, true, true, "Y", true
+            true, false, false, false, false, false, false, false, true, true, "Y", true
         ));
         assert!(!should_auto_start_stopped_service(
-            true, false, false, false, false, false, false, true, true, "", false
+            true, false, false, false, false, false, false, false, true, true, "", false
         ));
         // Portable or non-first window.
         assert!(!should_auto_start_stopped_service(
-            false, false, false, false, false, false, false, true, true, "Y", false
+            false, false, false, false, false, false, false, false, true, true, "Y", false
         ));
         assert!(!should_auto_start_stopped_service(
-            true, false, false, false, false, false, false, false, false, "Y", false
+            true, false, false, false, false, false, false, false, false, false, "Y", false
         ));
+    }
+
+    #[test]
+    fn resumes_paused_running_service_only_on_manual_first_reopen() {
+        assert!(should_auto_resume_paused_service(
+            true, false, false, false, false, false, false, false, true, true, true
+        ));
+        assert!(!should_auto_resume_paused_service(
+            false, false, false, false, false, false, false, false, true, true, true
+        ));
+        assert!(!should_auto_resume_paused_service(
+            true, false, true, false, false, false, false, false, true, true, true
+        ));
+        assert!(!should_auto_resume_paused_service(
+            true, false, false, false, false, false, false, false, true, true, false
+        ));
+    }
+
+    #[test]
+    fn import_config_preserves_existing_service_config_and_lan_rooms() {
+        let root = std::env::temp_dir().join(format!(
+            "bc-import-config-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("user");
+        let dst_dir = root.join("system");
+        let src_link = src_dir.join("link");
+        let dst_link = dst_dir.join("link");
+        std::fs::create_dir_all(&src_link).unwrap();
+        std::fs::create_dir_all(&dst_link).unwrap();
+
+        let src_c = src_dir.join("ByteConnect.toml");
+        let dst_c = dst_dir.join("ByteConnect.toml");
+        let src_c2 = src_dir.join("ByteConnect2.toml");
+        let dst_c2 = dst_dir.join("ByteConnect2.toml");
+
+        std::fs::write(&dst_c, "id = 'sys-id'\nkey_pair = [[1, 2, 3], [4, 5, 6]]\n").unwrap();
+
+        let mut sys_cfg2 = Config2::default();
+        sys_cfg2
+            .options
+            .insert("enable-stay-awake".into(), "Y".into());
+        sys_cfg2.options.insert("stop-service".into(), "Y".into());
+        store_path(dst_c2.clone(), sys_cfg2).unwrap();
+
+        std::fs::write(dst_link.join("room.dat"), b"real-lan-rooms").unwrap();
+        std::fs::write(dst_link.join("devices.dat"), b"real-devices").unwrap();
+
+        // Simulate user profile written LATER with stale/empty rooms & options.
+        std::thread::sleep(Duration::from_millis(25));
+        std::fs::write(&src_c, "id = 'user-id'\nkey_pair = [[9], [8]]\n").unwrap();
+
+        let mut user_cfg2 = Config2::default();
+        user_cfg2.options.insert("other-opt".into(), "N".into());
+        store_path(src_c2.clone(), user_cfg2).unwrap();
+
+        std::fs::write(src_link.join("room.dat"), b"empty-user-rooms").unwrap();
+        std::fs::write(src_link.join("devices.dat"), b"empty-user-devices").unwrap();
+
+        let future = SystemTime::now() + Duration::from_secs(60);
+        import_config_into(&src_c, &dst_c, &src_c2, &dst_c2, &src_link, &dst_link, future);
+
+        let after_cfg: Config = load_path(dst_c.clone());
+        let after_cfg2: Config2 = load_path(dst_c2.clone());
+        assert_eq!(after_cfg.id, "sys-id");
+        assert_eq!(
+            after_cfg2.options.get("enable-stay-awake").map(String::as_str),
+            Some("Y")
+        );
+        assert_eq!(after_cfg2.options.get("other-opt"), None);
+        // Stale stop-service flag is cleared on restart without wiping other options.
+        assert_eq!(after_cfg2.options.get("stop-service"), None);
+        assert_eq!(
+            std::fs::read(dst_link.join("room.dat")).unwrap(),
+            b"real-lan-rooms"
+        );
+        assert_eq!(
+            std::fs::read(dst_link.join("devices.dat")).unwrap(),
+            b"real-devices"
+        );
+
+        // Fresh destination still seeds all files from user profile.
+        let fresh_dir = root.join("fresh");
+        let fresh_link = fresh_dir.join("link");
+        let fresh_c = fresh_dir.join("ByteConnect.toml");
+        let fresh_c2 = fresh_dir.join("ByteConnect2.toml");
+        import_config_into(
+            &src_c,
+            &fresh_c,
+            &src_c2,
+            &fresh_c2,
+            &src_link,
+            &fresh_link,
+            future,
+        );
+        let seeded_cfg: Config = load_path(fresh_c);
+        let seeded_cfg2: Config2 = load_path(fresh_c2);
+        assert_eq!(seeded_cfg.id, "user-id");
+        assert_eq!(
+            seeded_cfg2.options.get("other-opt").map(String::as_str),
+            Some("N")
+        );
+        assert_eq!(
+            std::fs::read(fresh_link.join("room.dat")).unwrap(),
+            b"empty-user-rooms"
+        );
+        assert_eq!(
+            std::fs::read(fresh_link.join("devices.dat")).unwrap(),
+            b"empty-user-devices"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

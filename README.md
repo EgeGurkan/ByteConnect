@@ -213,7 +213,7 @@ Byte Connect cannot receive a cast.
 
 - **Stay reachable** keeps a computer that is plugged in from going to sleep.
 - On Android the **Background Service** keeps the device online while the app is closed, and starts again with the phone. It is on from the start; turn it off under *Settings > Enhancements*. It does not share the screen: that still needs *Share Screen*.
-- **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in. If you stop the service and close the app, opening Byte Connect again automatically starts the service back up.
+- **Installed**, the app runs as a service and can be reached on the lock screen and before anybody signs in. Stopping or starting the service in *Settings* happens in place without closing the window or resetting your settings or LAN Bridge rooms; if you stop the service and close the app, opening Byte Connect again automatically starts the service back up.
 - **Wake on LAN** wakes a sleeping computer through your other devices in its network. Up to five of them send the signal together. It has to be enabled in the BIOS and in the settings of the network card, and you must have connected to the computer once before.
 
 **Lock, sleep, restart and shut down** from the menu of a device work after you have connected to it once with its password (or were let in). It counts in this direction only. The switch for remote restart under *Settings › Security › Permissions* turns off sleep, restart and shutdown.

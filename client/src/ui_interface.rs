@@ -460,6 +460,16 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
     try_set_options(options)
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[inline]
+fn should_install_windows_service_on_toggle(
+    installed: bool,
+    is_stop: bool,
+    service_running: bool,
+) -> bool {
+    installed && !is_stop && !service_running
+}
+
 #[inline]
 pub fn set_option(key: String, value: String) {
     if key == "2fa"
@@ -477,7 +487,7 @@ pub fn set_option(key: String, value: String) {
                 return;
             }
         }
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         {
             if crate::platform::is_installed() {
                 if value == "Y" {
@@ -492,19 +502,46 @@ pub fn set_option(key: String, value: String) {
                 return;
             }
         }
+        #[cfg(target_os = "windows")]
+        {
+            // Keep the installed Windows service alive in-place when pausing/resuming
+            // from the UI so the window never closes/reopens and the service's config
+            // and LAN bridge rooms are never swapped or overwritten. Only invoke
+            // `install_service()` if the Windows service itself is not running.
+            if should_install_windows_service_on_toggle(
+                crate::platform::is_installed(),
+                value == "Y",
+                crate::platform::is_self_service_running(),
+            ) {
+                crate::platform::install_service();
+                return;
+            }
+        }
     } else if &key == "audio-input" {
         #[cfg(not(target_os = "ios"))]
         crate::audio_service::restart();
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let mut options = OPTIONS.lock().unwrap();
+        let mut synced = OPTION_SYNCED.lock().unwrap();
+        let mut options = if !*synced || key == "stop-service" {
+            let latest = ipc::get_options();
+            let mut guard = OPTIONS.lock().unwrap();
+            *guard = latest;
+            *synced = true;
+            guard
+        } else {
+            OPTIONS.lock().unwrap()
+        };
         if value.is_empty() {
             options.remove(&key);
         } else {
             options.insert(key.clone(), value.clone());
         }
-        ipc::set_options(options.clone()).ok();
+        let updated = options.clone();
+        drop(options);
+        drop(synced);
+        ipc::set_options(updated).ok();
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -1815,7 +1852,22 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_windows_service_video_save_directory;
+    use super::{
+        should_install_windows_service_on_toggle, validate_windows_service_video_save_directory,
+    };
+
+    #[test]
+    fn windows_service_toggle_stays_in_place_when_service_is_running() {
+        // Stopping or starting while the installed service is running toggles via IPC in place.
+        assert!(!should_install_windows_service_on_toggle(true, true, true));
+        assert!(!should_install_windows_service_on_toggle(true, false, true));
+        // Stopping when the service is already down never reinstalls it.
+        assert!(!should_install_windows_service_on_toggle(true, true, false));
+        // Starting when installed and the Windows service is actually down reinstalls/starts it.
+        assert!(should_install_windows_service_on_toggle(true, false, false));
+        // Portable mode never installs the service.
+        assert!(!should_install_windows_service_on_toggle(false, false, false));
+    }
 
     #[test]
     fn validate_service_video_save_directory() {

@@ -45,6 +45,7 @@ import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/call_model.dart';
+import 'models/lan_model.dart';
 import 'models/live_sessions.dart';
 import 'common/widgets/connecting_text.dart';
 import 'models/link_model.dart';
@@ -3308,7 +3309,14 @@ Future<void> start_service(bool is_start) async {
       !isMacOS ||
       await callMainCheckSuperUserPermission();
   if (checked) {
-    mainSetBoolOption(kOptionStopService, !is_start);
+    await mainSetBoolOption(kOptionStopService, !is_start);
+    if (Get.isRegistered<RxBool>(tag: 'stop-service')) {
+      Get.find<RxBool>(tag: 'stop-service').value =
+          await mainGetBoolOption(kOptionStopService);
+    }
+    if (isDesktop) {
+      unawaited(lanModel.refresh());
+    }
   }
 }
 
