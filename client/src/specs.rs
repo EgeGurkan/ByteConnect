@@ -8,7 +8,15 @@ static SPECS: Mutex<Value> = Mutex::new(Value::Null);
 
 /// Null until the device was looked at.
 pub fn get() -> Value {
-    SPECS.lock().unwrap().clone()
+    #[allow(unused_mut)]
+    let mut v = SPECS.lock().unwrap().clone();
+    #[cfg(not(target_os = "android"))]
+    if v.is_object() {
+        if let Some(p) = power() {
+            v["power"] = p;
+        }
+    }
+    v
 }
 
 fn keep(mut v: Value) {
@@ -65,7 +73,58 @@ fn scan() -> Value {
             v["ram"] = ram;
         }
     }
+    if let Some(p) = power() {
+        v["power"] = p;
+    }
     v
+}
+
+#[cfg(not(target_os = "android"))]
+fn power() -> Option<Value> {
+    #[cfg(windows)]
+    {
+        return win::power();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux_power();
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Windows tells whether a battery is present (`BatteryFlag & 128 == 0`) and its percentage (0..=100).
+/// Desktop PCs report no system battery (128) or unknown percentage (255).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_power(flag: u8, percent: u8) -> Value {
+    if flag == 255 || (flag & 128) != 0 || percent > 100 {
+        json!({ "battery": false })
+    } else {
+        json!({ "battery": true, "percent": percent, "charging": (flag & 8) != 0 })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_power() -> Option<Value> {
+    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in dir.flatten() {
+        let path = entry.path();
+        let kind = std::fs::read_to_string(path.join("type")).unwrap_or_default();
+        if kind.trim().eq_ignore_ascii_case("Battery") {
+            if let Ok(cap) = std::fs::read_to_string(path.join("capacity")) {
+                if let Ok(percent) = cap.trim().parse::<u8>() {
+                    if percent <= 100 {
+                        let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+                        let charging = status.trim().eq_ignore_ascii_case("Charging");
+                        return Some(json!({ "battery": true, "percent": percent, "charging": charging }));
+                    }
+                }
+            }
+        }
+    }
+    Some(json!({ "battery": false }))
 }
 
 /// "AMD Ryzen 9 9950X3D 16-Core Processor" says the cores a second time, and others their speed.
@@ -276,6 +335,13 @@ mod win {
             b[8..got].to_vec()
         }
     }
+
+    pub fn power() -> Option<serde_json::Value> {
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut s = SYSTEM_POWER_STATUS::default();
+        unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+        Some(super::windows_power(s.BatteryFlag, s.BatteryLifePercent))
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +415,16 @@ mod tests {
         }
         memory(&[17, 200, 0]);
         memory(&[17, 5, 0, 0, 9]);
+    }
+
+    #[test]
+    fn windows_power_separates_laptop_and_desktop() {
+        assert_eq!(windows_power(128, 255), json!({ "battery": false }));
+        assert_eq!(windows_power(255, 255), json!({ "battery": false }));
+        assert_eq!(windows_power(0, 255), json!({ "battery": false }));
+        assert_eq!(windows_power(1, 82), json!({ "battery": true, "percent": 82, "charging": false }));
+        assert_eq!(windows_power(9, 45), json!({ "battery": true, "percent": 45, "charging": true }));
+        assert_eq!(windows_power(8, 0), json!({ "battery": true, "percent": 0, "charging": true }));
     }
 
     /// `cargo test this_computer -- --nocapture` shows what others see of this one.

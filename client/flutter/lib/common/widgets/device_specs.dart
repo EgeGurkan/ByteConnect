@@ -13,6 +13,9 @@ import 'glass.dart';
 class DeviceSpecs {
   final String os, build, cpu, ramKind, version;
   final int cores, threads, cpuMhz, ram, modules, eachModule, ramMhz, cl;
+  final bool? hasBattery;
+  final int? batteryPercent;
+  final bool charging;
   final List<({String name, int vram, bool shared})> gpus;
 
   static String _text(dynamic v) {
@@ -23,6 +26,7 @@ class DeviceSpecs {
   }
 
   static int _number(dynamic v) => v is int && v > 0 ? v : 0;
+  static int? _percent(dynamic v) => v is int && v >= 0 && v <= 100 ? v : null;
   static Map _map(dynamic v) => v is Map ? v : const {};
 
   DeviceSpecs(Map j)
@@ -48,7 +52,31 @@ class DeviceSpecs {
         eachModule = _number(_map(j['ram'])['each']),
         ramKind = _text(_map(j['ram'])['kind']),
         ramMhz = _number(_map(j['ram'])['mhz']),
-        cl = _number(_map(j['ram'])['cl']);
+        cl = _number(_map(j['ram'])['cl']),
+        hasBattery = _map(j['power'])['battery'] is bool
+            ? _map(j['power'])['battery'] as bool
+            : null,
+        batteryPercent = _percent(_map(j['power'])['percent']),
+        charging = _map(j['power'])['charging'] == true;
+
+  IconData get _powerIcon {
+    if (hasBattery == false) return Icons.power_rounded;
+    if (hasBattery == true && batteryPercent != null) {
+      return charging
+          ? Icons.battery_charging_full_rounded
+          : Icons.battery_std_rounded;
+    }
+    return Icons.power_rounded;
+  }
+
+  String _powerLine(String unknown) {
+    if (hasBattery == false) return translate('specs-power-plugged');
+    if (hasBattery == true && batteryPercent != null) {
+      final key = charging ? 'specs-power-charging' : 'specs-power-battery';
+      return translate(key).replaceFirst('{}', '$batteryPercent');
+    }
+    return unknown;
+  }
 
   String get _ghz => '${(cpuMhz / 1000).toStringAsFixed(2)} GHz';
 
@@ -117,6 +145,11 @@ class DeviceSpecs {
           else
             translate('specs-no-speed'),
         ]
+      ),
+      (
+        _powerIcon,
+        'Power Status',
+        [_powerLine(unknown)]
       ),
       (
         Icons.verified_rounded,

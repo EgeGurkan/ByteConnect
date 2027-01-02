@@ -101,8 +101,7 @@ fn make_tray(in_app: bool) -> hbb_common::ResultType<()> {
     // The tray icon is only shown when the service is running, so we don't need to check
     // the `stop-service` option here.
     let quit_i = if !hide_stop_service {
-        let text = if in_app { "Quit" } else { "Stop service" };
-        Some(MenuItem::new(translate(text.to_owned()), true, None))
+        Some(MenuItem::new(translate("Quit".to_owned()), true, None))
     } else {
         None
     };

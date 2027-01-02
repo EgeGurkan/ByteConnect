@@ -1,12 +1,18 @@
 package com.carriez.flutter_hbb
 
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES20
+import android.os.BatteryManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import ffi.FFI
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,17 +21,86 @@ import kotlin.concurrent.thread
 
 /**
  * What this device is made of, for the "Info" window of the devices that it knows (`specs.rs`). Looked up
- * once when the app starts. Android tells neither the speed nor the latency of the memory.
+ * once when the app starts, while power status updates whenever the battery changes. Android tells neither
+ * the speed nor the latency of the memory.
  */
 object DeviceSpecs {
+    private val lock = Any()
+    private var cached: JSONObject? = null
+    private var lastPower: String? = null
+    private var watchingBattery = false
+
     fun look(context: Context) {
+        val app = context.applicationContext
         thread(name = "specs") {
             try {
-                FFI.setDeviceSpecs(scan(context).toString())
+                val scanned = scan(app)
+                val p = power(app, null)
+                val payload = synchronized(lock) {
+                    scanned.put("power", p)
+                    cached = scanned
+                    lastPower = p.toString()
+                    scanned.toString()
+                }
+                FFI.setDeviceSpecs(payload)
+                watchBattery(app)
             } catch (e: Throwable) {
                 Log.e("DeviceSpecs", "$e")
             }
         }
+    }
+
+    private fun watchBattery(app: Context) {
+        if (app.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return
+        synchronized(lock) {
+            if (watchingBattery) return
+            watchingBattery = true
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val p = power(app, intent)
+                val key = p.toString()
+                val payload = synchronized(lock) {
+                    if (key == lastPower) return
+                    val base = cached ?: return
+                    lastPower = key
+                    base.put("power", p)
+                    base.toString()
+                }
+                try {
+                    FFI.setDeviceSpecs(payload)
+                } catch (e: Throwable) {
+                    Log.e("DeviceSpecs", "$e")
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            app,
+            receiver,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
+
+    private fun power(context: Context, intent: Intent?): JSONObject {
+        if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            return JSONObject().put("battery", false)
+        }
+        val sticky = intent ?: context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return JSONObject().put("battery", false)
+        val present = sticky.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
+        val level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (!present || level < 0 || scale <= 0) {
+            return JSONObject().put("battery", false)
+        }
+        val percent = ((level * 100) / scale).coerceIn(0, 100)
+        val status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+        return JSONObject()
+            .put("battery", true)
+            .put("percent", percent)
+            .put("charging", charging)
     }
 
     private fun scan(context: Context): JSONObject {

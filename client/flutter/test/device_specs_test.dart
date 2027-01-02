@@ -29,6 +29,7 @@ void main() {
       'bytes': 64 * _gb, 'modules': 2, 'each': 32 * _gb,
       'kind': 'DDR5', 'mhz': 6000, 'cl': 30,
     },
+    'power': {'battery': false},
     'version': '1.7.14',
   };
   final phone = {
@@ -39,6 +40,7 @@ void main() {
       {'name': 'Qualcomm Adreno 830', 'shared': true}
     ],
     'ram': {'bytes': 16 * _gb},
+    'power': {'battery': true, 'percent': 78, 'charging': false},
     'version': '1.7.14',
   };
 
@@ -46,6 +48,16 @@ void main() {
       [for (final r in DeviceSpecs(j).rows()) ...r.$3.where((l) => l.isNotEmpty)];
 
   test('a computer tells everything', () {
+    final rows = DeviceSpecs(computer).rows();
+    final titles = [for (final r in rows) r.$2];
+    expect(titles, [
+      'Operating System',
+      'Processor',
+      'Graphics Card',
+      'RAM',
+      'Power Status',
+      'Byte Connect',
+    ]);
     final l = lines(computer);
     expect(l, contains('Windows 11 Home 26H2'));
     expect(l, contains('16 cores · 32 threads · 4.30 GHz'));
@@ -53,6 +65,7 @@ void main() {
     expect(l, contains('AMD Radeon Graphics · 512 MB VRAM'));
     expect(l, contains('64 GB DDR5 (2 × 32 GB)'));
     expect(l, contains('6000 MHz · CL30'));
+    expect(l, contains('specs-power-plugged'));
     expect(l, contains('Version 1.7.14'));
   });
 
@@ -61,6 +74,36 @@ void main() {
     expect(l, contains('Qualcomm Adreno 830 · specs-shared-memory'));
     expect(l, contains('16 GB'));
     expect(l, contains('specs-no-speed'));
+    expect(l, contains('specs-power-battery'));
+  });
+
+  test('power status handles battery, charging, plugged in, and bad data', () {
+    final charging = DeviceSpecs({
+      'power': {'battery': true, 'percent': 42, 'charging': true},
+    });
+    expect(charging.rows()[4].$1, Icons.battery_charging_full_rounded);
+    expect(charging.rows()[4].$3, ['specs-power-charging']);
+
+    final zero = DeviceSpecs({
+      'power': {'battery': true, 'percent': 0, 'charging': false},
+    });
+    expect(zero.rows()[4].$1, Icons.battery_std_rounded);
+    expect(zero.rows()[4].$3, ['specs-power-battery']);
+
+    final desktop = DeviceSpecs({
+      'power': {'battery': false},
+    });
+    expect(desktop.rows()[4].$1, Icons.power_rounded);
+    expect(desktop.rows()[4].$3, ['specs-power-plugged']);
+
+    for (final bad in [
+      {},
+      {'power': 'yes'},
+      {'power': {'battery': true, 'percent': 101}},
+      {'power': {'battery': true, 'percent': -1}},
+    ]) {
+      expect(DeviceSpecs(bad).rows()[4].$3, ['specs-unknown']);
+    }
   });
 
   testWidgets('only a phone has lines of their own for GHz and VRAM',
